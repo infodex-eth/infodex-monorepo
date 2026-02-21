@@ -1,13 +1,14 @@
 import path from "path"
 import tailwindcss from "@tailwindcss/vite"
 import preact from "@preact/preset-vite"
-import { viteSingleFile } from 'vite-plugin-singlefile'
-import ViteMinifyPlugin from 'vite-plugin-html-minifier-terser'
+import { viteSingleFile } from "vite-plugin-singlefile"
+import ViteMinifyPlugin from "vite-plugin-html-minifier-terser"
 import { defineConfig, type PluginOption } from "vite"
+import { visualizer } from "rollup-plugin-visualizer"
 
 export default defineConfig({
   // 1. ARWEAVE REQUIREMENT: Relative paths for assets
-  base: './',
+  base: "./",
 
   plugins: [
     // 2. CHANGED: Use the Preact preset
@@ -27,6 +28,13 @@ export default defineConfig({
       minifyCSS: true,
       minifyJS: true,
     }),
+
+    visualizer({
+      filename: "bundle-analysis.html",
+      open: true,
+      gzipSize: true,
+      brotliSize: true,
+    }),
   ],
 
   resolve: {
@@ -36,25 +44,25 @@ export default defineConfig({
   },
 
   build: {
-    target: 'esnext',
-    minify: 'terser',
+    target: "esnext",
+    minify: "terser",
     cssCodeSplit: false,
     modulePreload: { polyfill: false },
-    sourcemap: false,                    // add (default is true in some cases)
+    sourcemap: false, // add (default is true in some cases)
     rollupOptions: {
       output: {
-        inlineDynamicImports: true,      // forces everything into one chunk (singlefile likes this)
+        inlineDynamicImports: true, // forces everything into one chunk (singlefile likes this)
       },
     },
     terserOptions: {
       compress: {
         drop_console: true,
         drop_debugger: true,
-        pure_funcs: ['console.log', 'console.info'], // extra
-        passes: 2,                               // extra compression pass
+        pure_funcs: ["console.log", "console.info"], // extra
+        passes: 2, // extra compression pass
       },
       format: {
-        comments: false,                         // strip ALL comments (including @license if you want)
+        comments: false, // strip ALL comments (including @license if you want)
       },
     },
   },
@@ -62,7 +70,7 @@ export default defineConfig({
   // 3. OPTIONAL: Explicitly tell esbuild to use Preact's JSX factory
   // (The plugin usually handles this, but this is a safety net)
   esbuild: {
-    jsxFactory: 'h',
-    jsxFragment: 'Fragment',
-  }
+    jsxFactory: "h",
+    jsxFragment: "Fragment",
+  },
 })

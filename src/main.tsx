@@ -1,5 +1,11 @@
-import { render } from 'preact'
-import './index.css'
-import { App } from './app.tsx'
+import { render } from "preact"
+import "./index.css"
+import { App } from "./app.tsx"
+import { ViemProvider } from "./lib/Wallet.tsx"
 
-render(<App />, document.getElementById('app')!)
+render(
+  <ViemProvider>
+    <App />
+  </ViemProvider>,
+  document.getElementById("app")!
+)
