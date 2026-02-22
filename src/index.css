@@ -1,6 +1,22 @@
 @import "tailwindcss";
+
+@theme {
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 5px;
+  --radius-xl: 7px;
+}
+
 @plugin "daisyui" {
   themes:
     corporate --default,
     business --prefersdark;
+}
+
+/* DaisyUI radius overrides */
+[data-theme="corporate"],
+[data-theme="business"] {
+  --radius-selector: 2px;
+  --radius-field: 3px;
+  --radius-box: 5px;
 }

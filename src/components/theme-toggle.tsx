@@ -24,7 +24,7 @@ export default function ThemeToggle() {
 
       {/* sun icon */}
       <svg
-        className="swap-on h-8 w-8 fill-current stroke-2 stroke-current"
+        className="swap-on h-8 w-8 fill-primary stroke-2 stroke-current"
         viewBox="0 0 24 24"
         xmlns="http://www.w3.org/2000/svg"
       >
@@ -37,11 +37,15 @@ export default function ThemeToggle() {
 
       {/* moon icon */}
       <svg
-        className="swap-off h-7 w-8 fill-current"
-        xmlns="http://www.w3.org/2000/svg"
+        className="swap-off h-8 w-8 fill-primary stroke-2 stroke-current"
         viewBox="0 0 24 24"
+        xmlns="http://www.w3.org/2000/svg"
       >
-        <path d="M21.64,13a1,1,0,0,0-1.05-.14,8.05,8.05,0,0,1-3.37.73A8.15,8.15,0,0,1,9.08,5.49a8.59,8.59,0,0,1,.25-2A1,1,0,0,0,8,2.36,10.14,10.14,0,1,0,22,14.05,1,1,0,0,0,21.64,13Zm-9.5,6.69A8.14,8.14,0,0,1,7.08,5.22v.27A10.15,10.15,0,0,0,17.22,15.63a9.79,9.79,0,0,0,2.1-.22A8.11,8.11,0,0,1,12.14,19.73Z" />
+        <path
+          d="M3.32031 11.6835C3.32031 16.6541 7.34975 20.6835 12.3203 20.6835C16.1075 20.6835 19.3483 18.3443 20.6768 15.032C19.6402 15.4486 18.5059 15.6834 17.3203 15.6834C12.3497 15.6834 8.32031 11.654 8.32031 6.68342C8.32031 5.50338 8.55165 4.36259 8.96453 3.32996C5.65605 4.66028 3.32031 7.89912 3.32031 11.6835Z"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        ></path>
       </svg>
     </label>
   )

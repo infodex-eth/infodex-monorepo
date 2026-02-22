@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "idb-keyval": "^6.2.2",
     "preact": "^10.27.2",
     "viem": "^2.46.2",
     "wouter-preact": "^3.9.0"
