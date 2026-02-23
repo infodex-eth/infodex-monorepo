@@ -7,6 +7,7 @@ import { EthLogo } from "../svg-icons"
 import { formatEther, formatUnits, parseAbi } from "viem"
 import { useEffect, useState, useRef } from "preact/hooks"
 import { useWallet } from "../providers/viem-wallet-provider"
+import SearchBar from "../search-bar"
 
 function Logo() {
   return (
@@ -35,7 +36,7 @@ function Publish() {
 function AccountBtn() {
   return (
     <Link to="/account">
-      <button className="btn btn-sm btn-primary btn-square border-2">
+      <button className="btn btn-sm btn-square btn-primary">
         <svg
           className="h-7 w-8 stroke-current stroke-2"
           xmlns="http://www.w3.org/2000/svg"
@@ -87,7 +88,7 @@ export function ConnectWallet() {
             </button>
           </form>
 
-          <h3 className="text-center mt-4">
+          <h3 className="text-center my-4">
             {address ? "Wallet Connected" : "Connect your wallet"}
           </h3>
 
@@ -134,7 +135,14 @@ export function ConnectWallet() {
               <WalletOption
                 name="Other Available Wallets"
                 icon="🌐"
-                installed={!!window.ethereum}
+                installed={
+                  !!window.ethereum &&
+                  !(
+                    !!window.ethereum?.isRabby ||
+                    !!window.ethereum?.isBraveWallet ||
+                    !!window.ethereum?.isMetaMask
+                  )
+                }
                 onClick={connect}
                 connecting={isConnecting}
               />
@@ -182,12 +190,10 @@ function WalletOption({
       <div className="flex-1">
         <h6>{name}</h6>
         {installed ? (
-          <small className="text-success">
-            Installed - click to connect
-          </small>
+          <small className="text-success">Click to connect</small>
         ) : (
           <small className="text-base-content/60">
-            Not installed
+            Not detected
           </small>
         )}
       </div>
@@ -270,14 +276,14 @@ function TopHeader() {
   }, [])
 
   return (
-    <div className="bg-base-100 border-b border-base-300 shadow-sm">
+    <div className="h-13 bg-base-100 border-b border-base-300 shadow-sm">
       {/* Stats and theme */}
-      <div className="max-w-7xl mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-2">
+      <div className="max-w-7xl h-full mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-2">
         {/* START */}
         <div className="flex items-center justify-self-start">
-          <div className="flex flex-row space-x-8">
+          <div className="flex flex-row items-center space-x-8">
             {/* Network status */}
-            <div className="pt-0.75 text-xs uppercase pr-2.5">
+            <div className="text-xs items-center uppercase pr-2.5">
               {online ? (
                 <div className="text-success animate-pulse">
                   Live
@@ -289,12 +295,23 @@ function TopHeader() {
               )}
             </div>
 
-            {/* ETH price */}
+            {/* Chain */}
             <div className="flex-1 h-full flex flex-row space-x-1 justify-center items-center text-nowrap">
               <div className="flex flex-row justify-center items-center">
                 <small className="text-secondary">Chain:</small>
               </div>
-              <small className="font-mono">Arbitrum One</small>
+              <select className="select select-xs text-sm text-base-content/75 leading-normal font-mono w-fit">
+                <option>
+                  <small className="font-mono">
+                    Arbitrum One (Mainnet)
+                  </small>
+                </option>
+                <option>
+                  <small className="font-mono">
+                    Arbitrum Sepolia (Testnet)
+                  </small>
+                </option>
+              </select>
             </div>
 
             {/* ETH price */}
@@ -325,86 +342,6 @@ function TopHeader() {
   )
 }
 
-function SearchBar() {
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "/") {
-        const el = inputRef.current
-        if (!el || el.offsetParent === null) return
-
-        const target = e.target as HTMLElement
-
-        // 1. Always block Textareas and ContentEditable (Rich Text Editors)
-        if (
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable
-        )
-          return
-
-        // 2. Only block INPUTs if they are text-entry fields.
-        // We explicitly ALLOW: checkbox, radio, button, range, file, etc.
-        if (target.tagName === "INPUT") {
-          const t = (target as HTMLInputElement).type
-          // If the input type is NOT in this list, we assume it's a text field
-          // (like "text", "password", "email", "search", "number", etc.) and block the shortcut.
-          const safeTypes = [
-            "checkbox",
-            "radio",
-            "range",
-            "button",
-            "submit",
-            "reset",
-            "file",
-            "color",
-          ]
-
-          // If it's NOT a safe type, it's a text input -> Don't hijack focus
-          if (!safeTypes.includes(t)) return
-        }
-
-        e.preventDefault()
-        el.focus()
-      }
-    }
-
-    document.addEventListener("keydown", handleKeyDown)
-    return () =>
-      document.removeEventListener("keydown", handleKeyDown)
-  }, [])
-
-  return (
-    <div className="hidden lg:flex -my-2 items-center justify-self-center w-full">
-      <label className="input input-bordered flex items-center gap-2 w-full">
-        <svg
-          className="h-[1em] opacity-50"
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 24 24"
-        >
-          <g
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            strokeWidth="2.5"
-            fill="none"
-            stroke="currentColor"
-          >
-            <circle cx="11" cy="11" r="8"></circle>
-            <path d="m21 21-4.3-4.3"></path>
-          </g>
-        </svg>
-        <input
-          ref={inputRef}
-          type="search"
-          className="grow"
-          placeholder="Search"
-        />
-        <kbd className="kbd kbd-sm">/</kbd>
-      </label>
-    </div>
-  )
-}
-
 function Header() {
   return (
     <>
@@ -412,8 +349,8 @@ function Header() {
       <TopHeader />
 
       {/* Sticky miscelaneous items */}
-      <header className="sticky top-0 z-50 bg-base-100 border-b border-base-300 shadow-sm">
-        <div className="max-w-7xl mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-3 lg:items-center">
+      <header className="sticky h-15 top-0 z-50 bg-base-100 border-b border-base-300 shadow-sm">
+        <div className="max-w-7xl h-full mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-3">
           {/* START */}
           <div className="flex items-center justify-self-start">
             <Logo />
