@@ -24,7 +24,7 @@ export function ViemProvider({
       transport: http(),
     })
     return createCachedSdk(rawSdk, "viem")
-  }, []) // Empty dependency array = run once
+  }, [])
 
   return (
     <ViemContext.Provider value={publicClient}>

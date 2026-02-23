@@ -77,11 +77,13 @@ export function createCachedSdk<T extends object>(
             const result = await originalValue.apply(target, args)
 
             // --- WRITE TO INDEXED DB ---
-            // We just store the object directly. No JSON.stringify.
-            set(cacheKey, {
-              data: result,
-              expiry: now + activeOptions.ttlSeconds * 1000,
-            }).catch((e) => console.error("DB Write Error", e))
+            // Can't store functions
+            if (typeof result !== "function") {
+              set(cacheKey, {
+                data: result,
+                expiry: now + activeOptions.ttlSeconds * 1000,
+              }).catch((e) => console.error("DB Write Error", e))
+            }
 
             return result
           }

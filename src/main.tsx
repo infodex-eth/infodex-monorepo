@@ -1,13 +1,16 @@
 import { render } from "preact"
-import "./index.css"
 import { App } from "./app.tsx"
-import { ViemProvider } from "./components/providers/wallet.tsx"
+import { ViemProvider } from "./components/providers/viem-provider.tsx"
 import { OnlineStatusProvider } from "./components/providers/network-status-provider.tsx"
+import { WalletProvider } from "./components/providers/viem-wallet-provider.tsx"
+import "./index.css"
 
 render(
   <OnlineStatusProvider>
     <ViemProvider>
-      <App />
+      <WalletProvider>
+        <App />
+      </WalletProvider>
     </ViemProvider>
   </OnlineStatusProvider>,
   document.getElementById("app")!
