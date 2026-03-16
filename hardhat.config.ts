@@ -14,8 +14,14 @@ import "./tasks/FHECounter";
 
 // Run 'npx hardhat vars setup' to see the list of variables that need to be set
 
-const MNEMONIC: string = vars.get("MNEMONIC", "test test test test test test test test test test test junk");
-const INFURA_API_KEY: string = vars.get("INFURA_API_KEY", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+const MNEMONIC: string = vars.get(
+  "MNEMONIC",
+  "test test test test test test test test test test test junk",
+);
+const INFURA_API_KEY: string = vars.get(
+  "INFURA_API_KEY",
+  "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+);
 
 const config: HardhatUserConfig = {
   defaultNetwork: "hardhat",
@@ -29,6 +35,8 @@ const config: HardhatUserConfig = {
   },
   gasReporter: {
     currency: "USD",
+    gasPrice: 0.05,
+    tokenPrice: "2000.00",
     enabled: process.env.REPORT_GAS ? true : false,
     excludeContracts: [],
   },
@@ -53,9 +61,10 @@ const config: HardhatUserConfig = {
         mnemonic: MNEMONIC,
         path: "m/44'/60'/0'/0/",
         count: 10,
+        initialIndex: 3,
       },
       chainId: 11155111,
-      url: `https://sepolia.infura.io/v3/${INFURA_API_KEY}`,
+      url: `https://ethereum-sepolia-rpc.publicnode.com`,
     },
   },
   paths: {
@@ -67,6 +76,7 @@ const config: HardhatUserConfig = {
   solidity: {
     version: "0.8.27",
     settings: {
+      viaIR: true,
       metadata: {
         // Not including the metadata hash
         // https://github.com/paulrberg/hardhat-template/issues/31

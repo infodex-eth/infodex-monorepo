@@ -43,7 +43,10 @@ import type { TaskArguments } from "hardhat/types";
  *   - npx hardhat --network localhost task:address
  *   - npx hardhat --network sepolia task:address
  */
-task("task:address", "Prints the FHECounter address").setAction(async function (_taskArguments: TaskArguments, hre) {
+task("task:address", "Prints the FHECounter address").setAction(async function (
+  _taskArguments: TaskArguments,
+  hre,
+) {
   const { deployments } = hre;
 
   const fheCounter = await deployments.get("FHECounter");
@@ -70,7 +73,10 @@ task("task:decrypt-count", "Calls the getCount() function of Counter Contract")
 
     const signers = await ethers.getSigners();
 
-    const fheCounterContract = await ethers.getContractAt("FHECounter", FHECounterDeployement.address);
+    const fheCounterContract = await ethers.getContractAt(
+      "FHECounter",
+      FHECounterDeployement.address,
+    );
 
     const encryptedCount = await fheCounterContract.getCount();
     if (encryptedCount === ethers.ZeroHash) {
@@ -114,7 +120,10 @@ task("task:increment", "Calls the increment() function of FHECounter Contract")
 
     const signers = await ethers.getSigners();
 
-    const fheCounterContract = await ethers.getContractAt("FHECounter", FHECounterDeployement.address);
+    const fheCounterContract = await ethers.getContractAt(
+      "FHECounter",
+      FHECounterDeployement.address,
+    );
 
     // Encrypt the value passed as argument
     const encryptedValue = await fhevm
@@ -161,7 +170,10 @@ task("task:decrement", "Calls the decrement() function of FHECounter Contract")
 
     const signers = await ethers.getSigners();
 
-    const fheCounterContract = await ethers.getContractAt("FHECounter", FHECounterDeployement.address);
+    const fheCounterContract = await ethers.getContractAt(
+      "FHECounter",
+      FHECounterDeployement.address,
+    );
 
     // Encrypt the value passed as argument
     const encryptedValue = await fhevm

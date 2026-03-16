@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: BSD-3-Clause-Clear
+pragma solidity ^0.8.24;
+
+// Todos (mark with 'x' upon completion):
+// [ ] Add fee withdrawal functionality only for original contract uploader.
+// [x] Move fee collection from publisher from listing upload to purchase. 1% fee upto $10.
+// [ ] Wait with fee collection until escrow resolution. Buyer should be reimbursed fully if they win a dispute.
+// [x] Implement escrow payment holding for challenge period.
+// [x] Implement listing withdrawal via publisher buying their listing.
+
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {FHE, euint128, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
+import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
+import {DoublyLinkedListingsLib} from "./DoublyLinkedListingsLib.sol";
+import {EscrowLib} from "./EscrowLib.sol";
+
+/// @title FHE gate for listings
+///
+/// @notice This contract guards listings and releases them upon purchase.
+contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
+    /**
+     * //////////////////////////////////////////
+     *                  LISTING
+     * //////////////////////////////////////////
+     */
+
+    using DoublyLinkedListingsLib for DoublyLinkedListingsLib.List;
+
+    DoublyLinkedListingsLib.List private linkedListings;
+
+    enum NumCopiesCategory {
+        One,
+        N,
+        Infinite
+    }
+
+    /// NOTE: Reasoning below is for optimistic L2s. It applies to L1 as well but without the sequencer variant.
+    ///
+    /// There's a time vs. security tradeoff.
+    /// The release strategy depends on the value of the item.
+    /// Higher value items require higher security mechanism, but it takes more time:
+    ///
+    /// Low value items (< $100): consider waiting for a confirmation from sequencer (soft finality).
+    /// Wait time: < 1 sec
+    ///
+    /// Medium value items (< $1000): consider waiting until certain block depth on L1 (safe finality).
+    /// Wait time: < 3 min
+    ///
+    /// High value items (> $1000): consider waiting for hard finality on L1.
+    /// Wait time: ~15 min
+    enum ReleaseStrategy {
+        SoftFinality,
+        SafeFinality,
+        HardFinality
+    }
+
+    // prettier-ignore
+    /// @notice Represents a unique listing.
+    /// @param idx Index in listings array.
+    /// @param copies Cardinality tag. Either of {One, N, Infinite}.
+    ///               If N, then the exact number is specified by
+    ///               numCopies param.
+    struct Listing {
+        bytes32 title;                    // Slot 0: 32 bytes
+
+        euint128 keyCt;                   // Slot 1: 32 bytes
+
+        address publisher;                // Slot 2: 20
+        bool exists;                      // Slot 2: + 1
+        NumCopiesCategory copies;         // Slot 2: + 1
+        uint64 numCopies;                 // Slot 2: + 8
+        ReleaseStrategy releaseStrategy;  // Slot 2: + 1
+        bool isSoldOut;                   // Slot 2: + 1 = 32 bytes
+
+        uint64 blockTimestampWhenPosted;  // Slot 3: 8
+        uint64 priceCentsUSD;             // Slot 3: + 8 = 16 bytes
+    }
+
+    Listing[] public listings;
+
+    /// @dev This is 100x the actual percentage (1% = 1_00).
+    /// This representation allows for 2 decimals precision math on integers.
+    uint16 private constant PERCENT_FEE_2_DECIMALS = 1_00;
+
+    /// Returns 0 if they haven't bought it. Returns the block.number if they did.
+    mapping(uint64 listingIdx => mapping(address buyer => uint64)) private buyerToBlockNumberAtSale;
+
+    /// @dev Maps listing idx to a set of addresses that it was released to
+    mapping(uint64 listingIdx => mapping(address buyer => bool)) private listingReleasedTo;
+
+    /**
+     * //////////////////////////////////////////
+     *                 PUBLISHER
+     * //////////////////////////////////////////
+     */
+
+    /// Represents a unique publisher.
+    struct Publisher {
+        address selfAddress;
+        uint64[] listingsIdxs;
+    }
+
+    Publisher[] private publishers;
+
+    /// Maps publisher address to its index in publishers array.
+    mapping(address publisherAddress => uint64 publisherIdx) private publisherToIdx;
+
+    /**
+     * //////////////////////////////////////////
+     *               BUSINESS LOGIC
+     * //////////////////////////////////////////
+     */
+
+    using EscrowLib for EscrowLib.State;
+
+    EscrowLib.State private escrowState;
+
+    /// Tracks how many fees collected in wei
+    uint256 private feeStoreBalanceWei = 0;
+
+    /**
+     * ## Listing flow through InfoDEX
+     *
+     * Publisher -> publishes listing
+     * Buyer -> buys listing -> money move to escrow (together with fee)
+     * Buyer -> ...
+     * Scenario 1:
+     *      ... -> doesn't do anything -> challenge period ends -> publisher can withdraw from escrow
+     * Scenario 2:
+     *      ... -> rates before the challenge period ends -> publisher can withdraw from escrow
+     * Scenario 3:
+     *      ... -> challenges -> dispute happens
+     *      If buyer wins:
+     *          money go back to buyer
+     *      Else:
+     *          money go to publisher
+     *
+     * Purchase is uniquely identifiable by listing index and buyer address.
+     * Escrow account is a tuple (buyer address, listing index).
+     * It needs to hold funds locked amount, time of locking and current resolution state.
+     * Resolution states: AwaitingBuyerDecision, Reviewed, ChallengePeriodEnded, InDispute,
+     *                    DisputeEndedBuyerWon, DisputeEndedPublisherWon.
+     *
+     */
+
+    /// Assume this eth price in USD for development.
+    ///
+    /// NOTE: In prod needs to be fetched from oracle.
+    uint256 private constant ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000;
+
+    /// @notice Set dummy publishers[0] for existace checking. And
+    /// publishers[1] to admin (msg.sender).
+    constructor() {
+        linkedListings.initialize();
+
+        // Zero's publisher is reserved for existence checking.
+        publishers.push(Publisher({selfAddress: address(0), listingsIdxs: new uint64[](0)}));
+
+        // Add sender as the first publisher
+        publishers.push(Publisher({selfAddress: msg.sender, listingsIdxs: new uint64[](0)}));
+        publisherToIdx[msg.sender] = 1;
+    }
+
+    error NotOg();
+
+    modifier isOg() {
+        require(publisherToIdx[msg.sender] == 1, NotOg());
+        _;
+    }
+
+    error FeeBalanceIs0();
+
+    /// Allows og sender to withdraw
+    function ogWithdraw() public nonReentrant isOg {
+        require(feeStoreBalanceWei > 0, FeeBalanceIs0());
+        uint256 amount = feeStoreBalanceWei;
+        feeStoreBalanceWei = 0;
+        (bool refunded, ) = msg.sender.call{value: amount}("");
+        require(refunded, PaymentFailed());
+    }
+
+    error NotAPublisher();
+
+    function getSelfPublisherProfile()
+        public
+        view
+        returns (address selfAddress, uint256 totalListings)
+    {
+        uint64 idx = publisherToIdx[msg.sender];
+        if (idx == 0) revert NotAPublisher();
+
+        Publisher storage pub = publishers[idx];
+        return (pub.selfAddress, pub.listingsIdxs.length);
+    }
+
+    function getSelfPublisherListingAtIndex(uint256 arrayIndex) public view returns (uint64) {
+        uint64 idx = publisherToIdx[msg.sender];
+        if (idx == 0) revert NotAPublisher();
+
+        return publishers[idx].listingsIdxs[arrayIndex];
+    }
+
+    error AlreadyAPublisher();
+
+    function addSelfPublisher() public {
+        if (publisherToIdx[msg.sender] != 0) {
+            revert AlreadyAPublisher();
+        }
+
+        uint64 idx = uint64(publishers.length);
+        publishers.push(Publisher({selfAddress: msg.sender, listingsIdxs: new uint64[](0)}));
+        publisherToIdx[msg.sender] = idx;
+    }
+
+    event ListingPosted(
+        address indexed publisher,
+        uint64 indexed listingIdx,
+        ReleaseStrategy indexed releaseStrategy,
+        uint64 priceCentsUSD,
+        NumCopiesCategory copies,
+        uint64 numCopies,
+        uint64 blockTimestampWhenPosted
+    );
+
+    uint32 private constant MAX_N_COPIES = 1e9;
+
+    error BadNumberOfCopies(uint64 numCopies);
+    error InsufficientFunds();
+    error PaymentFailed();
+
+    function createListing(
+        bytes32 title,
+        uint64 priceCentsUSD,
+        NumCopiesCategory copies,
+        ReleaseStrategy releaseStrategy,
+        uint64 numCopies,
+        externalEuint128 inputKeyCt,
+        bytes calldata inputProof
+    ) external nonReentrant {
+        if (copies == NumCopiesCategory.N && (numCopies == 0 || numCopies > MAX_N_COPIES)) {
+            revert BadNumberOfCopies(numCopies);
+        }
+
+        // Setup ACC
+        euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
+
+        FHE.allowThis(keyCt);
+
+        // If sender is not a publisher yet, add them
+        if (publisherToIdx[msg.sender] == 0) {
+            addSelfPublisher();
+        }
+
+        numCopies = copies == NumCopiesCategory.Infinite
+            ? 0
+            : copies == NumCopiesCategory.One
+                ? 1
+                : numCopies;
+
+        uint64 blockTimestampWhenPosted = uint64(block.timestamp);
+
+        // Add listing
+        uint64 listingIdx = uint64(listings.length);
+        listings.push(
+            Listing({
+                title: title,
+                publisher: msg.sender,
+                keyCt: keyCt,
+                copies: copies,
+                numCopies: numCopies,
+                releaseStrategy: releaseStrategy,
+                priceCentsUSD: priceCentsUSD,
+                isSoldOut: false,
+                exists: true,
+                blockTimestampWhenPosted: blockTimestampWhenPosted
+            })
+        );
+
+        // Add this listingIdx to publisher's listings array
+        uint64 pubIdx = publisherToIdx[msg.sender];
+        publishers[pubIdx].listingsIdxs.push(listingIdx);
+
+        linkedListings.appendToUnsold(listingIdx);
+
+        // Emit event for this listing post
+        emit ListingPosted(
+            msg.sender,
+            listingIdx,
+            releaseStrategy,
+            priceCentsUSD,
+            copies,
+            numCopies,
+            blockTimestampWhenPosted
+        );
+    }
+
+    error SenderAlreadyBoughtIt();
+    error ListingIsSoldOut();
+
+    function buyListing(uint64 listingIdx) external payable nonReentrant {
+        require(buyerToBlockNumberAtSale[listingIdx][msg.sender] == 0, SenderAlreadyBoughtIt());
+
+        // Will be written back to storage at the end.
+        Listing memory listing = listings[listingIdx];
+
+        require(!listing.isSoldOut, ListingIsSoldOut());
+
+        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        uint256 costWei = uint256(listing.priceCentsUSD) * weiPerCent;
+
+        require(msg.value >= costWei, InsufficientFunds());
+
+        // Add sender to buyers of this listing
+        buyerToBlockNumberAtSale[listingIdx][msg.sender] = uint64(block.number);
+
+        // Processing stategy depending on how many copies a listing has.
+        if (listing.copies == NumCopiesCategory.One) {
+            listing.numCopies = 0;
+            listing.isSoldOut = true;
+            linkedListings.moveToSold(listingIdx);
+        } else if (listing.copies == NumCopiesCategory.N) {
+            if (--listing.numCopies == 0) {
+                listing.isSoldOut = true;
+                linkedListings.moveToSold(listingIdx);
+            }
+        } else {
+            // If there are infinite copies, then numCopies stores directly the number of copies sold so far.
+            ++listing.numCopies;
+        }
+
+        // Write updated listing back to storage
+        listings[listingIdx] = listing;
+
+        // Perform key release for the buyer if item's release strategy is soft finality.
+        if (listing.releaseStrategy == ReleaseStrategy.SoftFinality) {
+            FHE.allow(listing.keyCt, msg.sender);
+            listingReleasedTo[listingIdx][msg.sender] = true;
+        }
+
+        // Collect the fee ($10 max) before moving the payment to escrow.
+        uint256 feeCentsUSD = (uint80(listing.priceCentsUSD) * uint80(PERCENT_FEE_2_DECIMALS) +
+            9_999) / 10_000;
+        feeCentsUSD = feeCentsUSD > 10_00 ? 10_00 : feeCentsUSD;
+        uint256 feeWei = feeCentsUSD * weiPerCent;
+
+        // Account fee
+        feeStoreBalanceWei += feeWei;
+
+        // Move to seller escrow
+        uint96 weiToEscrow = uint96(costWei - feeWei);
+
+        // Create resolution instance
+        escrowState.createEscrow(
+            msg.sender,
+            listing.publisher,
+            publishers[1].selfAddress,
+            listingIdx,
+            weiToEscrow,
+            1 days + 1 minutes // 1 minute safety buffer
+        );
+
+        // Refund excess (interactions last)
+        uint256 excess = msg.value - costWei;
+        if (excess > 0) {
+            (bool refunded, ) = msg.sender.call{value: excess}("");
+            require(refunded, PaymentFailed());
+        }
+    }
+
+    function raiseDispute(uint256 escrowId) external {
+        escrowState.raiseDispute(escrowId, msg.sender);
+    }
+
+    function approveDelivery(uint256 escrowId, uint8 rating) external {
+        escrowState.approveDelivery(escrowId, msg.sender, rating);
+    }
+
+    function claimPassedDeadline(uint256 escrowId) external {
+        escrowState.claimPassedDeadline(escrowId);
+    }
+
+    function resolveDispute(uint256 escrowId, address winner) external {
+        escrowState.resolveDispute(escrowId, msg.sender, winner);
+    }
+
+    function withdrawFromEscrow() external nonReentrant {
+        // 1. Checks & Effects (Handled securely by the library)
+        uint256 amountToWithdraw = escrowState.processWithdrawal(msg.sender);
+
+        // 2. Interaction
+        (bool success, ) = msg.sender.call{value: amountToWithdraw}("");
+        require(success, PaymentFailed());
+    }
+
+    function getEscrow(uint256 escrowId) external view returns (EscrowLib.Escrow memory) {
+        return escrowState.escrows[escrowId];
+    }
+
+    function getPendingBalance(address user) external view returns (uint256) {
+        return escrowState.pendingWithdrawals[user];
+    }
+
+    error SenderDidntBuyIt();
+    error AlreadyReleased();
+    error FinalityNotSatisfied();
+
+    function allowBuyerToAccess(uint64 listingIdx) public {
+        require(!listingReleasedTo[listingIdx][msg.sender], AlreadyReleased());
+
+        uint64 boughtAtBlock = buyerToBlockNumberAtSale[listingIdx][msg.sender];
+        require(boughtAtBlock != 0, SenderDidntBuyIt());
+
+        Listing memory listing = listings[listingIdx];
+
+        // Release is allowed by the strategy
+        if (
+            // SafeFinality satisfied
+            (listing.releaseStrategy == ReleaseStrategy.SafeFinality &&
+                block.number > boughtAtBlock + 4) ||
+            // HardFinality satisfied
+            (listing.releaseStrategy == ReleaseStrategy.HardFinality &&
+                block.number > boughtAtBlock + 64)
+        ) {
+            FHE.allow(listing.keyCt, msg.sender);
+            listingReleasedTo[listingIdx][msg.sender] = true;
+        } else {
+            revert FinalityNotSatisfied();
+        }
+    }
+
+    uint16 private constant MAX_LISTINGS_IN_FETCH = 20;
+
+    error CantFetchMoreListingsThan(uint16);
+
+    // NOTE: Maybe have a version where it gets listings indiscriminatly (sold and unsold) from listings array directly.
+    // function getListings() public view {}
+
+    /// @dev IMPORTANT: nodeIdxStart is the index into linked list, so indexes 0 and 1 are sentinels.
+    function getListings(
+        uint64 nodeIdxStart,
+        uint16 cnt,
+        bool isSearchDirectionPast
+    ) public view returns (Listing[] memory) {
+        if (cnt == 0 || cnt > MAX_LISTINGS_IN_FETCH) {
+            revert CantFetchMoreListingsThan(MAX_LISTINGS_IN_FETCH);
+        }
+
+        // Pick correct sentinel
+        DoublyLinkedListingsLib.ListingNode memory currNode = linkedListings.nodes[nodeIdxStart];
+
+        // Allocate max possible size
+        Listing[] memory tempRes = new Listing[](cnt);
+        uint16 actualCount = 0;
+
+        if (isSearchDirectionPast) {
+            for (uint16 i = 0; i < cnt && currNode.prev > 1; ++i) {
+                tempRes[actualCount] = listings[
+                    DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.prev)
+                ];
+                currNode = linkedListings.nodes[currNode.prev];
+                actualCount++;
+            }
+        } else {
+            for (uint16 i = 0; i < cnt && currNode.next > 1; ++i) {
+                tempRes[actualCount] = listings[
+                    DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.next)
+                ];
+                currNode = linkedListings.nodes[currNode.next];
+                actualCount++;
+            }
+        }
+
+        // Shrink array to exact size found to save RPC payload bandwidth
+        Listing[] memory exactRes = new Listing[](actualCount);
+        for (uint16 i = 0; i < actualCount; ++i) {
+            exactRes[i] = tempRes[i];
+        }
+
+        return exactRes;
+    }
+}
