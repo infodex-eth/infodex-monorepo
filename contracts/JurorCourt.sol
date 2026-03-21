@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: BSD-3-Clause-Clear
+pragma solidity ^0.8.24;
+
+import {IArbitrator} from "./IArbitrator.sol";
+import {IArbitrable} from "./IArbitrable.sol";
+import {FHE, euint128, ebool, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
+import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+
+contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient {
+    uint256 private constant ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000;
+
+    struct Dispute {
+        IArbitrable arbitrable;
+        uint256 choices;
+        uint256 fee;
+        uint256 voteDeadline;
+        DisputeStatus status;
+        uint256 finalRuling;
+        euint128 sellerVotesEnc;
+        euint128 buyerVotesEnc;
+        uint256 numJurors;
+        uint256 votesCast;
+    }
+
+    mapping(uint256 => Dispute) public disputes;
+    uint256 public nextDisputeId;
+
+    // Platform AI Oracle / Admin setup for initial phase
+    address public admin;
+
+    constructor() {
+        admin = msg.sender;
+    }
+
+    function arbitrationCost(
+        bytes calldata _extraData
+    ) public pure override returns (uint256 cost) {
+        if (_extraData.length == 0) return 0;
+        uint256 priceCentsUSD = abi.decode(_extraData, (uint256));
+        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+
+        // $5 + 3% of the listing price
+        uint256 courtCostCents = 5_00 + (priceCentsUSD * 3) / 100;
+        return courtCostCents * weiPerCent;
+    }
+
+    function createDispute(
+        uint256 _choices,
+        bytes calldata _extraData
+    ) external payable override returns (uint256 disputeID) {
+        uint256 cost = arbitrationCost(_extraData);
+        require(msg.value >= cost, "Insufficient fee");
+
+        disputeID = nextDisputeId++;
+        Dispute storage d = disputes[disputeID];
+        d.arbitrable = IArbitrable(msg.sender);
+        d.choices = _choices;
+        d.fee = msg.value;
+        d.status = DisputeStatus.Waiting;
+        d.voteDeadline = block.timestamp + 3 days;
+
+        // Initialize encrypted vote counters to 0
+        d.sellerVotesEnc = FHE.asEuint128(0);
+        d.buyerVotesEnc = FHE.asEuint128(0);
+
+        emit DisputeCreation(disputeID, IArbitrable(msg.sender));
+    }
+
+    function castVote(
+        uint256 disputeID,
+        externalEuint128 inputKeyCt,
+        bytes calldata inputProof
+    ) external {
+        // Initially only admin is a juror, later this drafts from a pool based on stake
+        require(msg.sender == admin, "Only admin juror for now");
+
+        Dispute storage d = disputes[disputeID];
+        require(block.timestamp <= d.voteDeadline, "Voting ended");
+        require(d.status == DisputeStatus.Waiting, "Not in voting phase");
+
+        // FHE Vote Casting
+        // Vote = 1 (Seller Wins), Vote = 2 (Buyer Wins)
+        euint128 encryptedVote = FHE.fromExternal(inputKeyCt, inputProof);
+
+        // FHE.eq returns ebool
+        ebool isSeller = FHE.eq(encryptedVote, FHE.asEuint128(1));
+        ebool isBuyer = FHE.eq(encryptedVote, FHE.asEuint128(2));
+
+        // Add to respective counters
+        d.sellerVotesEnc = FHE.add(
+            d.sellerVotesEnc,
+            FHE.select(isSeller, FHE.asEuint128(1), FHE.asEuint128(0))
+        );
+        d.buyerVotesEnc = FHE.add(
+            d.buyerVotesEnc,
+            FHE.select(isBuyer, FHE.asEuint128(1), FHE.asEuint128(0))
+        );
+
+        d.votesCast += 1;
+    }
+
+    // After the deadline, compute the result.
+    // In a fully developed fhevm@0.4+ project this uses Gateway decryption callbacks.
+    // For this milestone scaffold, we provide the logic that would be inside the callback.
+    function executeRuling(
+        uint256 disputeID,
+        uint256 _decryptedSellerVotes,
+        uint256 _decryptedBuyerVotes
+    ) external {
+        Dispute storage d = disputes[disputeID];
+        require(d.status == DisputeStatus.Waiting, "Already resolved");
+        require(block.timestamp > d.voteDeadline, "Voting not ended");
+
+        d.status = DisputeStatus.Solved;
+
+        // Determine winner
+        uint256 winningRuling;
+        if (_decryptedSellerVotes > _decryptedBuyerVotes) {
+            winningRuling = 1; // Seller
+        } else if (_decryptedBuyerVotes > _decryptedSellerVotes) {
+            winningRuling = 2; // Buyer
+        } else {
+            // Tie -> default to refusing to rule or a default winner
+            winningRuling = 0;
+        }
+
+        d.finalRuling = winningRuling;
+
+        // Slashing minority jurors and rewarding majority happens here
+        // ...
+
+        // Callback to Escrow
+        d.arbitrable.rule(disputeID, winningRuling);
+    }
+
+    // ---- ERC-792 Compliance stubs ----
+
+    function appeal(uint256 _disputeID, bytes calldata _extraData) external payable override {
+        revert("Appeals not yet implemented");
+    }
+
+    function appealCost(
+        uint256 _disputeID,
+        bytes calldata _extraData
+    ) external view override returns (uint256 cost) {
+        return 0; // Appeals not yet implemented
+    }
+
+    function disputeStatus(
+        uint256 _disputeID
+    ) external view override returns (DisputeStatus status) {
+        return disputes[_disputeID].status;
+    }
+
+    function currentRuling(uint256 _disputeID) external view override returns (uint256 ruling) {
+        return disputes[_disputeID].finalRuling;
+    }
+}
