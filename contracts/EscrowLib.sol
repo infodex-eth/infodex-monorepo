@@ -23,13 +23,18 @@ library EscrowLib {
 
         address arbitrator;     // Slot 2: 20
         uint96 amount;          // Slot 2: + 12 = 32 bytes
+
+        uint96 fee;             // Slot 3: 12 bytes
     }
 
     // Master state struct stored by the main contract
     struct State {
         uint256 nextEscrowId;
+        uint256 feeStoreBalanceWei;
         mapping(uint256 => Escrow) escrows;
-        mapping(address => uint256) pendingWithdrawals; // For Pull-over-Push pattern
+        mapping(address => uint256) pendingWithdrawals;
+        mapping(address => uint256) publisherFeesPaid;
+        mapping(address => uint256) publisherFeesLost;
     }
 
     // --- Events ---
@@ -64,19 +69,19 @@ library EscrowLib {
         address _arbitrator,
         uint64 _itemIdx,
         uint96 _amount,
+        uint96 _fee,
         uint48 _disputeWindow
     ) internal returns (uint256) {
         uint256 escrowId = self.nextEscrowId++;
 
-        // Buying your own listing is a way to remove it from the unsold feed.
-        uint48 disputeWindow = _buyer == _seller ? 0 : _disputeWindow;
         self.escrows[escrowId] = Escrow({
             buyer: _buyer,
             seller: _seller,
             arbitrator: _arbitrator,
             itemIdx: _itemIdx,
             amount: _amount,
-            disputeDeadline: uint48(block.timestamp + disputeWindow),
+            fee: _fee,
+            disputeDeadline: uint48(block.timestamp + _disputeWindow),
             status: Status.AwaitingBuyerDecision
         });
 
@@ -108,6 +113,8 @@ library EscrowLib {
 
         escrow.status = Status.Reviewed;
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
+        self.feeStoreBalanceWei += escrow.fee;
+        self.publisherFeesPaid[escrow.seller] += escrow.fee;
 
         emit EscrowCompleted(_escrowId, rating);
         emit FundsQueued(escrow.seller, escrow.amount);
@@ -121,6 +128,8 @@ library EscrowLib {
 
         escrow.status = Status.ChallengePeriodEnded;
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
+        self.feeStoreBalanceWei += escrow.fee;
+        self.publisherFeesPaid[escrow.seller] += escrow.fee;
 
         emit EscrowCompleted(_escrowId, 255);
         emit FundsQueued(escrow.seller, escrow.amount);
@@ -131,20 +140,32 @@ library EscrowLib {
         State storage self,
         uint256 _escrowId,
         address _caller,
-        address _winner
-    ) internal {
+        uint256 _ruling
+    ) internal returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(_caller == escrow.arbitrator, OnlyArbitrator());
         require(escrow.status == Status.InDispute, NotDisputed());
-        bool buyerWon = _winner == escrow.buyer;
-        bool sellerWon = _winner == escrow.seller;
-        require(buyerWon || sellerWon, InvalidWinner());
+        require(_ruling == 1 || _ruling == 2, InvalidWinner());
+
+        bool buyerWon = _ruling == 2;
+        address _winner = buyerWon ? escrow.buyer : escrow.seller;
 
         escrow.status = buyerWon ? Status.DisputeEndedBuyerWon : Status.DisputeEndedPublisherWon;
-        self.pendingWithdrawals[_winner] += escrow.amount;
+
+        if (buyerWon) {
+            self.pendingWithdrawals[_winner] += escrow.amount + escrow.fee;
+            self.publisherFeesLost[escrow.seller] += escrow.fee;
+            emit FundsQueued(_winner, escrow.amount + escrow.fee);
+        } else {
+            self.pendingWithdrawals[_winner] += escrow.amount;
+            self.feeStoreBalanceWei += escrow.fee;
+            self.publisherFeesPaid[escrow.seller] += escrow.fee;
+            emit FundsQueued(_winner, escrow.amount);
+        }
 
         emit EscrowResolved(_escrowId, _winner);
-        emit FundsQueued(_winner, escrow.amount);
+
+        return (escrow.buyer, escrow.seller);
     }
 
     // Calculates and resets funds for withdrawal (Checks & Effects)

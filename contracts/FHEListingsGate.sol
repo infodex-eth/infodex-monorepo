@@ -1,23 +1,18 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity ^0.8.24;
 
-// Todos (mark with 'x' upon completion):
-// [ ] Add fee withdrawal functionality only for original contract uploader.
-// [x] Move fee collection from publisher from listing upload to purchase. 1% fee upto $10.
-// [ ] Wait with fee collection until escrow resolution. Buyer should be reimbursed fully if they win a dispute.
-// [x] Implement escrow payment holding for challenge period.
-// [x] Implement listing withdrawal via publisher buying their listing.
-
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {FHE, euint128, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {DoublyLinkedListingsLib} from "./DoublyLinkedListingsLib.sol";
 import {EscrowLib} from "./EscrowLib.sol";
+import {IArbitrable} from "./IArbitrable.sol";
+import {IArbitrator} from "./IArbitrator.sol";
 
 /// @title FHE gate for listings
 ///
 /// @notice This contract guards listings and releases them upon purchase.
-contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
+contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbitrable {
     /**
      * //////////////////////////////////////////
      *                  LISTING
@@ -54,6 +49,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         HardFinality
     }
 
+    enum ListingStatus {
+        Active,
+        Sold,
+        Delisted
+    }
+
     // prettier-ignore
     /// @notice Represents a unique listing.
     /// @param idx Index in listings array.
@@ -70,7 +71,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         NumCopiesCategory copies;         // Slot 2: + 1
         uint64 numCopies;                 // Slot 2: + 8
         ReleaseStrategy releaseStrategy;  // Slot 2: + 1
-        bool isSoldOut;                   // Slot 2: + 1 = 32 bytes
+        ListingStatus status;             // Slot 2: + 1 = 32 bytes
 
         uint64 blockTimestampWhenPosted;  // Slot 3: 8
         uint64 priceCentsUSD;             // Slot 3: + 8 = 16 bytes
@@ -115,41 +116,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
 
     EscrowLib.State private escrowState;
 
-    /// Tracks how many fees collected in wei
-    uint256 private feeStoreBalanceWei = 0;
-
-    /**
-     * ## Listing flow through InfoDEX
-     *
-     * Publisher -> publishes listing
-     * Buyer -> buys listing -> money move to escrow (together with fee)
-     * Buyer -> ...
-     * Scenario 1:
-     *      ... -> doesn't do anything -> challenge period ends -> publisher can withdraw from escrow
-     * Scenario 2:
-     *      ... -> rates before the challenge period ends -> publisher can withdraw from escrow
-     * Scenario 3:
-     *      ... -> challenges -> dispute happens
-     *      If buyer wins:
-     *          money go back to buyer
-     *      Else:
-     *          money go to publisher
-     *
-     * Purchase is uniquely identifiable by listing index and buyer address.
-     * Escrow account is a tuple (buyer address, listing index).
-     * It needs to hold funds locked amount, time of locking and current resolution state.
-     * Resolution states: AwaitingBuyerDecision, Reviewed, ChallengePeriodEnded, InDispute,
-     *                    DisputeEndedBuyerWon, DisputeEndedPublisherWon.
-     *
-     */
+    IArbitrator public arbitratorContract;
+    mapping(uint256 disputeId => uint256 escrowId) public disputeToEscrow;
+    mapping(address publisher => uint256) public publisherStake;
 
     /// Assume this eth price in USD for development.
     ///
     /// NOTE: In prod needs to be fetched from oracle.
     uint256 private constant ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000;
 
-    /// @notice Set dummy publishers[0] for existace checking. And
-    /// publishers[1] to admin (msg.sender).
+    /// @notice Set dummy publishers[0] for existace checking. And publishers[1] to admin (msg.sender).
     constructor() {
         linkedListings.initialize();
 
@@ -170,11 +146,26 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
 
     error FeeBalanceIs0();
 
+    function setArbitrator(address _arbitrator) external isOg {
+        arbitratorContract = IArbitrator(_arbitrator);
+    }
+
+    function depositStake() external payable {
+        publisherStake[msg.sender] += msg.value;
+    }
+
+    function withdrawStake(uint256 amount) external nonReentrant {
+        require(publisherStake[msg.sender] >= amount, InsufficientFunds());
+        publisherStake[msg.sender] -= amount;
+        (bool success, ) = msg.sender.call{value: amount}("");
+        require(success, PaymentFailed());
+    }
+
     /// Allows og sender to withdraw
     function ogWithdraw() public nonReentrant isOg {
-        require(feeStoreBalanceWei > 0, FeeBalanceIs0());
-        uint256 amount = feeStoreBalanceWei;
-        feeStoreBalanceWei = 0;
+        require(escrowState.feeStoreBalanceWei > 0, FeeBalanceIs0());
+        uint256 amount = escrowState.feeStoreBalanceWei;
+        escrowState.feeStoreBalanceWei = 0;
         (bool refunded, ) = msg.sender.call{value: amount}("");
         require(refunded, PaymentFailed());
     }
@@ -235,7 +226,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         ReleaseStrategy releaseStrategy,
         uint64 numCopies,
         externalEuint128 inputKeyCt,
-        bytes calldata inputProof
+        bytes calldata inputProof,
+        string calldata metaEvidenceURI
     ) external nonReentrant {
         if (copies == NumCopiesCategory.N && (numCopies == 0 || numCopies > MAX_N_COPIES)) {
             revert BadNumberOfCopies(numCopies);
@@ -270,7 +262,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
                 numCopies: numCopies,
                 releaseStrategy: releaseStrategy,
                 priceCentsUSD: priceCentsUSD,
-                isSoldOut: false,
+                status: ListingStatus.Active,
                 exists: true,
                 blockTimestampWhenPosted: blockTimestampWhenPosted
             })
@@ -292,6 +284,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
             numCopies,
             blockTimestampWhenPosted
         );
+
+        emit MetaEvidence(listingIdx, metaEvidenceURI);
     }
 
     error SenderAlreadyBoughtIt();
@@ -303,7 +297,21 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         // Will be written back to storage at the end.
         Listing memory listing = listings[listingIdx];
 
-        require(!listing.isSoldOut, ListingIsSoldOut());
+        require(listing.status == ListingStatus.Active, ListingIsSoldOut());
+
+        // Publisher unlisting logic
+        if (msg.sender == listing.publisher) {
+            listing.status = ListingStatus.Delisted;
+            linkedListings.moveToDelisted(listingIdx);
+            listings[listingIdx] = listing;
+
+            // Refund any accidentally sent ETH
+            if (msg.value > 0) {
+                (bool refunded, ) = msg.sender.call{value: msg.value}("");
+                require(refunded, PaymentFailed());
+            }
+            return;
+        }
 
         uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
         uint256 costWei = uint256(listing.priceCentsUSD) * weiPerCent;
@@ -316,11 +324,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         // Processing stategy depending on how many copies a listing has.
         if (listing.copies == NumCopiesCategory.One) {
             listing.numCopies = 0;
-            listing.isSoldOut = true;
+            listing.status = ListingStatus.Sold;
             linkedListings.moveToSold(listingIdx);
         } else if (listing.copies == NumCopiesCategory.N) {
             if (--listing.numCopies == 0) {
-                listing.isSoldOut = true;
+                listing.status = ListingStatus.Sold;
                 linkedListings.moveToSold(listingIdx);
             }
         } else {
@@ -337,14 +345,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
             listingReleasedTo[listingIdx][msg.sender] = true;
         }
 
-        // Collect the fee ($10 max) before moving the payment to escrow.
+        // Calculate the fee ($10 max)
         uint256 feeCentsUSD = (uint80(listing.priceCentsUSD) * uint80(PERCENT_FEE_2_DECIMALS) +
             9_999) / 10_000;
         feeCentsUSD = feeCentsUSD > 10_00 ? 10_00 : feeCentsUSD;
         uint256 feeWei = feeCentsUSD * weiPerCent;
-
-        // Account fee
-        feeStoreBalanceWei += feeWei;
 
         // Move to seller escrow
         uint96 weiToEscrow = uint96(costWei - feeWei);
@@ -353,9 +358,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         escrowState.createEscrow(
             msg.sender,
             listing.publisher,
-            publishers[1].selfAddress,
+            address(arbitratorContract),
             listingIdx,
             weiToEscrow,
+            uint96(feeWei),
             1 days + 1 minutes // 1 minute safety buffer
         );
 
@@ -367,8 +373,36 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         }
     }
 
-    function raiseDispute(uint256 escrowId) external {
+    function raiseDispute(uint256 escrowId, bytes calldata extraData) external payable {
+        // First modify internal state to prevent reentrancy and validate caller
         escrowState.raiseDispute(escrowId, msg.sender);
+
+        // Check fee
+        uint256 cost = arbitratorContract.arbitrationCost(extraData);
+        require(msg.value >= cost, InsufficientFunds());
+
+        // We pass 2 choices (Seller Wins = 1, Buyer Wins = 2)
+        uint256 disputeID = arbitratorContract.createDispute{value: cost}(2, extraData);
+        disputeToEscrow[disputeID] = escrowId;
+
+        // The listingIdx is used as _metaEvidenceID, escrowId as _evidenceGroupID
+        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
+        emit Dispute(arbitratorContract, disputeID, escrow.itemIdx, escrowId);
+
+        // Refund excess
+        uint256 excess = msg.value - cost;
+        if (excess > 0) {
+            (bool refunded, ) = msg.sender.call{value: excess}("");
+            require(refunded, PaymentFailed());
+        }
+    }
+
+    function submitEvidence(uint256 escrowId, string calldata evidenceURI) external {
+        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
+        // Ensure caller is buyer or seller
+        require(msg.sender == escrow.buyer || msg.sender == escrow.seller, "Not a party");
+
+        emit Evidence(arbitratorContract, escrowId, msg.sender, evidenceURI);
     }
 
     function approveDelivery(uint256 escrowId, uint8 rating) external {
@@ -379,8 +413,79 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         escrowState.claimPassedDeadline(escrowId);
     }
 
-    function resolveDispute(uint256 escrowId, address winner) external {
-        escrowState.resolveDispute(escrowId, msg.sender, winner);
+    function rule(uint256 _disputeID, uint256 _ruling) external override {
+        require(msg.sender == address(arbitratorContract), "Only Arbitrator");
+        uint256 escrowId = disputeToEscrow[_disputeID];
+
+        (address buyer, address seller) = escrowState.resolveDispute(escrowId, msg.sender, _ruling);
+
+        // Implement slashing if buyer won (_ruling == 2)
+        if (_ruling == 2) {
+            EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
+            Listing memory listing = listings[escrow.itemIdx];
+
+            // Calculate Court Cost (C_court) = $5 + 3% of listing price
+            // And Deterrence Penalty (D_pen) = 10% of listing price
+            uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+
+            uint256 priceCentsUSD = listing.priceCentsUSD;
+            uint256 courtCostCents = 5_00 + (priceCentsUSD * 3) / 100;
+            uint256 deterrenceCents = (priceCentsUSD * 10) / 100;
+
+            uint256 totalSlashCents = courtCostCents + deterrenceCents;
+            uint256 totalSlashWei = totalSlashCents * weiPerCent;
+
+            uint256 currentStake = publisherStake[seller];
+            uint256 slashedAmount = currentStake < totalSlashWei ? currentStake : totalSlashWei;
+
+            if (slashedAmount > 0) {
+                publisherStake[seller] -= slashedAmount;
+                // Credit slashed amount to buyer
+                escrowState.pendingWithdrawals[buyer] += slashedAmount;
+            }
+        }
+
+        emit Ruling(arbitratorContract, _disputeID, _ruling);
+    }
+
+    function getTrustValue(uint64 listingIdx) public view returns (uint256) {
+        Listing memory listing = listings[listingIdx];
+        address publisher = listing.publisher;
+
+        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+
+        uint256 priceCentsUSD = listing.priceCentsUSD;
+        uint256 courtCostWei = (5_00 + (priceCentsUSD * 3) / 100) * weiPerCent;
+        uint256 deterrenceWei = ((priceCentsUSD * 10) / 100) * weiPerCent;
+
+        uint256 stS = publisherStake[publisher];
+
+        uint256 feesPaid = escrowState.publisherFeesPaid[publisher];
+        uint256 feesLost = escrowState.publisherFeesLost[publisher];
+
+        uint256 rn = 0;
+        if (feesPaid > 10 * feesLost) {
+            rn = feesPaid - 10 * feesLost;
+        }
+
+        uint256 liquidGuarantee;
+        if (courtCostWei == 0) {
+            liquidGuarantee = 10000;
+        } else {
+            liquidGuarantee = (stS * 10000) / courtCostWei;
+            if (liquidGuarantee > 10000) liquidGuarantee = 10000;
+        }
+
+        uint256 totalTarget = courtCostWei + deterrenceWei;
+        uint256 honestyGuarantee;
+        if (totalTarget == 0) {
+            honestyGuarantee = 10000;
+        } else {
+            honestyGuarantee = ((stS + rn) * 10000) / totalTarget;
+            if (honestyGuarantee > 10000) honestyGuarantee = 10000;
+        }
+
+        return (liquidGuarantee / 2) + (honestyGuarantee / 2);
     }
 
     function withdrawFromEscrow() external nonReentrant {
@@ -432,10 +537,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
 
     error CantFetchMoreListingsThan(uint16);
 
-    // NOTE: Maybe have a version where it gets listings indiscriminatly (sold and unsold) from listings array directly.
-    // function getListings() public view {}
-
-    /// @dev IMPORTANT: nodeIdxStart is the index into linked list, so indexes 0 and 1 are sentinels.
+    /// @dev IMPORTANT: nodeIdxStart is the index into linked list, so indexes 0, 1 and 2 are sentinels.
     function getListings(
         uint64 nodeIdxStart,
         uint16 cnt,
@@ -453,7 +555,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
         uint16 actualCount = 0;
 
         if (isSearchDirectionPast) {
-            for (uint16 i = 0; i < cnt && currNode.prev > 1; ++i) {
+            for (uint16 i = 0; i < cnt && currNode.prev > 2; ++i) {
                 tempRes[actualCount] = listings[
                     DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.prev)
                 ];
@@ -461,7 +563,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig {
                 actualCount++;
             }
         } else {
-            for (uint16 i = 0; i < cnt && currNode.next > 1; ++i) {
+            for (uint16 i = 0; i < cnt && currNode.next > 2; ++i) {
                 tempRes[actualCount] = listings[
                     DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.next)
                 ];

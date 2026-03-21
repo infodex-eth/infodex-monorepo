@@ -1,4 +1,9 @@
-import { FHEListingsGate, FHEListingsGate__factory } from "../types";
+import {
+  FHEListingsGate,
+  FHEListingsGate__factory,
+  JurorCourt,
+  JurorCourt__factory,
+} from "../types";
 import { FhevmType } from "@fhevm/hardhat-plugin";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
@@ -24,6 +29,11 @@ enum EscrowStatus {
   DisputeEndedBuyerWon = 4,
   DisputeEndedPublisherWon = 5,
 }
+enum ListingStatus {
+  Active = 0,
+  Sold = 1,
+  Delisted = 2,
+}
 
 type Signers = {
   deployer: HardhatEthersSigner; // arbitrator
@@ -36,11 +46,23 @@ const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
 const WEI_PER_CENT = (1n * 10n ** 24n) / ETH_PRICE_IN_USD_8_DECIMALS;
 const SENTINEL_UNSOLD_IDX = 0n;
 const SENTINEL_SOLD_IDX = 1n;
+const SENTINEL_DELISTED_IDX = 2n;
 
 async function deploy() {
   const factory = (await ethers.getContractFactory("FHEListingsGate")) as FHEListingsGate__factory;
   const contract = (await factory.deploy()) as FHEListingsGate;
-  return { contract, address: await contract.getAddress() };
+
+  const courtFactory = (await ethers.getContractFactory("JurorCourt")) as JurorCourt__factory;
+  const courtContract = (await courtFactory.deploy()) as JurorCourt;
+
+  await contract.setArbitrator(await courtContract.getAddress());
+
+  return {
+    contract,
+    address: await contract.getAddress(),
+    courtContract,
+    courtAddress: await courtContract.getAddress(),
+  };
 }
 
 async function encryptKey(contractAddress: string, signerAddress: string, clearKey: bigint) {
@@ -50,6 +72,7 @@ async function encryptKey(contractAddress: string, signerAddress: string, clearK
 describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () => {
   let signers: Signers;
   let contract: FHEListingsGate;
+  let courtContract: JurorCourt;
   let contractAddress: string;
 
   before(async () => {
@@ -63,7 +86,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
   });
 
   beforeEach(async () => {
-    ({ contract, address: contractAddress } = await deploy());
+    ({ contract, address: contractAddress, courtContract } = await deploy());
   });
 
   // ==================== Publisher & Deployment ====================
@@ -105,6 +128,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
           10n,
           enc.handles[0],
           enc.inputProof,
+          "ipfs://dummy",
         );
       await expect(
         contract.connect(signers.bob).buyListing(0n, { value: 100n }),
@@ -124,6 +148,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
             0n,
             enc.handles[0],
             enc.inputProof,
+            "ipfs://dummy",
           ),
       ).to.be.revertedWithCustomError(contract, "BadNumberOfCopies");
     });
@@ -140,6 +165,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
           0n,
           enc.handles[0],
           enc.inputProof,
+          "ipfs://dummy",
         );
       const listing = await contract.listings(0);
       expect(listing.publisher).to.eq(signers.alice.address);
@@ -169,6 +195,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
           0n,
           enc.handles[0],
           enc.inputProof,
+          "ipfs://dummy",
         );
     });
 
@@ -203,16 +230,25 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
 
     it("Dispute → arbitrator sides with buyer", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0);
-      await contract.connect(signers.deployer).resolveDispute(0, signers.bob.address);
+
+      const extraData = "0x";
+      const courtCost = await courtContract.arbitrationCost(extraData);
+
+      await contract.connect(signers.bob).raiseDispute(0, extraData, { value: courtCost });
+
+      await time.increase(3 * 24 * 60 * 60 + 10); // Wait for voting deadline
+
+      // Simulate arbitrator resolution (buyer wins)
+      await courtContract.connect(signers.deployer).executeRuling(0, 0, 1);
+
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.DisputeEndedBuyerWon);
-      expect(await contract.getPendingBalance(signers.bob.address)).to.eq(expectedEscrowWei);
-      // NOTE: buyer still lost the fee – documented TODO
+      expect(await contract.getPendingBalance(signers.bob.address)).to.eq(costWei);
+      // NOTE: buyer gets full refund including the fee!
     });
 
     // ==================== NEW: Delisting workflows ====================
-    it("Publisher delisting (One copy) removes from unsold list", async () => {
+    it("Publisher delisting (One copy) removes from unsold list and bypasses escrow", async () => {
       const e = await encryptKey(contractAddress, signers.alice.address, 0x123n);
       await contract.connect(signers.alice).createListing(
         title, // uses the describe-level title
@@ -222,28 +258,41 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
         1n,
         e.handles[0],
         e.inputProof,
+        "ipfs://dummy",
       );
 
+      // Buy own listing (bypasses escrow entirely)
       await contract.connect(signers.alice).buyListing(1n, { value: costWei });
-      await time.increase(1);
-      await contract.connect(signers.alice).claimPassedDeadline(1);
 
+      // Check lists
       const unsold = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
       const sold = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
+      const delisted = await contract.getListings(SENTINEL_DELISTED_IDX, 5, false);
 
       expect(unsold.length).to.eq(1); // original Infinite listing still unsold
-      expect(sold.length).to.eq(1); // the One-copy listing is now in sold list
+      expect(sold.length).to.eq(0); // the One-copy listing is NOT in sold list
+      expect(delisted.length).to.eq(1); // it is in the delisted list
+
+      const listing = await contract.listings(1n);
+      expect(listing.status).to.eq(ListingStatus.Delisted);
     });
 
-    it("Infinite copy self-buy does NOT remove from unsold (edge case)", async () => {
+    it("Infinite copy self-buy completely delists it", async () => {
       await contract.connect(signers.alice).buyListing(0n, { value: costWei });
       const unsold = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
-      expect(unsold.length).to.eq(1); // still there
+      expect(unsold.length).to.eq(0); // completely removed
+
+      const delisted = await contract.getListings(SENTINEL_DELISTED_IDX, 5, false);
+      expect(delisted.length).to.eq(1);
     });
 
     // ==================== NEW: Fee withdrawal (only OG) ====================
-    it("OG can withdraw only the fee portion (not escrow)", async () => {
+    it("OG can withdraw only the fee portion (after escrow resolution)", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+
+      // wait for fee to be released by resolving the escrow
+      await contract.connect(signers.bob).approveDelivery(0, 10);
+
       const contractBalBefore = await ethers.provider.getBalance(contractAddress);
       const feeWei = expectedFeeCents * WEI_PER_CENT;
 
@@ -252,8 +301,8 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
       const contractBalAfter = await ethers.provider.getBalance(contractAddress);
       expect(contractBalAfter).to.eq(contractBalBefore - feeWei);
 
-      // escrow funds are STILL in the escrow mapping (not moved to pendingWithdrawals)
-      expect(await contract.getPendingBalance(signers.alice.address)).to.eq(0n);
+      // escrow funds are in the pendingWithdrawals mapping for the seller
+      expect(await contract.getPendingBalance(signers.alice.address)).to.eq(expectedEscrowWei);
 
       // NEW: second call now correctly reverts thanks to your FeeBalanceIs0 require
       await expect(contract.connect(signers.deployer).ogWithdraw()).to.be.revertedWithCustomError(
@@ -279,50 +328,54 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
 
     it("Non-buyer cannot approveDelivery / raiseDispute", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await expect(contract.connect(signers.charlie).approveDelivery(0, 10)).to.be.revertedWith(
-        "Only buyer",
-      );
-      await expect(contract.connect(signers.charlie).raiseDispute(0)).to.be.revertedWith(
-        "Only buyer can dispute",
-      );
+      await expect(
+        contract.connect(signers.charlie).approveDelivery(0, 10),
+      ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
+
+      const courtCost = await courtContract.arbitrationCost("0x");
+      await expect(
+        contract.connect(signers.charlie).raiseDispute(0, "0x", { value: courtCost }),
+      ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
     });
 
     it("Cannot claim before deadline", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await expect(contract.connect(signers.alice).claimPassedDeadline(0)).to.be.revertedWith(
-        "Dispute window still open",
-      );
+      await expect(
+        contract.connect(signers.alice).claimPassedDeadline(0),
+      ).to.be.revertedWithCustomError(contract, "DisputeWindowStillOpen");
     });
 
     it("Cannot raise dispute after deadline", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await time.increase(24 * 60 * 60 + 120);
-      await expect(contract.connect(signers.bob).raiseDispute(0)).to.be.revertedWith(
-        "Dispute window closed",
-      );
+      const courtCost = await courtContract.arbitrationCost("0x");
+      await expect(
+        contract.connect(signers.bob).raiseDispute(0, "0x", { value: courtCost }),
+      ).to.be.revertedWithCustomError(contract, "DisputeWindowClosed");
     });
 
     it("Arbitrator cannot pick invalid winner", async () => {
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0);
-      await expect(
-        contract.connect(signers.deployer).resolveDispute(0, signers.charlie.address),
-      ).to.be.revertedWith("Winner must be buyer or seller");
+      // Direct call to rule should revert if caller is not the arbitrator
+      await expect(contract.connect(signers.deployer).rule(0, 3)).to.be.revertedWith(
+        "Only Arbitrator",
+      );
     });
 
     it("Withdraw with no pending funds reverts", async () => {
-      await expect(contract.connect(signers.deployer).withdrawFromEscrow()).to.be.revertedWith(
-        "No funds to withdraw",
-      );
+      await expect(
+        contract.connect(signers.deployer).withdrawFromEscrow(),
+      ).to.be.revertedWithCustomError(contract, "NoFundsToWithdraw");
     });
 
     it("Seller cannot withdraw escrow that belongs to buyer", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0);
-      await contract.connect(signers.deployer).resolveDispute(0, signers.bob.address);
-      await expect(contract.connect(signers.alice).withdrawFromEscrow()).to.be.revertedWith(
-        "No funds to withdraw",
-      );
+      const courtCost = await courtContract.arbitrationCost("0x");
+      await contract.connect(signers.bob).raiseDispute(0, "0x", { value: courtCost });
+      await time.increase(3 * 24 * 60 * 60 + 10); // Wait for voting deadline
+      await courtContract.connect(signers.deployer).executeRuling(0, 0, 1);
+      await expect(
+        contract.connect(signers.alice).withdrawFromEscrow(),
+      ).to.be.revertedWithCustomError(contract, "NoFundsToWithdraw");
     });
   });
 
@@ -340,10 +393,11 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
           1n,
           enc.handles[0],
           enc.inputProof,
+          "ipfs://dummy",
         );
       await contract.connect(signers.bob).buyListing(0n, { value: 10_00n * WEI_PER_CENT });
       const listing = await contract.listings(0);
-      expect(listing.isSoldOut).to.be.true;
+      expect(listing.status).to.eq(ListingStatus.Sold);
 
       const unsold = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
       expect(unsold.length).to.eq(0);
@@ -372,6 +426,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
           1n,
           enc.handles[0],
           enc.inputProof,
+          "ipfs://dummy",
         );
       listingIdx = 0n;
     });
@@ -395,6 +450,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
           1n,
           encrypted.handles[0],
           encrypted.inputProof,
+          "ipfs://dummy",
         );
 
       // New listing is at index = length before the push
@@ -454,6 +510,7 @@ describe("FHEListingsGate (updated for new escrow + fee + delisting logic)", () 
             1n,
             enc.handles[0],
             enc.inputProof,
+            "ipfs://dummy",
           );
       }
     });
