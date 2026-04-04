@@ -29,6 +29,15 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     // Platform AI Oracle / Admin setup for initial phase
     address public admin;
 
+    // --- Errors ---
+    error InsufficientFee();
+    error OnlyAdmin();
+    error VotingEnded();
+    error NotInVotingPhase();
+    error AlreadyResolved();
+    error VotingNotEnded();
+    error AppealsNotImplemented();
+
     constructor() {
         admin = msg.sender;
     }
@@ -50,7 +59,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         bytes calldata _extraData
     ) external payable override returns (uint256 disputeID) {
         uint256 cost = arbitrationCost(_extraData);
-        require(msg.value >= cost, "Insufficient fee");
+        if (msg.value < cost) revert InsufficientFee();
 
         disputeID = nextDisputeId++;
         Dispute storage d = disputes[disputeID];
@@ -73,15 +82,18 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         bytes calldata inputProof
     ) external {
         // Initially only admin is a juror, later this drafts from a pool based on stake
-        require(msg.sender == admin, "Only admin juror for now");
+        if (msg.sender != admin) revert OnlyAdmin();
 
         Dispute storage d = disputes[disputeID];
-        require(block.timestamp <= d.voteDeadline, "Voting ended");
-        require(d.status == DisputeStatus.Waiting, "Not in voting phase");
+        if (block.timestamp > d.voteDeadline) revert VotingEnded();
+        if (d.status != DisputeStatus.Waiting) revert NotInVotingPhase();
 
         // FHE Vote Casting
         // Vote = 1 (Seller Wins), Vote = 2 (Buyer Wins)
         euint128 encryptedVote = FHE.fromExternal(inputKeyCt, inputProof);
+
+        // Ensure standard FHE capability scoping
+        FHE.allowThis(encryptedVote);
 
         // FHE.eq returns ebool
         ebool isSeller = FHE.eq(encryptedVote, FHE.asEuint128(1));
@@ -102,15 +114,17 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
     // After the deadline, compute the result.
     // In a fully developed fhevm@0.4+ project this uses Gateway decryption callbacks.
-    // For this milestone scaffold, we provide the logic that would be inside the callback.
     function executeRuling(
         uint256 disputeID,
         uint256 _decryptedSellerVotes,
         uint256 _decryptedBuyerVotes
     ) external {
+        // Protect callback
+        if (msg.sender != admin) revert OnlyAdmin();
+
         Dispute storage d = disputes[disputeID];
-        require(d.status == DisputeStatus.Waiting, "Already resolved");
-        require(block.timestamp > d.voteDeadline, "Voting not ended");
+        if (d.status != DisputeStatus.Waiting) revert AlreadyResolved();
+        if (block.timestamp <= d.voteDeadline) revert VotingNotEnded();
 
         d.status = DisputeStatus.Solved;
 
@@ -127,9 +141,6 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
         d.finalRuling = winningRuling;
 
-        // Slashing minority jurors and rewarding majority happens here
-        // ...
-
         // Callback to Escrow
         d.arbitrable.rule(disputeID, winningRuling);
     }
@@ -137,7 +148,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     // ---- ERC-792 Compliance stubs ----
 
     function appeal(uint256 _disputeID, bytes calldata _extraData) external payable override {
-        revert("Appeals not yet implemented");
+        revert AppealsNotImplemented();
     }
 
     function appealCost(

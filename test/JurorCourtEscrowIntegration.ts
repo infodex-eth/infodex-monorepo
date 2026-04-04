@@ -198,7 +198,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
 
       // Buyer disputes and pays $8 court fee
-      await contract.connect(signers.bob).raiseDispute(0, "0x", { value: courtCostWei });
+      await contract.connect(signers.bob).raiseDispute(0, { value: courtCostWei });
 
       // Fast forward voting window
       await time.increase(3 * 24 * 60 * 60 + 10);
@@ -219,7 +219,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
     it("Workflow: Buyer Wins (Under-collateralized / Griefing)", async () => {
       // Publisher stakes 0.
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, "0x", { value: courtCostWei });
+      await contract.connect(signers.bob).raiseDispute(0, { value: courtCostWei });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
       await courtContract.connect(signers.deployer).executeRuling(0, 0, 1);
@@ -238,7 +238,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
       await contract.connect(signers.alice).depositStake({ value: courtCostWei });
 
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, "0x", { value: courtCostWei });
+      await contract.connect(signers.bob).raiseDispute(0, { value: courtCostWei });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
       // Arbitrator rules in favor of Seller (1)
@@ -286,7 +286,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
 
       // We made 10 purchases above (which created escrows 0 to 9).
       // This new purchase is the 11th, so escrow ID is 10.
-      await contract.connect(signers.bob).raiseDispute(10, "0x", { value: courtCostWei });
+      await contract.connect(signers.bob).raiseDispute(10, { value: courtCostWei });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
       await courtContract.connect(signers.deployer).executeRuling(0, 0, 1); // dispute 0
