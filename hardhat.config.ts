@@ -1,3 +1,7 @@
+import * as dotenv from "dotenv";
+// Load environment variables from the .env file
+dotenv.config({ override: true });
+
 import "@fhevm/hardhat-plugin";
 import "@nomicfoundation/hardhat-chai-matchers";
 import "@nomicfoundation/hardhat-ethers";
@@ -8,20 +12,26 @@ import "hardhat-gas-reporter";
 import type { HardhatUserConfig } from "hardhat/config";
 import { vars } from "hardhat/config";
 import "solidity-coverage";
+import "solidity-docgen";
 
 import "./tasks/accounts";
 import "./tasks/FHECounter";
+import "./tasks/probeWallet";
+import "./tasks/seedListings";
 
 // Run 'npx hardhat vars setup' to see the list of variables that need to be set
-
 const MNEMONIC: string = vars.get(
   "MNEMONIC",
   "test test test test test test test test test test test junk",
 );
-const INFURA_API_KEY: string = vars.get(
-  "INFURA_API_KEY",
-  "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
-);
+
+// Retrieve private keys from the .env file
+const SEPOLIA_PRIVATE_KEY = process.env.SEPOLIA_PRIVATE_KEY;
+const ETHERSCAN_API_KEY = process.env.ETHERSCAN_API_KEY;
+if (!ETHERSCAN_API_KEY) {
+  console.error("No ETHERSCAN_API_KEY found in the process.env; make sure it's set in .env file.");
+  process.exit(1);
+}
 
 const config: HardhatUserConfig = {
   defaultNetwork: "hardhat",
@@ -29,9 +39,7 @@ const config: HardhatUserConfig = {
     deployer: 0,
   },
   etherscan: {
-    apiKey: {
-      sepolia: vars.get("ETHERSCAN_API_KEY", ""),
-    },
+    apiKey: ETHERSCAN_API_KEY,
   },
   gasReporter: {
     currency: "USD",
@@ -57,12 +65,8 @@ const config: HardhatUserConfig = {
       url: "http://localhost:8545",
     },
     sepolia: {
-      accounts: {
-        mnemonic: MNEMONIC,
-        path: "m/44'/60'/0'/0/",
-        count: 10,
-        initialIndex: 3,
-      },
+      // If the private key exists in .env, use it. Otherwise, fallback to an empty array
+      accounts: SEPOLIA_PRIVATE_KEY ? [SEPOLIA_PRIVATE_KEY] : [],
       chainId: 11155111,
       url: `https://ethereum-sepolia-rpc.publicnode.com`,
     },
@@ -94,6 +98,11 @@ const config: HardhatUserConfig = {
   typechain: {
     outDir: "types",
     target: "ethers-v6",
+  },
+  docgen: {
+    outputDir: "../static-spa-frontend-preact-daisyui/docs",
+    pages: "items",
+    exclude: ["mocks/"],
   },
 };
 

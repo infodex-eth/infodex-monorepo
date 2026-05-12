@@ -58,9 +58,6 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         uint256 _choices,
         bytes calldata _extraData
     ) external payable override returns (uint256 disputeID) {
-        uint256 cost = arbitrationCost(_extraData);
-        if (msg.value < cost) revert InsufficientFee();
-
         disputeID = nextDisputeId++;
         Dispute storage d = disputes[disputeID];
         d.arbitrable = IArbitrable(msg.sender);
@@ -117,7 +114,9 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     function executeRuling(
         uint256 disputeID,
         uint256 _decryptedSellerVotes,
-        uint256 _decryptedBuyerVotes
+        uint256 _decryptedBuyerVotes,
+        address[] calldata _votedSeller,
+        address[] calldata _votedBuyer
     ) external {
         // Protect callback
         if (msg.sender != admin) revert OnlyAdmin();
@@ -141,8 +140,48 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
         d.finalRuling = winningRuling;
 
+        // Store juror payout data
+        for (uint i = 0; i < _votedSeller.length; i++) {
+            disputeJurors[disputeID][_votedSeller[i]] = 1;
+            disputeVoters[disputeID].push(_votedSeller[i]);
+        }
+        for (uint i = 0; i < _votedBuyer.length; i++) {
+            disputeJurors[disputeID][_votedBuyer[i]] = 2;
+            disputeVoters[disputeID].push(_votedBuyer[i]);
+        }
+
         // Callback to Escrow
         d.arbitrable.rule(disputeID, winningRuling);
+    }
+
+    mapping(uint256 => mapping(address => uint256)) public disputeJurors;
+    mapping(uint256 => address[]) public disputeVoters;
+
+    function getJurorPayoutData(
+        uint256 disputeID
+    ) external view returns (address[] memory majority, address[] memory minority) {
+        Dispute storage d = disputes[disputeID];
+        uint256 winningRuling = d.finalRuling;
+
+        address[] memory voters = disputeVoters[disputeID];
+
+        uint256 majorityCount;
+        uint256 minorityCount;
+        for (uint i = 0; i < voters.length; i++) {
+            if (disputeJurors[disputeID][voters[i]] == winningRuling) majorityCount++;
+            else if (disputeJurors[disputeID][voters[i]] != 0) minorityCount++;
+        }
+
+        majority = new address[](majorityCount);
+        minority = new address[](minorityCount);
+
+        uint256 majIdx;
+        uint256 minIdx;
+        for (uint i = 0; i < voters.length; i++) {
+            uint256 vote = disputeJurors[disputeID][voters[i]];
+            if (vote == winningRuling) majority[majIdx++] = voters[i];
+            else if (vote != 0) minority[minIdx++] = voters[i];
+        }
     }
 
     // ---- ERC-792 Compliance stubs ----

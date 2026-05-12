@@ -9,6 +9,12 @@ import {EscrowLib} from "./EscrowLib.sol";
 import {IArbitrable} from "./IArbitrable.sol";
 import {IArbitrator} from "./IArbitrator.sol";
 
+interface IJurorCourt is IArbitrator {
+    function getJurorPayoutData(
+        uint256 disputeID
+    ) external view returns (address[] memory majority, address[] memory minority);
+}
+
 /// @title FHE gate for listings
 ///
 /// @notice This contract guards listings and releases them upon purchase.
@@ -201,9 +207,18 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         externalEuint128 inputKeyCt,
         bytes calldata inputProof,
         string calldata metaEvidenceURI
-    ) external nonReentrant {
+    ) external payable nonReentrant {
         if (copies == NumCopiesCategory.N && (numCopies == 0 || numCopies > MAX_N_COPIES)) {
             revert BadNumberOfCopies(numCopies);
+        }
+
+        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        uint256 courtCostWei = (5_00 + (uint256(priceCentsUSD) * 3) / 100) * weiPerCent;
+        uint256 deterrenceWei = ((uint256(priceCentsUSD) * 10) / 100) * weiPerCent;
+        uint256 requiredStake = courtCostWei + deterrenceWei;
+
+        if (msg.value > 0) {
+            publisherStake[msg.sender] += msg.value;
         }
 
         euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
@@ -335,22 +350,27 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     }
 
     function raiseDispute(uint256 escrowId) external payable {
-        // Using natively determined extraData avoids price spoofing attacks
-        escrowState.raiseDispute(escrowId, msg.sender);
-
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
         Listing memory listing = listings[escrow.itemIdx];
 
         bytes memory extraData = abi.encode(uint256(listing.priceCentsUSD));
-        uint256 cost = arbitratorContract.arbitrationCost(extraData);
-        if (msg.value < cost) revert InsufficientFunds();
+        uint256 courtCost = arbitratorContract.arbitrationCost(extraData);
 
-        uint256 disputeID = arbitratorContract.createDispute{value: cost}(2, extraData);
+        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        uint256 deterrencePenalty = ((uint256(listing.priceCentsUSD) * 3) / 100) * weiPerCent;
+        uint256 totalCost = courtCost + deterrencePenalty;
+
+        if (msg.value < totalCost) revert InsufficientFunds();
+
+        // Using natively determined extraData avoids price spoofing attacks
+        escrowState.raiseDispute(escrowId, msg.sender, uint96(totalCost));
+
+        uint256 disputeID = arbitratorContract.createDispute(2, extraData);
         disputeToEscrow[disputeID] = escrowId;
 
         emit Dispute(arbitratorContract, disputeID, escrow.itemIdx, escrowId);
 
-        uint256 excess = msg.value - cost;
+        uint256 excess = msg.value - totalCost;
         if (excess > 0) {
             (bool refunded, ) = msg.sender.call{value: excess}("");
             if (!refunded) revert PaymentFailed();
@@ -390,9 +410,37 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         (address buyer, address seller) = escrowState.resolveDispute(escrowId, msg.sender, _ruling);
 
-        // Only slash if buyer won
+        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
+        if (escrow.status == EscrowLib.Status.AwaitingRetrial) {
+            emit Ruling(arbitratorContract, _disputeID, _ruling);
+            return;
+        }
+
+        Listing memory listing = listings[escrow.itemIdx];
+        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        uint256 courtCostWei = (5_00 + (uint256(listing.priceCentsUSD) * 3) / 100) * weiPerCent;
+
+        // Retrieve jurors
+        (address[] memory majority, ) = IJurorCourt(address(arbitratorContract)).getJurorPayoutData(
+            _disputeID
+        );
+
+        // Payout jurors from the buyerDisputeFee / courtCost
+        if (majority.length > 0) {
+            uint256 payoutPerJuror = courtCostWei / majority.length;
+            for (uint i = 0; i < majority.length; i++) {
+                escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
+            }
+        } else {
+            // No majority? Refund to system fee balance
+            escrowState.feeStoreBalanceWei += courtCostWei;
+        }
+
+        uint256 deterrenceWeiBuyerPaid = escrow.buyerDisputeFee - courtCostWei;
+        uint256 locked = escrowLockedStake[escrowId]; // seller's staked amount
+
         if (_ruling == 2) {
-            uint256 locked = escrowLockedStake[escrowId];
+            // Buyer won
             if (locked > 0) {
                 // Free it up internally and slash it
                 publisherLockedStake[seller] -= locked;
@@ -402,12 +450,37 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 // Credit slashed amount to buyer
                 escrowState.pendingWithdrawals[buyer] += locked;
             }
+            // Refund buyer their dispute fee
+            escrowState.pendingWithdrawals[buyer] += escrow.buyerDisputeFee;
         } else {
-            // Seller won, safely unlock and return the frozen stake
+            // Seller won
+            // Free seller's stake
             _unlockStake(escrowId);
+
+            // Seller also gets the buyer's deterrence penalty
+            escrowState.pendingWithdrawals[seller] += deterrenceWeiBuyerPaid;
         }
 
         emit Ruling(arbitratorContract, _disputeID, _ruling);
+    }
+
+    function triggerDefaultFinalization(uint256 escrowId) external {
+        (, address seller) = escrowState.forceFinalize(escrowId);
+
+        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
+        Listing memory listing = listings[escrow.itemIdx];
+        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        uint256 courtCostWei = (5_00 + (uint256(listing.priceCentsUSD) * 3) / 100) * weiPerCent;
+
+        uint256 deterrenceWeiBuyerPaid = escrow.buyerDisputeFee - courtCostWei;
+
+        _unlockStake(escrowId);
+        escrowState.pendingWithdrawals[seller] += deterrenceWeiBuyerPaid;
+
+        // Optionally slash non-participating jurors here... (Skipped for simplicity, fee goes to system)
+        escrowState.feeStoreBalanceWei += courtCostWei;
+
+        emit Ruling(arbitratorContract, 0, 1);
     }
 
     function getTrustValue(uint64 listingIdx) public view returns (uint256) {

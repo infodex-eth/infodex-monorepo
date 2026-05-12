@@ -198,18 +198,22 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
 
       // Buyer disputes and pays $8 court fee
-      await contract.connect(signers.bob).raiseDispute(0, { value: courtCostWei });
+      const totalCost = courtCostWei + deterrenceWei;
+      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
 
       // Fast forward voting window
       await time.increase(3 * 24 * 60 * 60 + 10);
 
       // Arbitrator rules in favor of Buyer (2)
-      await courtContract.connect(signers.deployer).executeRuling(0, 0, 1); // 0 seller votes, 1 buyer vote -> buyer wins
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 0, 1, [], [signers.deployer.address]); // 0 seller votes, 1 buyer vote -> buyer wins
 
       // Assertions
       const pendingBuyer = await contract.getPendingBalance(signers.bob.address);
-      // Buyer gets $100 refund (costWei) + $18 slashed from seller
-      expect(pendingBuyer).to.eq(costWei + courtCostWei + deterrenceWei);
+      // Buyer gets $100 refund (costWei) + full buyer dispute fee refunded + $18 slashed from seller
+      const buyerDisputeFee = courtCostWei + ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+      expect(pendingBuyer).to.eq(costWei + buyerDisputeFee + courtCostWei + deterrenceWei);
 
       // Publisher stake is slashed from $18 to $0
       const newStake = await contract.publisherStake(signers.alice.address);
@@ -219,14 +223,18 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
     it("Workflow: Buyer Wins (Under-collateralized / Griefing)", async () => {
       // Publisher stakes 0.
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, { value: courtCostWei });
+      const totalCost = courtCostWei + deterrenceWei;
+      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
-      await courtContract.connect(signers.deployer).executeRuling(0, 0, 1);
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
 
-      // Buyer gets $100 refund ONLY (no slashed funds to claim)
+      // Buyer gets $100 refund ONLY (no slashed funds to claim) + refunded buyer dispute fee
+      const buyerDisputeFee = courtCostWei + ((priceCents * 3n) / 100n) * WEI_PER_CENT;
       const pendingBuyer = await contract.getPendingBalance(signers.bob.address);
-      expect(pendingBuyer).to.eq(costWei);
+      expect(pendingBuyer).to.eq(costWei + buyerDisputeFee);
 
       // Publisher stake remains 0
       const newStake = await contract.publisherStake(signers.alice.address);
@@ -238,16 +246,20 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
       await contract.connect(signers.alice).depositStake({ value: courtCostWei });
 
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, { value: courtCostWei });
+      const totalCost = courtCostWei + deterrenceWei;
+      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
       // Arbitrator rules in favor of Seller (1)
-      await courtContract.connect(signers.deployer).executeRuling(0, 1, 0);
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 1, 0, [signers.deployer.address], []);
 
-      // Seller receives $100 (minus 1% protocol fee)
+      // Seller receives $100 (minus 1% protocol fee) + buyer's deterrence penalty
       const feeWei = 1_00n * WEI_PER_CENT;
+      const buyerDeterrenceWei = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
       const pendingSeller = await contract.getPendingBalance(signers.alice.address);
-      expect(pendingSeller).to.eq(costWei - feeWei);
+      expect(pendingSeller).to.eq(costWei - feeWei + buyerDeterrenceWei);
 
       // Trust Value should go up because reputation grew
       const trustValue = await contract.getTrustValue(0);
@@ -286,10 +298,13 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing)", () => {
 
       // We made 10 purchases above (which created escrows 0 to 9).
       // This new purchase is the 11th, so escrow ID is 10.
-      await contract.connect(signers.bob).raiseDispute(10, { value: courtCostWei });
+      const totalCost = courtCostWei + deterrenceWei;
+      await contract.connect(signers.bob).raiseDispute(10, { value: totalCost });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
-      await courtContract.connect(signers.deployer).executeRuling(0, 0, 1); // dispute 0
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 0, 1, [], [signers.deployer.address]); // dispute 0
 
       // Trust Value should drop heavily due to 10x penalty multiplier wiping out rep
       // Note: Because the seller's $8 stake was also slashed to 0, the new TV is 0% (lg=0, hg=0)

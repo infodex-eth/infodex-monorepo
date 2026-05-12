@@ -26,8 +26,9 @@ enum EscrowStatus {
   Reviewed = 1,
   ChallengePeriodEnded = 2,
   InDispute = 3,
-  DisputeEndedBuyerWon = 4,
-  DisputeEndedPublisherWon = 5,
+  AwaitingRetrial = 4,
+  DisputeEndedBuyerWon = 5,
+  DisputeEndedPublisherWon = 6,
 }
 enum ListingStatus {
   Active = 0,
@@ -321,8 +322,10 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
       // Calculate exact court cost locally since extraData is handled natively
       const extraData = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]);
       const courtCost = await courtContract.arbitrationCost(extraData);
+      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+      const totalCost = courtCost + deterrencePenalty;
 
-      await contract.connect(signers.bob).raiseDispute(0, { value: courtCost });
+      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
 
       // Alice's stake is actively locked in a dispute, she cannot withdraw and flee
       await expect(
@@ -332,16 +335,18 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
       await time.increase(3 * 24 * 60 * 60 + 10); // Wait for voting deadline
 
       // Simulate arbitrator resolution (buyer wins)
-      await courtContract.connect(signers.deployer).executeRuling(0, 0, 1);
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
 
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.DisputeEndedBuyerWon);
 
-      // Buyer gets refund + slashed stake
+      // Buyer gets refund + slashed stake + refunded dispute fee
       const pendingBob = await contract.getPendingBalance(signers.bob.address);
       const totalSlashWei = courtCostWei + deterrenceWei;
 
-      expect(pendingBob).to.eq(costWei + totalSlashWei);
+      expect(pendingBob).to.eq(costWei + totalSlashWei + totalCost);
 
       // Alice's total stake should be 0 now since it was legitimately slashed
       expect(await contract.publisherStake(signers.alice.address)).to.eq(0n);
@@ -351,13 +356,15 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const extraData = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]);
       const courtCost = await courtContract.arbitrationCost(extraData);
-      await contract.connect(signers.bob).raiseDispute(0, { value: courtCost });
+      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+      const totalCost = courtCost + deterrencePenalty;
+      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
 
       // Random user/party tries to artificially execute ruling
       await expect(
-        courtContract.connect(signers.alice).executeRuling(0, 0, 1),
+        courtContract.connect(signers.alice).executeRuling(0, 0, 1, [], [signers.deployer.address]),
       ).to.be.revertedWithCustomError(courtContract, "OnlyAdmin");
     });
 
@@ -443,8 +450,10 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
       const courtCost = await courtContract.arbitrationCost(
         ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]),
       );
+      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+      const totalCost = courtCost + deterrencePenalty;
       await expect(
-        contract.connect(signers.charlie).raiseDispute(0, { value: courtCost }),
+        contract.connect(signers.charlie).raiseDispute(0, { value: totalCost }),
       ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
     });
 
@@ -461,8 +470,10 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
       const courtCost = await courtContract.arbitrationCost(
         ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]),
       );
+      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+      const totalCost = courtCost + deterrencePenalty;
       await expect(
-        contract.connect(signers.bob).raiseDispute(0, { value: courtCost }),
+        contract.connect(signers.bob).raiseDispute(0, { value: totalCost }),
       ).to.be.revertedWithCustomError(contract, "DisputeWindowClosed");
     });
 
@@ -481,12 +492,15 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
 
     it("Seller cannot withdraw escrow that belongs to buyer", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      const courtCost = await courtContract.arbitrationCost(
-        ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]),
-      );
-      await contract.connect(signers.bob).raiseDispute(0, { value: courtCost });
+      const extraData = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]);
+      const courtCost = await courtContract.arbitrationCost(extraData);
+      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+      const totalCost = courtCost + deterrencePenalty;
+      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
       await time.increase(3 * 24 * 60 * 60 + 10);
-      await courtContract.connect(signers.deployer).executeRuling(0, 0, 1);
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
 
       await expect(
         contract.connect(signers.alice).withdrawFromEscrow(),
