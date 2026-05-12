@@ -3,7 +3,7 @@
 @theme {
   --radius-sm: 2px;
   --radius-md: 3px;
-  --radius-lg: 5px;
+  --radius-lg: 4px;
   --radius-xl: 7px;
 }
 
@@ -18,7 +18,7 @@
 [data-theme="business"] {
   --radius-selector: 2px;
   --radius-field: 3px;
-  --radius-box: 5px;
+  --radius-box: 4px;
 }
 
 @layer base {
@@ -62,7 +62,7 @@
 
   p {
     /* Regular paragraph text — your main content */
-    @apply text-base leading-relaxed text-base-content;
+    @apply text-base leading-relaxed pb-3 text-base-content;
   }
 
   /* =============================================
@@ -136,7 +136,7 @@
   }
 
   li {
-    @apply leading-relaxed;
+    @apply text-base leading-relaxed;
   }
 
   /* =============================================
@@ -156,6 +156,6 @@
   }
 
   pre {
-    @apply bg-base-200 p-4 rounded-lg overflow-auto my-6 text-sm font-mono;
+    @apply bg-base-200 p-3 rounded-lg overflow-auto my-6 text-sm font-mono;
   }
 }

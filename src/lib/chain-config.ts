@@ -1,0 +1,107 @@
+// Single source of truth for per-chain config and feature flags.
+//
+// The chain selector in the UI exposes mainnet, sepolia, and the Hardhat
+// node (chainId 31337). Some features (Chainlink price feed, the demo Logger
+// contract for batched calls, Turbo bundler payments, FHE writes) are not
+// available on every chain. This module centralizes those decisions so the
+// rest of the app can call featuresFor(chainId) instead of branching on
+// chain identity.
+
+import { mainnet, sepolia, localhost } from "viem/chains";
+
+export type SupportedChainId =
+  | typeof mainnet.id
+  | typeof sepolia.id
+  | typeof localhost.id;
+
+export type ChainFeatures = {
+  /** Chainlink AggregatorV3 ETH/USD feed. null => no on-chain price source. */
+  ethUsdFeedAddress: `0x${string}` | null;
+  /** Demo Logger contract used by the home page batched-call demo. */
+  loggerAddress: `0x${string}` | null;
+  /** Whether Turbo (Arweave bundler) is reachable / accepts payments here. */
+  turboEnabled: boolean;
+  /**
+   * Whether browser-side FHE writes (createListing / castVote) can be
+   * exercised end-to-end. Only true on Sepolia, where Zama's hosted relayer
+   * is available. Mainnet has no FHE deployment yet; Hardhat node has no
+   * relayer and no precompile mocks outside of in-process Mocha tests.
+   */
+  fheWritesEnabled: boolean;
+  /** Human-readable label for the chain dropdown. */
+  label: string;
+  /** RPC URLs tried in order via viem fallback transport. */
+  rpcUrls: readonly string[];
+};
+
+const FEATURES: Record<SupportedChainId, ChainFeatures> = {
+  [mainnet.id]: {
+    ethUsdFeedAddress: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
+    loggerAddress: null,
+    turboEnabled: true,
+    fheWritesEnabled: false,
+    label: "Ethereum (Mainnet)",
+    rpcUrls: [
+      "https://ethereum-rpc.publicnode.com",
+      "https://eth.llamarpc.com",
+    ],
+  },
+  [sepolia.id]: {
+    ethUsdFeedAddress: "0x694AA1769357215DE4FAC081bf1f309aDC325306",
+    loggerAddress: "0xffE2F29b09Ca8e0F7089820afDc529E9343e48DF",
+    turboEnabled: true,
+    fheWritesEnabled: true,
+    label: "Sepolia (Testnet)",
+    rpcUrls: [
+      "https://ethereum-sepolia-rpc.publicnode.com",
+      "https://rpc.sepolia.org",
+    ],
+  },
+  [localhost.id]: {
+    ethUsdFeedAddress: null,
+    loggerAddress: null,
+    turboEnabled: false,
+    fheWritesEnabled: false,
+    label: "Hardhat (Local)",
+    rpcUrls: ["http://127.0.0.1:8545"],
+  },
+};
+
+const FALLBACK: ChainFeatures = {
+  ethUsdFeedAddress: null,
+  loggerAddress: null,
+  turboEnabled: false,
+  fheWritesEnabled: false,
+  label: "Unsupported chain",
+  rpcUrls: [],
+};
+
+export function isSupportedChainId(id: number): id is SupportedChainId {
+  return id === mainnet.id || id === sepolia.id || id === localhost.id;
+}
+
+export function featuresFor(chainId: number): ChainFeatures {
+  return isSupportedChainId(chainId) ? FEATURES[chainId] : FALLBACK;
+}
+
+export function rpcUrlsFor(chainId: number): readonly string[] {
+  return featuresFor(chainId).rpcUrls;
+}
+
+export function chainLabel(chainId: number): string {
+  return featuresFor(chainId).label;
+}
+
+/**
+ * Parameters for `wallet_addEthereumChain` so MetaMask / Rabby etc. learn
+ * about the local Hardhat node. Only used when the selected chain is
+ * `localhost` and the wallet rejects `wallet_switchEthereumChain` with
+ * code 4902 (chain not added).
+ */
+export const HARDHAT_ADD_ETHEREUM_CHAIN_PARAMS = {
+  chainId: `0x${localhost.id.toString(16)}`,
+  chainName: "Hardhat",
+  nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+  rpcUrls: ["http://127.0.0.1:8545"],
+  blockExplorerUrls: [],
+} as const;

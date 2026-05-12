@@ -1,19 +1,32 @@
-import { Link } from "wouter-preact"
+import LinkPreviewWrapper from "../link-preview-wrapper";
 
 export default function TypographyPage() {
   return (
-    <>
+    <LinkPreviewWrapper>
       <h1>Hero Title</h1>
       <h2>Hero h2</h2>
       <h3>This is h3</h3>
       <h4>This is h4</h4>
       <h5>This is h5</h5>
       <h6>This is h6</h6>
-      <Link to="#">Linkin park</Link>
+
       <p>
-        And here goes the paragraph yall. And here goes the
-        paragraph yall. And here goes the paragraph yall.
+        And here goes the <a href="/notes/index">Internal hoverable Link</a> yall. And here goes a
+        link to a specific block{" "}
+        <a href="/notes/about" data-block="special-block">
+          in a note
+        </a>
+        .
       </p>
+
+      <p>
+        And here goes an{" "}
+        <a href="https://google.com" target="_blank" rel="noopener">
+          External Link
+        </a>{" "}
+        that will trigger the caution popup.
+      </p>
+
       <ul>
         <li>Item 1</li>
         <li>
@@ -45,28 +58,23 @@ export default function TypographyPage() {
       <div>
         <blockquote>
           <p>
-            The individual has always had to struggle to keep from
-            being overwhelmed by the tribe. If you try it, you will
-            be lonely often, and sometimes frightened. But no price
-            is too high to pay for the privilege of owning yourself.
+            The individual has always had to struggle to keep from being overwhelmed by the tribe.
+            If you try it, you will be lonely often, and sometimes frightened. But no price is too
+            high to pay for the privilege of owning yourself.
           </p>
         </blockquote>
-        <p>
-          <cite>- Friedrich Nietzsche</cite>
-        </p>
+        <cite>- Friedrich Nietzsche</cite>
       </div>
 
       <p>
-        In python we say <code>print("hi")</code> and in C{" "}
-        <code>...</code>
+        In python we say <code>print("hi")</code> and in C <code>...</code>
       </p>
 
       <pre>
-        The individual has always had to struggle to keep from being
-        overwhelmed by the tribe. If you try it, you will be lonely
-        often, and sometimes frightened. But no price is too high to
+        The individual has always had to struggle to keep from being overwhelmed by the tribe. If
+        you try it, you will be lonely often, and sometimes frightened. But no price is too high to
         pay for the privilege of owning yourself.
       </pre>
-    </>
-  )
+    </LinkPreviewWrapper>
+  );
 }

@@ -1,128 +1,163 @@
-import { createContext, type ComponentChildren } from "preact"
+import { createContext, type ComponentChildren } from "preact";
 import {
   useContext,
   useState,
   useEffect,
   useMemo,
-} from "preact/hooks"
+} from "preact/hooks";
 import {
   createWalletClient,
   custom,
   type WalletClient,
   type Address,
-} from "viem"
-import { arbitrumSepolia } from "viem/chains"
+} from "viem";
+import { localhost } from "viem/chains";
+import { useChain } from "./chain-provider";
+import { HARDHAT_ADD_ETHEREUM_CHAIN_PARAMS } from "@/lib/chain-config";
 
 const WalletContext = createContext<{
-  initializing: boolean
-  address: Address | null
-  walletClient: WalletClient | null
-  isConnected: boolean
-  isConnecting: boolean
-  connect: () => Promise<void>
-  disconnect: () => void
-} | null>(null)
+  initializing: boolean;
+  address: Address | null;
+  wallet: WalletClient | null;
+  isConnected: boolean;
+  isConnecting: boolean;
+  connect: () => Promise<void>;
+  disconnect: () => void;
+} | null>(null);
 
 export function WalletProvider({
   children,
 }: {
-  children: ComponentChildren
+  children: ComponentChildren;
 }) {
-  const [initializing, setInitializing] = useState(true)
-  const [walletClient, setWalletClient] =
-    useState<WalletClient | null>(null)
-  const [address, setAddress] = useState<Address | null>(null)
-  const [isConnecting, setIsConnecting] = useState(false)
+  const { chain } = useChain();
+  const [initializing, setInitializing] = useState(true);
+  const [wallet, setWallet] = useState<WalletClient | null>(null);
+  const [address, setAddress] = useState<Address | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
 
   // Auto-reconnect on page reload
   // Runs only once when the app loads, uses localStorage + injected provider
   useEffect(() => {
-    const savedAddress = localStorage.getItem("connectedAddress")
-    if (!savedAddress || !window.ethereum) return
+    const savedAddress = localStorage.getItem("connectedAddress");
+    if (!savedAddress || !window.ethereum) {
+      setInitializing(false);
+      return;
+    }
 
     const client = createWalletClient({
-      chain: arbitrumSepolia,
+      chain: chain,
       transport: custom(window.ethereum),
-    })
+    });
 
     client
       .getAddresses()
       .then(([addr]) => {
-        if (addr.toLowerCase() === savedAddress.toLowerCase()) {
-          setWalletClient(client)
-          setAddress(addr)
+        if (addr && addr.toLowerCase() === savedAddress.toLowerCase()) {
+          setWallet(client);
+          setAddress(addr);
         } else {
-          localStorage.removeItem("connectedAddress")
+          localStorage.removeItem("connectedAddress");
         }
       })
       .catch(() => {
-        localStorage.removeItem("connectedAddress")
+        localStorage.removeItem("connectedAddress");
       })
-      .finally(() => setInitializing(false))
-  }, [])
+      .finally(() => setInitializing(false));
+  }, [chain]);
 
   const connect = async () => {
     if (!window.ethereum) {
       alert(
         "No injected wallet found. Please install MetaMask, Brave Wallet, or Rabby."
-      )
-      return
+      );
+      return;
     }
 
-    setIsConnecting(true)
+    setIsConnecting(true);
     try {
       await window.ethereum.request({
         method: "eth_requestAccounts",
-      })
+      });
+
+      // Try to switch network to the selected one. If the chain isn't yet
+      // known to the wallet (code 4902), proactively add it. We currently
+      // only auto-add the local Hardhat network; mainnet/sepolia are well
+      // known and don't need adding.
+      try {
+        await window.ethereum.request({
+          method: "wallet_switchEthereumChain",
+          params: [{ chainId: `0x${chain.id.toString(16)}` }],
+        });
+      } catch (switchError: any) {
+        const code = switchError?.code ?? switchError?.data?.originalError?.code;
+        if (code === 4902 && chain.id === localhost.id) {
+          try {
+            await window.ethereum.request({
+              method: "wallet_addEthereumChain",
+              params: [HARDHAT_ADD_ETHEREUM_CHAIN_PARAMS],
+            });
+            await window.ethereum.request({
+              method: "wallet_switchEthereumChain",
+              params: [{ chainId: `0x${chain.id.toString(16)}` }],
+            });
+          } catch (addError) {
+            console.error("Failed to add Hardhat network:", addError);
+          }
+        } else {
+          console.error("Failed to switch chain:", switchError);
+        }
+      }
 
       const client = createWalletClient({
-        chain: arbitrumSepolia,
+        chain: chain,
         transport: custom(window.ethereum),
-      })
+      });
 
-      const [userAddress] = await client.getAddresses()
+      const [userAddress] = await client.getAddresses();
 
-      setWalletClient(client)
-      setAddress(userAddress)
-      localStorage.setItem("connectedAddress", userAddress)
+      setWallet(client);
+      setAddress(userAddress);
+      localStorage.setItem("connectedAddress", userAddress);
     } catch (err: any) {
       if (err.code !== 4001)
-        console.error("Connection rejected:", err) // 4001 = user cancelled
+        console.error("Connection rejected:", err); // 4001 = user cancelled
     } finally {
-      setIsConnecting(false)
+      setIsConnecting(false);
     }
-  }
+  };
 
   const disconnect = () => {
-    setWalletClient(null)
-    setAddress(null)
-    localStorage.removeItem("connectedAddress")
-  }
+    setWallet(null);
+    setAddress(null);
+    localStorage.removeItem("connectedAddress");
+  };
 
   // Prevent unnecessary re-renders
   const value = useMemo(
     () => ({
       initializing,
       address,
-      walletClient,
+      wallet,
       isConnected: !!address,
       isConnecting,
       connect,
       disconnect,
     }),
-    [address, walletClient, isConnecting]
-  )
+    [address, wallet, isConnecting, initializing]
+  );
 
   return (
     <WalletContext.Provider value={value}>
       {children}
     </WalletContext.Provider>
-  )
+  );
 }
 
 export function useWallet() {
-  const context = useContext(WalletContext)
-  if (context === null)
-    throw new Error("useWallet must be used within WalletProvider")
-  return context
+  const context = useContext(WalletContext);
+  if (context === null) {
+    throw new Error("useWallet must be used within WalletProvider");
+  }
+  return context;
 }

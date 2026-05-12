@@ -1,20 +1,23 @@
-import type { ComponentChildren } from "preact"
-import { Link } from "wouter-preact"
-import ThemeToggle from "../theme-toggle"
-import { useOnlineStatus } from "../providers/network-status-provider"
-import { useViem } from "../providers/viem-provider"
-import { EthLogo } from "../svg-icons"
-import { formatEther, formatUnits, parseAbi } from "viem"
-import { useEffect, useState, useRef } from "preact/hooks"
-import { useWallet } from "../providers/viem-wallet-provider"
-import SearchBar from "../search-bar"
+import type { ComponentChildren } from "preact";
+import { Link } from "wouter-preact";
+import ThemeToggle from "../theme-toggle";
+import { useOnlineStatus } from "../providers/network-status-provider";
+import { useViem } from "../providers/viem-provider";
+import { useChain } from "../providers/chain-provider";
+import { mainnet, sepolia, localhost } from "viem/chains";
+import { EthLogo } from "../svg-icons";
+import { formatEther, formatUnits, parseAbi } from "viem";
+import { useEffect, useState, useRef } from "preact/hooks";
+import { useWallet } from "../providers/viem-wallet-provider";
+import SearchBar from "../search-bar";
+import { featuresFor } from "@/lib/chain-config";
 
 function Logo() {
   return (
     <Link to="/">
       <h3 className="nav-link m-0 p-0">InfoDEX</h3>
     </Link>
-  )
+  );
 }
 
 function Listings() {
@@ -22,7 +25,7 @@ function Listings() {
     <Link to="/listings" className="nav-link hover:text-accent">
       <h6>Listings</h6>
     </Link>
-  )
+  );
 }
 
 function Publish() {
@@ -30,7 +33,7 @@ function Publish() {
     <Link to="/publish" className="nav-link hover:text-accent">
       <h6>Publish</h6>
     </Link>
-  )
+  );
 }
 
 function AccountBtn() {
@@ -48,27 +51,20 @@ function AccountBtn() {
         </svg>
       </button>
     </Link>
-  )
+  );
 }
 
 export function ConnectWallet() {
-  const { address, connect, disconnect, isConnecting } = useWallet()
-  const modalRef = useRef<HTMLDialogElement>(null)
+  const { address, connect, disconnect, isConnecting } = useWallet();
+  const modalRef = useRef<HTMLDialogElement>(null);
 
-  const openModal = () => modalRef.current?.showModal()
-  const closeModal = () => modalRef.current?.close()
+  const openModal = () => modalRef.current?.showModal();
+  const closeModal = () => modalRef.current?.close();
 
   return (
     <>
-      <button
-        onClick={openModal}
-        className="btn btn-sm btn-primary"
-      >
-        <h6>
-          {address
-            ? `${address.slice(0, 6)}...${address.slice(-5)}`
-            : "Connect Wallet"}
-        </h6>
+      <button onClick={openModal} className="btn btn-sm btn-primary">
+        <h6>{address ? `${address.slice(0, 6)}...${address.slice(-5)}` : "Connect Wallet"}</h6>
         <svg
           className="h-8 w-8 fill-current"
           xmlns="http://www.w3.org/2000/svg"
@@ -96,12 +92,12 @@ export function ConnectWallet() {
             /* Already connected view */
             <div className="text-center space-y-6 py-4">
               <div className="bg-base-200 p-4 rounded-lg">
-                <p className="font-mono break-all">{address}</p>
+                <p className="p-0 font-mono break-all">{address}</p>
               </div>
               <button
                 onClick={() => {
-                  disconnect()
-                  closeModal()
+                  disconnect();
+                  closeModal();
                 }}
                 className="btn btn-error btn-outline w-full"
               >
@@ -151,16 +147,12 @@ export function ConnectWallet() {
         </div>
 
         {/* Click outside to close */}
-        <form
-          method="dialog"
-          id="close-backdrop-btn"
-          className="modal-backdrop"
-        >
+        <form method="dialog" id="close-backdrop-btn" className="modal-backdrop">
           <button>close</button>
         </form>
       </dialog>
     </>
-  )
+  );
 }
 
 function WalletOption({
@@ -170,11 +162,11 @@ function WalletOption({
   onClick,
   connecting,
 }: {
-  name: string
-  icon: string
-  installed: boolean
-  onClick: () => void
-  connecting: boolean
+  name: string;
+  icon: string;
+  installed: boolean;
+  onClick: () => void;
+  connecting: boolean;
 }) {
   return (
     <button
@@ -192,88 +184,86 @@ function WalletOption({
         {installed ? (
           <small className="text-success">Click to connect</small>
         ) : (
-          <small className="text-base-content/60">
-            Not detected
-          </small>
+          <small className="text-base-content/60">Not detected</small>
         )}
       </div>
-      {connecting && (
-        <span className="loading loading-spinner loading-md" />
-      )}
+      {connecting && <span className="loading loading-spinner loading-md" />}
     </button>
-  )
+  );
 }
-
-const CHAINLINK_ETH_USD_FEED =
-  "0xd30e2101a97dcbAeBCBC04F14C3f624E67A35165"
 
 const abi = parseAbi([
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
   "function decimals() view returns (uint8)",
-])
+]);
 
 function TopHeader() {
-  const online = useOnlineStatus()
-  const viem = useViem()
+  const online = useOnlineStatus();
+  const viem = useViem();
+  const { chain, setChain } = useChain();
 
-  const [prices, setPrices] = useState<[string, string]>([
-    "----.--",
-    "-.---",
-  ])
+  const [prices, setPrices] = useState<[string, string]>(["----.--", "-.---"]);
 
   useEffect(() => {
-    const pollingIntSec = 30
+    const pollingIntSec = 30;
+
+    // Clear prices when chain changes to indicate fetching
+    setPrices(["----.--", "-.---"]);
+
+    const { ethUsdFeedAddress } = featuresFor(chain.id);
 
     async function getPrices(): Promise<[string, string]> {
-      // Read the latest price data
-      const [roundData, decimals, gasPrice] = await Promise.all([
-        viem.withCache({ ttlSeconds: pollingIntSec }).readContract({
-          address: CHAINLINK_ETH_USD_FEED,
-          abi: abi,
-          functionName: "latestRoundData",
-        }),
-        viem.withCache({ ttlSeconds: pollingIntSec }).readContract({
-          address: CHAINLINK_ETH_USD_FEED,
-          abi: abi,
-          functionName: "decimals",
-        }),
-        viem.withCache({ ttlSeconds: pollingIntSec }).getGasPrice(),
-      ])
+      // Gas price always works (eth_gasPrice is universal).
+      const gasPricePromise = viem
+        .withCache({ ttlSeconds: pollingIntSec })
+        .getGasPrice();
 
-      // Extract the price (answer) from the returned array/object
-      const priceUnformatted = roundData[1]
+      let ethPriceInUSD = "N/A";
+      if (ethUsdFeedAddress) {
+        const [roundData, decimals] = await Promise.all([
+          viem.withCache({ ttlSeconds: pollingIntSec }).readContract({
+            address: ethUsdFeedAddress,
+            abi: abi,
+            functionName: "latestRoundData",
+          }),
+          viem.withCache({ ttlSeconds: pollingIntSec }).readContract({
+            address: ethUsdFeedAddress,
+            abi: abi,
+            functionName: "decimals",
+          }),
+        ]);
 
-      let ethPriceInUSD = formatUnits(priceUnformatted, decimals)
-      ethPriceInUSD = Number(ethPriceInUSD).toFixed(2)
+        const priceUnformatted = roundData[1];
+        ethPriceInUSD = Number(formatUnits(priceUnformatted, decimals)).toFixed(2);
+      }
 
-      let gasPriceInEth = formatEther(gasPrice, "gwei")
-      gasPriceInEth = Number(gasPriceInEth).toFixed(3)
+      const gasPrice = await gasPricePromise;
+      const gasPriceInGwei = Number(formatEther(gasPrice, "gwei")).toFixed(3);
 
-      return [ethPriceInUSD, gasPriceInEth]
+      return [ethPriceInUSD, gasPriceInGwei];
     }
 
     async function fetchPrices() {
       try {
-        const [ethPriceInUSD, gasPriceInEth] = await getPrices()
-        setPrices([ethPriceInUSD, gasPriceInEth])
+        const [ethPriceInUSD, gasPriceInEth] = await getPrices();
+        setPrices([ethPriceInUSD, gasPriceInEth]);
       } catch (err) {
-        console.error(
-          "Couldn't fetch eth price, getPrices failed: ",
-          err
-        )
+        console.error("Couldn't fetch prices, getPrices failed: ", err);
       }
     }
 
     // Fetch initially
-    fetchPrices()
+    fetchPrices();
 
     const interval = setInterval(
       fetchPrices,
       pollingIntSec * 1000 + 100 // Convert to millis
-    )
+    );
 
-    return () => clearInterval(interval)
-  }, [])
+    return () => clearInterval(interval);
+  }, [chain, viem]);
+
+  const showEthPrice = featuresFor(chain.id).ethUsdFeedAddress !== null;
 
   return (
     <div className="h-13 bg-base-100 border-b border-base-300 shadow-sm">
@@ -285,13 +275,9 @@ function TopHeader() {
             {/* Network status */}
             <div className="text-xs items-center uppercase pr-2.5">
               {online ? (
-                <div className="text-success animate-pulse">
-                  Live
-                </div>
+                <div className="text-success animate-pulse">Live</div>
               ) : (
-                <div className="text-error animate-pulse">
-                  Offline
-                </div>
+                <div className="text-error animate-pulse">Offline</div>
               )}
             </div>
 
@@ -300,27 +286,35 @@ function TopHeader() {
               <div className="flex flex-row justify-center items-center">
                 <small className="text-secondary">Chain:</small>
               </div>
-              <select className="select select-xs text-sm text-base-content/75 leading-normal font-mono w-fit">
-                <option>
-                  <small className="font-mono">
-                    Arbitrum One (Mainnet)
-                  </small>
-                </option>
-                <option>
-                  <small className="font-mono">
-                    Arbitrum Sepolia (Testnet)
-                  </small>
-                </option>
+              <select
+                className="select select-xs text-sm text-base-content/75 leading-normal font-mono w-fit"
+                value={String(chain.id)}
+                onChange={(e) => {
+                  const id = Number(e.currentTarget.value);
+                  const next =
+                    id === mainnet.id
+                      ? mainnet
+                      : id === localhost.id
+                        ? localhost
+                        : sepolia;
+                  setChain(next);
+                }}
+              >
+                <option value={mainnet.id}>Ethereum (Mainnet)</option>
+                <option value={sepolia.id}>Sepolia (Testnet)</option>
+                <option value={localhost.id}>Hardhat (Local)</option>
               </select>
             </div>
 
-            {/* ETH price */}
-            <div className="flex-1 h-full flex flex-row space-x-1 justify-center items-center text-nowrap">
-              <div className="flex flex-row justify-center items-center">
-                <small className="text-secondary">ETH Price:</small>
+            {/* ETH price (hidden on chains without a Chainlink feed) */}
+            {showEthPrice && (
+              <div className="flex-1 h-full flex flex-row space-x-1 justify-center items-center text-nowrap">
+                <div className="flex flex-row justify-center items-center">
+                  <small className="text-secondary">ETH Price:</small>
+                </div>
+                <small className="font-mono">${prices[0]}</small>
               </div>
-              <small className="font-mono">${prices[0]}</small>
-            </div>
+            )}
 
             {/* Gas price */}
             <div className="flex-1 h-full flex flex-row space-x-1 justify-center items-center text-nowrap">
@@ -339,7 +333,7 @@ function TopHeader() {
         </div>
       </div>
     </div>
-  )
+  );
 }
 
 function Header() {
@@ -373,7 +367,7 @@ function Header() {
         </div>
       </header>
     </>
-  )
+  );
 }
 
 function Footer() {
@@ -441,23 +435,17 @@ function Footer() {
         </Link>
       </nav>
     </footer>
-  )
+  );
 }
 
-export default function RootLayout({
-  children,
-}: {
-  children: ComponentChildren
-}) {
+export default function RootLayout({ children }: { children: ComponentChildren }) {
   return (
     <div className="flex flex-col min-h-screen">
       <Header />
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-6 py-4">
-        {children}
-      </main>
+      <main className="flex-1 w-full max-w-7xl mx-auto px-6 py-4">{children}</main>
 
       <Footer />
     </div>
-  )
+  );
 }

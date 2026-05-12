@@ -1,26 +1,35 @@
-import path from "path"
-import tailwindcss from "@tailwindcss/vite"
-import preact from "@preact/preset-vite"
-import { viteSingleFile } from "vite-plugin-singlefile"
-import ViteMinifyPlugin from "vite-plugin-html-minifier-terser"
-import { defineConfig, type PluginOption } from "vite"
-import { visualizer } from "rollup-plugin-visualizer"
+import path from "path";
+import tailwindcss from "@tailwindcss/vite";
+import preact from "@preact/preset-vite";
+import { viteSingleFile } from "vite-plugin-singlefile";
+import ViteMinifyPlugin from "vite-plugin-html-minifier-terser";
+import { defineConfig } from "vite";
+import { visualizer } from "rollup-plugin-visualizer";
+import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 export default defineConfig({
-  // 1. ARWEAVE REQUIREMENT: Relative paths for assets
+  // ARWEAVE REQUIREMENT: Relative paths for assets
   base: "./",
 
   plugins: [
-    // 2. CHANGED: Use the Preact preset
-    // This automatically aliases react -> preact/compat for you
     preact(),
 
     tailwindcss(),
 
-    // 3. Bundle JS/CSS into index.html
-    viteSingleFile() as PluginOption,
+    nodePolyfills({
+      // Enable polyfills for specific globals and modules
+      include: ["buffer", "process", "util", "crypto", "stream"],
+      globals: {
+        Buffer: true,
+        global: true,
+        process: true,
+      },
+      protocolImports: true, // Polyfill node: protocol imports
+    }),
 
-    // 4. Minify HTML aggressively
+    viteSingleFile(),
+
+    // Minify HTML aggressively
     ViteMinifyPlugin({
       removeComments: true,
       collapseWhitespace: true,
@@ -31,27 +40,52 @@ export default defineConfig({
 
     visualizer({
       filename: "bundle-analysis.html",
-      open: true,
+      open: false,
       gzipSize: true,
       brotliSize: true,
     }),
   ],
+  optimizeDeps: {
+    include: [
+      "vite-plugin-node-polyfills/shims/buffer",
+      "vite-plugin-node-polyfills/shims/global",
+      "vite-plugin-node-polyfills/shims/process",
+    ],
+  },
 
   resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
-    },
+    alias: [
+      { find: "@", replacement: path.resolve(__dirname, "./src") },
+      //{ find: /^@solana\/web3\.js$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //// { find: /^ethers$/, replacement: path.resolve(__dirname, "./empty.js") }, // required by turbo
+      //{ find: /^@cosmjs\/.*$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //{ find: /^tweetnacl$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //{ find: /^cli-progress$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //{ find: /^commander$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //{ find: /^prompts$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //// crypto and stream are polyfilled instead of aliased
+      //// { find: /^@ethersproject\/.*$/, replacement: path.resolve(__dirname, "./empty.js") }, // required by turbo
+      //{ find: /^@solana-program\/.*$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //{ find: /^@solana\/.*$/, replacement: path.resolve(__dirname, "./empty.js") },
+      //{ find: /^@permaweb\/aoconnect$/, replacement: path.resolve(__dirname, "./empty.js") },
+    ],
   },
 
   build: {
     target: "esnext",
-    minify: "terser",
+    minify: true, // Let's turn minification on for production size testing
     cssCodeSplit: false,
     modulePreload: { polyfill: false },
-    sourcemap: false, // add (default is true in some cases)
+    sourcemap: false, // Turn off sourcemap for actual size measurement
     rollupOptions: {
       output: {
         inlineDynamicImports: true, // forces everything into one chunk (singlefile likes this)
+      },
+      treeshake: {
+        moduleSideEffects: (id) => {
+          if (id.includes("@ardrive/turbo-sdk") || id.includes("@dha-team/arbundles")) return false;
+          return true;
+        },
       },
     },
     terserOptions: {
@@ -62,7 +96,7 @@ export default defineConfig({
         passes: 2, // extra compression pass
       },
       format: {
-        comments: false, // strip ALL comments (including @license if you want)
+        comments: true, // strip ALL comments (including @license if you want)
       },
     },
   },
@@ -73,4 +107,4 @@ export default defineConfig({
     jsxFactory: "h",
     jsxFragment: "Fragment",
   },
-})
+});
