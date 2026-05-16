@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+library EscrowLib {
+    enum Status {
+        AwaitingBuyerDecision,
+        Reviewed,
+        ChallengePeriodEnded,
+        // These are for dispute processing.
+        InDispute,
+        AwaitingRetrial,
+        DisputeEndedBuyerWon,
+        DisputeEndedPublisherWon
+    }
+
+    // prettier-ignore
+    struct Escrow {
+        address buyer;          // Slot 0: 20
+        uint48 disputeDeadline; // Slot 0: + 6
+        Status status;          // Slot 0: + 1 = 27 bytes
+
+        address seller;         // Slot 1: 20
+        uint64 itemIdx;         // Slot 1: + 8 = 28 bytes
+
+        address arbitrator;     // Slot 2: 20
+        uint96 amount;          // Slot 2: + 12 = 32 bytes
+
+        uint96 fee;             // Slot 3: 12 bytes
+        uint96 buyerDisputeFee; // Slot 3: + 12 = 24 bytes
+        uint48 retrialDeadline; // Slot 3: + 6 = 30 bytes
+    }
+
+    // Master state struct stored by the main contract
+    struct State {
+        uint256 nextEscrowId;
+        uint256 feeStoreBalanceWei;
+        mapping(uint256 => Escrow) escrows;
+        mapping(address => uint256) pendingWithdrawals;
+        mapping(address => uint256) publisherFeesPaid;
+        mapping(address => uint256) publisherFeesLost;
+    }
+
+    // --- Events ---
+    event EscrowCreated(
+        uint256 indexed escrowId,
+        address indexed buyer,
+        address indexed seller,
+        uint64 itemIdx,
+        uint96 amount
+    );
+    event EscrowDisputed(uint256 indexed escrowId);
+    event EscrowResolved(uint256 indexed escrowId, address winner);
+    event EscrowCompleted(uint256 indexed escrowId, uint8 rating);
+    event FundsQueued(address indexed user, uint256 amount);
+
+    // --- Errors ---
+    error OnlyBuyer();
+    error DisputeWindowClosed();
+    error InvalidState();
+    error InvalidRating();
+    error DisputeWindowStillOpen();
+    error OnlyArbitrator();
+    error NotDisputed();
+    error InvalidWinner();
+    error NoFundsToWithdraw();
+
+    // --- Functions ---
+    function createEscrow(
+        State storage self,
+        address _buyer,
+        address _seller,
+        address _arbitrator,
+        uint64 _itemIdx,
+        uint96 _amount,
+        uint96 _fee,
+        uint48 _disputeWindow
+    ) internal returns (uint256) {
+        uint256 escrowId = self.nextEscrowId++;
+
+        self.escrows[escrowId] = Escrow({
+            buyer: _buyer,
+            seller: _seller,
+            arbitrator: _arbitrator,
+            itemIdx: _itemIdx,
+            amount: _amount,
+            fee: _fee,
+            buyerDisputeFee: 0,
+            retrialDeadline: 0,
+            disputeDeadline: uint48(block.timestamp + _disputeWindow),
+            status: Status.AwaitingBuyerDecision
+        });
+
+        emit EscrowCreated(escrowId, _buyer, _seller, _itemIdx, _amount);
+        return escrowId;
+    }
+
+    function raiseDispute(
+        State storage self,
+        uint256 _escrowId,
+        address _caller,
+        uint96 _buyerDisputeFee
+    ) internal {
+        Escrow storage escrow = self.escrows[_escrowId];
+        require(_caller == escrow.buyer, OnlyBuyer());
+        require(block.timestamp <= escrow.disputeDeadline, DisputeWindowClosed());
+        require(escrow.status == Status.AwaitingBuyerDecision, InvalidState());
+
+        escrow.buyerDisputeFee = _buyerDisputeFee;
+        escrow.status = Status.InDispute;
+        emit EscrowDisputed(_escrowId);
+    }
+
+    // Buyer accepts the item early, bypassing the dispute window
+    function approveDelivery(
+        State storage self,
+        uint256 _escrowId,
+        address _caller,
+        uint8 rating
+    ) internal {
+        require(rating < 11, InvalidRating());
+        Escrow storage escrow = self.escrows[_escrowId];
+        require(_caller == escrow.buyer, OnlyBuyer());
+        require(escrow.status == Status.AwaitingBuyerDecision, InvalidState());
+
+        escrow.status = Status.Reviewed;
+        self.pendingWithdrawals[escrow.seller] += escrow.amount;
+        self.feeStoreBalanceWei += escrow.fee;
+        self.publisherFeesPaid[escrow.seller] += escrow.fee;
+
+        emit EscrowCompleted(_escrowId, rating);
+        emit FundsQueued(escrow.seller, escrow.amount);
+    }
+
+    // Seller claims funds after deadline passes without dispute
+    function claimPassedDeadline(State storage self, uint256 _escrowId) internal {
+        Escrow storage escrow = self.escrows[_escrowId];
+        require(block.timestamp >= escrow.disputeDeadline, DisputeWindowStillOpen());
+        require(escrow.status == Status.AwaitingBuyerDecision, InvalidState());
+
+        escrow.status = Status.ChallengePeriodEnded;
+        self.pendingWithdrawals[escrow.seller] += escrow.amount;
+        self.feeStoreBalanceWei += escrow.fee;
+        self.publisherFeesPaid[escrow.seller] += escrow.fee;
+
+        emit EscrowCompleted(_escrowId, 255);
+        emit FundsQueued(escrow.seller, escrow.amount);
+    }
+
+    // Arbitrator resolves a disputed escrow
+    function resolveDispute(
+        State storage self,
+        uint256 _escrowId,
+        address _caller,
+        uint256 _ruling
+    ) internal returns (address buyer, address seller) {
+        Escrow storage escrow = self.escrows[_escrowId];
+        require(_caller == escrow.arbitrator, OnlyArbitrator());
+        require(
+            escrow.status == Status.InDispute || escrow.status == Status.AwaitingRetrial,
+            NotDisputed()
+        );
+        require(_ruling == 0 || _ruling == 1 || _ruling == 2, InvalidWinner());
+
+        if (_ruling == 0) {
+            escrow.status = Status.AwaitingRetrial;
+            escrow.retrialDeadline = uint48(block.timestamp + 3 days);
+            return (escrow.buyer, escrow.seller);
+        }
+
+        bool buyerWon = _ruling == 2;
+        address _winner = buyerWon ? escrow.buyer : escrow.seller;
+
+        escrow.status = buyerWon ? Status.DisputeEndedBuyerWon : Status.DisputeEndedPublisherWon;
+
+        if (buyerWon) {
+            self.pendingWithdrawals[_winner] += escrow.amount + escrow.fee;
+            self.publisherFeesLost[escrow.seller] += escrow.fee;
+            emit FundsQueued(_winner, escrow.amount + escrow.fee);
+        } else {
+            self.pendingWithdrawals[_winner] += escrow.amount;
+            self.feeStoreBalanceWei += escrow.fee;
+            self.publisherFeesPaid[escrow.seller] += escrow.fee;
+            emit FundsQueued(_winner, escrow.amount);
+        }
+
+        emit EscrowResolved(_escrowId, _winner);
+
+        return (escrow.buyer, escrow.seller);
+    }
+
+    function forceFinalize(
+        State storage self,
+        uint256 _escrowId
+    ) internal returns (address buyer, address seller) {
+        Escrow storage escrow = self.escrows[_escrowId];
+        require(escrow.status == Status.AwaitingRetrial, InvalidState());
+        require(block.timestamp > escrow.retrialDeadline, DisputeWindowStillOpen());
+
+        // Default to seller wins
+        escrow.status = Status.DisputeEndedPublisherWon;
+
+        self.pendingWithdrawals[escrow.seller] += escrow.amount;
+        self.feeStoreBalanceWei += escrow.fee;
+        self.publisherFeesPaid[escrow.seller] += escrow.fee;
+
+        emit FundsQueued(escrow.seller, escrow.amount);
+        emit EscrowResolved(_escrowId, escrow.seller);
+
+        return (escrow.buyer, escrow.seller);
+    }
+
+    // Calculates and resets funds for withdrawal (Checks & Effects)
+    function processWithdrawal(State storage self, address _user) internal returns (uint256) {
+        uint256 amount = self.pendingWithdrawals[_user];
+        require(amount > 0, NoFundsToWithdraw());
+
+        self.pendingWithdrawals[_user] = 0; // Effect
+
+        return amount; // Interaction handled by parent contract
+    }
+}

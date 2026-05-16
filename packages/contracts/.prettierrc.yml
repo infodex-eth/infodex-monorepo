@@ -1,0 +1,17 @@
+plugins:
+  - "prettier-plugin-solidity"
+printWidth: 100
+trailingComma: "all"
+endOfLine: "lf"
+
+overrides:
+  - files: "*.md"
+    options:
+      proseWrap: "always"
+      printWidth: 80
+  - files: "*.sol"
+    options:
+      compiler: "0.8.24"
+      parser: "slang"
+      tabWidth: 4
+      printWidth: 100
