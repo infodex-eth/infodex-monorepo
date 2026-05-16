@@ -1,8 +1,8 @@
 const fs = require("fs");
 const path = require("path");
 
-const jsonPath = path.resolve(__dirname, "../static-spa-frontend-preact-daisyui/src/contracts.json");
-const tsPath = path.resolve(__dirname, "../static-spa-frontend-preact-daisyui/src/contracts.ts");
+const jsonPath = path.resolve(__dirname, "../frontend/src/contracts.json");
+const tsPath = path.resolve(__dirname, "../frontend/src/contracts.ts");
 
 if (!fs.existsSync(jsonPath)) {
   console.error("contracts.json not found at", jsonPath);

@@ -100,7 +100,7 @@ const config: HardhatUserConfig = {
     target: "ethers-v6",
   },
   docgen: {
-    outputDir: "../static-spa-frontend-preact-daisyui/docs",
+    outputDir: "../frontend/docs",
     pages: "items",
     exclude: ["mocks/"],
   },

@@ -96,7 +96,7 @@ On every fresh wallet connection where the publisher needs a burner (or the user
 
 Because every component (master, burner key, upload signer, proxy address) is a deterministic function of `(wallet, chainId)`, recovery from a fresh device requires nothing beyond the wallet. Re-derivation reproduces every address and key. The AES file-encryption key is the only per-listing randomness, and it is recovered separately via the FHE ACL on chain (see "Cross-device recovery from a brick").
 
-## Burner contracts (in `../hardhat-template`)
+## Burner contracts (in `../../contracts/`)
 
 ```solidity
 // BurnerRegistry.sol

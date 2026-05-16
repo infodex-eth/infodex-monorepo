@@ -1,5 +1,5 @@
 {
-  "name": "fhevm-hardhat-proj",
+  "name": "fhevm-hardhat-template",
   "description": "Hardhat-based template for developing FHEVM Solidity smart contracts",
   "version": "0.4.1",
   "engines": {
@@ -81,8 +81,8 @@
     "prettier:check": "prettier --check \"**/*.{js,json,md,sol,ts,yml}\"",
     "prettier:write": "prettier --write \"**/*.{js,json,md,sol,ts,yml}\"",
     "docgen": "hardhat docgen",
-    "export:frontend-local": "hardhat export --export ../static-spa-frontend-preact-daisyui/src/contracts.json --network localhost && node exportViem.js",
-    "export:frontend-sepolia": "hardhat export --export ../static-spa-frontend-preact-daisyui/src/contracts.json --network sepolia && node exportViem.js",
+    "export:local": "hardhat export --export ../frontend/src/contracts.json --network localhost && node exportViem.js",
+    "export:sepolia": "hardhat export --export ../frontend/src/contracts.json --network sepolia && node exportViem.js",
     "test": "hardhat test",
     "test:sepolia": "hardhat test --network sepolia",
     "build:ts": "tsc --project tsconfig.json",

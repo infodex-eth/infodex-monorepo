@@ -3,7 +3,7 @@
   "chainId": "11155111",
   "contracts": {
     "FHEListingsGate": {
-      "address": "0x920986334d68289d283D296DfE8Bd58d562bdC87",
+      "address": "0x49D734b8eE246Ebc1E299A9C8758412465aD8532",
       "abi": [
         {
           "inputs": [],
@@ -1143,7 +1143,7 @@
       ]
     },
     "JurorCourt": {
-      "address": "0xD18A953faE124cc4300636cE407EFba750Db4CD2",
+      "address": "0xf9d335285945207F6927C7AA524909DcdE1FBDF9",
       "abi": [
         {
           "inputs": [],
