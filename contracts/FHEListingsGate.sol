@@ -48,6 +48,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     }
 
     // prettier-ignore
+    // Listing also needs links to its public and private counterparts (arweave ids)
     struct Listing {
         bytes32 title;                    // Slot 0: 32 bytes
 
@@ -559,44 +560,59 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
     }
 
+    function getListing(uint64 idx) public view returns (Listing memory) {
+        return listings[idx];
+    }
+
     uint16 private constant MAX_LISTINGS_IN_FETCH = 20;
 
+    /// @notice Fetches a page of listings via the doubly-linked list, paired with
+    ///         their array indices so callers can feed `listingIdx` into `buyListing`.
+    /// @param nodeIdxStart The starting node index (typically a sentinel: 0 unsold, 1 sold, 2 delisted).
+    /// @param cnt Maximum number of listings to return (capped at MAX_LISTINGS_IN_FETCH).
+    /// @param isSearchDirectionPast If true, walks `prev` (newest-first when starting from a sentinel head);
+    ///                              if false, walks `next` (oldest-first).
+    /// @return listingsOut The fetched Listing structs, in traversal order.
+    /// @return idxsOut Parallel array of indices into the `listings` storage array; `idxsOut[i]`
+    ///                 is the canonical `listingIdx` for `listingsOut[i]` and can be passed to
+    ///                 `buyListing`.
     function getListings(
         uint64 nodeIdxStart,
         uint16 cnt,
         bool isSearchDirectionPast
-    ) public view returns (Listing[] memory) {
+    ) public view returns (Listing[] memory listingsOut, uint64[] memory idxsOut) {
         if (cnt == 0 || cnt > MAX_LISTINGS_IN_FETCH)
             revert CantFetchMoreListingsThan(MAX_LISTINGS_IN_FETCH);
 
         DoublyLinkedListingsLib.ListingNode memory currNode = linkedListings.nodes[nodeIdxStart];
 
         Listing[] memory tempRes = new Listing[](cnt);
+        uint64[] memory tempIdxs = new uint64[](cnt);
         uint16 actualCount = 0;
 
         if (isSearchDirectionPast) {
             for (uint16 i = 0; i < cnt && currNode.prev > 2; ++i) {
-                tempRes[actualCount] = listings[
-                    DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.prev)
-                ];
+                uint64 li = DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.prev);
+                tempRes[actualCount] = listings[li];
+                tempIdxs[actualCount] = li;
                 currNode = linkedListings.nodes[currNode.prev];
                 actualCount++;
             }
         } else {
             for (uint16 i = 0; i < cnt && currNode.next > 2; ++i) {
-                tempRes[actualCount] = listings[
-                    DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.next)
-                ];
+                uint64 li = DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.next);
+                tempRes[actualCount] = listings[li];
+                tempIdxs[actualCount] = li;
                 currNode = linkedListings.nodes[currNode.next];
                 actualCount++;
             }
         }
 
-        Listing[] memory exactRes = new Listing[](actualCount);
+        listingsOut = new Listing[](actualCount);
+        idxsOut = new uint64[](actualCount);
         for (uint16 i = 0; i < actualCount; ++i) {
-            exactRes[i] = tempRes[i];
+            listingsOut[i] = tempRes[i];
+            idxsOut[i] = tempIdxs[i];
         }
-
-        return exactRes;
     }
 }

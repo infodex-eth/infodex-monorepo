@@ -386,13 +386,19 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
 
       await contract.connect(signers.alice).buyListing(1n, { value: costWei });
 
-      const unsold = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
-      const sold = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
-      const delisted = await contract.getListings(SENTINEL_DELISTED_IDX, 5, false);
+      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      const [sold] = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
+      const [delisted, delistedIdxs] = await contract.getListings(
+        SENTINEL_DELISTED_IDX,
+        5,
+        false,
+      );
 
       expect(unsold.length).to.eq(1);
       expect(sold.length).to.eq(0);
       expect(delisted.length).to.eq(1);
+      // The delisted listing is the second one created (idx 1)
+      expect(delistedIdxs[0]).to.eq(1n);
 
       const listing = await contract.listings(1n);
       expect(listing.status).to.eq(ListingStatus.Delisted);
@@ -400,11 +406,16 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
 
     it("Infinite copy self-buy completely delists it", async () => {
       await contract.connect(signers.alice).buyListing(0n, { value: costWei });
-      const unsold = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
       expect(unsold.length).to.eq(0);
 
-      const delisted = await contract.getListings(SENTINEL_DELISTED_IDX, 5, false);
+      const [delisted, delistedIdxs] = await contract.getListings(
+        SENTINEL_DELISTED_IDX,
+        5,
+        false,
+      );
       expect(delisted.length).to.eq(1);
+      expect(delistedIdxs[0]).to.eq(0n);
     });
 
     // Fee withdrawal (only OG)
@@ -528,10 +539,11 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
       const listing = await contract.listings(0);
       expect(listing.status).to.eq(ListingStatus.Sold);
 
-      const unsold = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
       expect(unsold.length).to.eq(0);
-      const sold = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
+      const [sold, soldIdxs] = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
       expect(sold.length).to.eq(1);
+      expect(soldIdxs[0]).to.eq(0n);
     });
   });
 
@@ -671,28 +683,64 @@ describe("FHEListingsGate (updated for locked stake, trust value, and fixed disp
     });
 
     it("Forward traversal returns oldest-first", async () => {
-      const res = await contract.getListings(SENTINEL_UNSOLD_IDX, 3, false);
+      const [res, idxs] = await contract.getListings(SENTINEL_UNSOLD_IDX, 3, false);
       expect(res.length).to.eq(3);
+      expect(idxs.length).to.eq(3);
       expect(ethers.decodeBytes32String(res[0].title)).to.eq("Listing 0");
+      // Oldest-first: indices are 0, 1, 2 in array order
+      expect(idxs[0]).to.eq(0n);
+      expect(idxs[1]).to.eq(1n);
+      expect(idxs[2]).to.eq(2n);
     });
 
     it("Backward traversal returns newest-first", async () => {
-      const res = await contract.getListings(SENTINEL_UNSOLD_IDX, 3, true);
+      const [res, idxs] = await contract.getListings(SENTINEL_UNSOLD_IDX, 3, true);
       expect(ethers.decodeBytes32String(res[0].title)).to.eq("Listing 2");
+      // Newest-first: indices are 2, 1, 0
+      expect(idxs[0]).to.eq(2n);
+      expect(idxs[1]).to.eq(1n);
+      expect(idxs[2]).to.eq(0n);
     });
 
     it("Skips sold listings automatically", async () => {
       await contract.connect(signers.bob).buyListing(1n, { value: 10_00n * WEI_PER_CENT });
-      const unsold = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      const [unsold, unsoldIdxs] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
       expect(unsold.length).to.eq(2);
       expect(ethers.decodeBytes32String(unsold[0].title)).to.eq("Listing 0");
       expect(ethers.decodeBytes32String(unsold[1].title)).to.eq("Listing 2");
+      expect(unsoldIdxs[0]).to.eq(0n);
+      expect(unsoldIdxs[1]).to.eq(2n);
     });
 
     it("Reverts on > MAX_LISTINGS_IN_FETCH", async () => {
       await expect(
         contract.getListings(SENTINEL_UNSOLD_IDX, 21, false),
       ).to.be.revertedWithCustomError(contract, "CantFetchMoreListingsThan");
+    });
+
+    it("Returned idxs round-trip into buyListing and match the on-chain listings array", async () => {
+      const [fetched, idxs] = await contract.getListings(SENTINEL_UNSOLD_IDX, 3, false);
+      expect(fetched.length).to.eq(idxs.length);
+
+      // Parallel-array consistency: the listing fetched at position i must
+      // equal the canonical `listings(idxs[i])` storage view.
+      for (let i = 0; i < fetched.length; i++) {
+        const canonical = await contract.listings(idxs[i]);
+        expect(canonical.title).to.eq(fetched[i].title);
+        expect(canonical.publisher).to.eq(fetched[i].publisher);
+        expect(canonical.priceCentsUSD).to.eq(fetched[i].priceCentsUSD);
+        expect(canonical.status).to.eq(fetched[i].status);
+      }
+
+      // Round-trip: pick a non-zero index from the fetched list to prove that
+      // callers cannot rely on positional ordering being equal to listingIdx.
+      const targetIdx = idxs[1];
+      await contract
+        .connect(signers.bob)
+        .buyListing(targetIdx, { value: 10_00n * WEI_PER_CENT });
+
+      const bought = await contract.listings(targetIdx);
+      expect(bought.status).to.eq(ListingStatus.Sold);
     });
   });
 });
