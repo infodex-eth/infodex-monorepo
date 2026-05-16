@@ -22,15 +22,11 @@ export function ChainProvider({ children }: { children: ComponentChildren }) {
     let chainString = "localhost";
     if (newChain.id === mainnet.id) chainString = "mainnet";
     if (newChain.id === sepolia.id) chainString = "sepolia";
-    
+
     localStorage.setItem("selectedChain", chainString);
   };
 
-  return (
-    <ChainContext.Provider value={{ chain, setChain }}>
-      {children}
-    </ChainContext.Provider>
-  );
+  return <ChainContext.Provider value={{ chain, setChain }}>{children}</ChainContext.Provider>;
 }
 
 export function useChain() {
@@ -38,3 +34,4 @@ export function useChain() {
   if (!context) throw new Error("useChain must be used within ChainProvider");
   return context;
 }
+

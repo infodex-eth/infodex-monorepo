@@ -3,7 +3,7 @@
   "chainId": "11155111",
   "contracts": {
     "FHEListingsGate": {
-      "address": "0xEac68375A334C953f8aacF2Ac634DfFC04A03890",
+      "address": "0x920986334d68289d283D296DfE8Bd58d562bdC87",
       "abi": [
         {
           "inputs": [],
@@ -708,6 +708,77 @@
           "inputs": [
             {
               "internalType": "uint64",
+              "name": "idx",
+              "type": "uint64"
+            }
+          ],
+          "name": "getListing",
+          "outputs": [
+            {
+              "components": [
+                {
+                  "internalType": "bytes32",
+                  "name": "title",
+                  "type": "bytes32"
+                },
+                {
+                  "internalType": "euint128",
+                  "name": "keyCt",
+                  "type": "bytes32"
+                },
+                {
+                  "internalType": "address",
+                  "name": "publisher",
+                  "type": "address"
+                },
+                {
+                  "internalType": "bool",
+                  "name": "exists",
+                  "type": "bool"
+                },
+                {
+                  "internalType": "enum FHEListingsGate.NumCopiesCategory",
+                  "name": "copies",
+                  "type": "uint8"
+                },
+                {
+                  "internalType": "uint64",
+                  "name": "numCopies",
+                  "type": "uint64"
+                },
+                {
+                  "internalType": "enum FHEListingsGate.ReleaseStrategy",
+                  "name": "releaseStrategy",
+                  "type": "uint8"
+                },
+                {
+                  "internalType": "enum FHEListingsGate.ListingStatus",
+                  "name": "status",
+                  "type": "uint8"
+                },
+                {
+                  "internalType": "uint64",
+                  "name": "blockTimestampWhenPosted",
+                  "type": "uint64"
+                },
+                {
+                  "internalType": "uint64",
+                  "name": "priceCentsUSD",
+                  "type": "uint64"
+                }
+              ],
+              "internalType": "struct FHEListingsGate.Listing",
+              "name": "",
+              "type": "tuple"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint64",
               "name": "nodeIdxStart",
               "type": "uint64"
             },
@@ -778,8 +849,13 @@
                 }
               ],
               "internalType": "struct FHEListingsGate.Listing[]",
-              "name": "",
+              "name": "listingsOut",
               "type": "tuple[]"
+            },
+            {
+              "internalType": "uint64[]",
+              "name": "idxsOut",
+              "type": "uint64[]"
             }
           ],
           "stateMutability": "view",

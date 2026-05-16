@@ -4,8 +4,9 @@ import { useEffect, useState } from "preact/hooks";
 import type { GetCapabilitiesReturnType, ReadContractReturnType } from "viem";
 import { useViem } from "../providers/viem-provider";
 import { useChain } from "../providers/chain-provider";
+import ListingsGroup from "../listings-group";
 
-export default function ContractCall() {
+export default function ListingsPage() {
   const { wallet, address } = useWallet();
   const client = useViem();
   const { chain } = useChain();
@@ -13,7 +14,7 @@ export default function ContractCall() {
   const [caps, setCaps] = useState<GetCapabilitiesReturnType<number | undefined>>();
   const [listings, setListings] = useState<
     ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">
-  >([]);
+  >([[], []]);
 
   useEffect(() => {
     if (!wallet) return;
@@ -39,7 +40,7 @@ export default function ContractCall() {
           address: FHEListingsGate.address,
           abi: FHEListingsGate.abi,
           functionName: "getListings",
-          args: [0n, 5, false],
+          args: [0n, 10, false],
         });
         setListings(listings_);
       } catch (err) {
@@ -55,13 +56,9 @@ export default function ContractCall() {
       <h3>Wallet Capabilities</h3>
       <p>{JSON.stringify(caps)}</p>
 
-      <h3>Unsold Listins</h3>
-      <p>number: {listings.length}</p>
-      <>
-        {listings.map((l) => (
-          <p>{l.title}</p>
-        ))}
-      </>
+      <h3>Unsold Listings</h3>
+      <p>number: {listings[0].length}</p>
+      <ListingsGroup listings={listings} />
     </div>
   );
 }

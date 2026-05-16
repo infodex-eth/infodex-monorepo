@@ -227,6 +227,29 @@ export default function HomePage() {
       {turboAvailable ? (
         <>
           <p>Turbo balance (Winston Credits): {turboBalance}</p>
+          <button
+            className="btn btn-warning mb-2"
+            onClick={async () => {
+              if (!turbo) return;
+              try {
+                // REPLACE THIS STRING WITH YOUR NEW TRANSACTION HASH FROM METAMASK
+                const txId = "0x0d021b634efd44d6939cb869ee84bba13311de03c71025d1e667b4922be6ff9d";
+
+                console.log(`Submitting dropped transaction: ${txId}...`);
+                const result = await turbo.submitFundTransaction({ txId });
+
+                console.log("Recovered funds successfully! Backend receipt:", result);
+
+                // Refresh your Turbo balance
+                const bal = await turbo.getBalance();
+                setTurboBalance(bal.winc);
+              } catch (err) {
+                console.error("Failed to recover funds:", err);
+              }
+            }}
+          >
+            Recover Dropped Top-Up
+          </button>
           <p>Turbo price per MB (Winston Credits): {turboPriceMB}</p>
 
           <fieldset className="fieldset">
@@ -246,8 +269,8 @@ export default function HomePage() {
       ) : (
         <div className="alert alert-info my-4">
           <span>
-            Turbo (Arweave bundler) is not available on {chain.name}. Connect the wallet and switch
-            to Sepolia or Mainnet to test uploads.
+            To use Turbo (Arweave bundler) on {chain.name}, connect a wallet and switch to Sepolia
+            or Mainnet (localhost not supported).
           </span>
         </div>
       )}

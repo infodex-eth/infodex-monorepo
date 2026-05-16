@@ -5,7 +5,8 @@ import HomePage from "./components/pages/home";
 import AccountPage from "./components/pages/account";
 import TypographyPage from "./components/pages/typography";
 import NotePage from "./components/pages/note-page";
-import ContractCall from "./components/pages/contract_call";
+import ListingsPage from "./components/pages/listings";
+import PublishPage from "./components/pages/publish";
 
 export function App() {
   return (
@@ -18,7 +19,9 @@ export function App() {
 
           <Route path="/typography" component={TypographyPage} />
 
-          <Route path="/contract_call" component={ContractCall} />
+          <Route path="/listings" component={ListingsPage} />
+
+          <Route path="/publish" component={PublishPage} />
 
           <Route path="/notes/:slug" component={NotePage} />
 
