@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+@theme {
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 7px;
+}
+
+@plugin "daisyui" {
+  themes:
+    corporate --default,
+    business --prefersdark;
+}
+
+/* DaisyUI radius overrides */
+[data-theme="corporate"],
+[data-theme="business"] {
+  --radius-selector: 2px;
+  --radius-field: 3px;
+  --radius-box: 4px;
+}
+
+@layer base {
+  /* =============================================
+     HEADINGS — Semantic hierarchy (big → small)
+     ============================================= */
+
+  h1 {
+    /* Main page / hero title (only one per page) */
+    @apply text-5xl font-bold tracking-tighter leading-none;
+  }
+
+  h2 {
+    /* Major sections (e.g. "Features", "Pricing") */
+    @apply text-4xl font-semibold tracking-tight;
+  }
+
+  h3 {
+    /* Sub-sections (e.g. "Why choose us?") */
+    @apply text-3xl font-semibold tracking-tight;
+  }
+
+  h4 {
+    /* Smaller section titles, card titles, sidebar headings */
+    @apply text-2xl font-semibold;
+  }
+
+  h5 {
+    /* Minor headings, widget titles */
+    @apply text-xl font-medium;
+  }
+
+  h6 {
+    /* Smallest heading level, often used inside components */
+    @apply text-lg font-medium;
+  }
+
+  /* =============================================
+     BODY TEXT
+     ============================================= */
+
+  p {
+    /* Regular paragraph text — your main content */
+    @apply text-base leading-relaxed pb-3 text-base-content;
+  }
+
+  /* =============================================
+     SUBTEXT / FINE PRINT (smaller than p)
+     ============================================= */
+
+  small {
+    /* Subtle secondary text, captions, footnotes, legal, meta info */
+    @apply text-sm text-base-content/75 leading-normal;
+  }
+
+  figcaption {
+    /* Image / figure captions — same style as small */
+    @apply text-sm text-base-content/70 mt-2;
+  }
+
+  /* =============================================
+     INLINE TEXT ELEMENTS
+     ============================================= */
+
+  strong,
+  b {
+    /* Bold / importance */
+    @apply font-semibold;
+  }
+
+  em,
+  i {
+    /* Emphasis / italic */
+    @apply italic;
+  }
+
+  mark {
+    /* Highlighted text */
+    @apply bg-warning px-1 rounded;
+  }
+
+  del {
+    /* Deleted/strikethrough */
+    @apply line-through opacity-75;
+  }
+
+  /* =============================================
+     LINKS
+     ============================================= */
+
+  a {
+    @apply link underline underline-offset-2;
+  }
+
+  /* Navigation links — no underline ever */
+  header a,
+  .nav-link {
+    @apply text-base-content no-underline hover:no-underline;
+  }
+
+  /* =============================================
+     LISTS
+     ============================================= */
+
+  ul,
+  ol {
+    @apply mb-6 pl-6 space-y-2 text-base-content;
+  }
+
+  ul {
+    @apply list-disc;
+  }
+  ol {
+    @apply list-decimal;
+  }
+
+  li {
+    @apply text-base leading-relaxed;
+  }
+
+  /* =============================================
+     QUOTES & CODE
+     ============================================= */
+
+  blockquote {
+    @apply border-l-4 border-base-content/20 pl-6 italic text-base-content/90 mt-6;
+  }
+
+  cite {
+    @apply text-sm text-base-content/60 not-italic block mt-2 mb-6;
+  }
+
+  code {
+    @apply text-sm font-mono bg-base-200 px-1.5 py-0.5 rounded;
+  }
+
+  pre {
+    @apply bg-base-200 p-3 rounded-lg overflow-auto my-6 text-sm font-mono;
+  }
+}
