@@ -15,6 +15,7 @@ import { useWallet } from "../providers/viem-wallet-provider";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { featuresFor } from "@/lib/chain-config";
+import { BurnerGate } from "../publish/burner-gate";
 
 export type CreateListingTuple = ContractFunctionArgs<
   typeof FHEListingsGate.abi,
@@ -334,6 +335,11 @@ export default function PublishPage() {
               </span>
             </div>
           )}
+
+          {/* M2 placeholder — surfaces "Derive burner" CTA on the publish
+              page. M13 promotes this into a real overlay that disables
+              the form below until a burner is cached. */}
+          <BurnerGate />
 
           <form onSubmit={submit} class="flex flex-col gap-4" novalidate>
             {/* Title */}

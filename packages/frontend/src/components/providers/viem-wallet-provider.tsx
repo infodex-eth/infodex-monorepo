@@ -14,6 +14,7 @@ import {
 import { localhost } from "viem/chains";
 import { useChain } from "./chain-provider";
 import { HARDHAT_ADD_ETHEREUM_CHAIN_PARAMS } from "@/lib/chain-config";
+import { clearBurnerCaches } from "@/lib/burner";
 
 const WalletContext = createContext<{
   initializing: boolean;
@@ -131,6 +132,20 @@ export function WalletProvider({
     setWallet(null);
     setAddress(null);
     localStorage.removeItem("connectedAddress");
+    // Drop all cached burner/master material when the wallet disconnects.
+    // Reconnecting must re-prompt for the EIP-712 derivation per the
+    // listing-creation-flow spec ("disconnect clears the burner;
+    // reconnect re-prompts").
+    //
+    // We call the unscoped form (no wallet/chain) because:
+    //   1. The wallet provider tracks at most one connected wallet, so
+    //      "clear everything that belongs to the just-disconnected
+    //      session" reduces to "clear everything".
+    //   2. Cross-chain caches keyed by {wallet, chainId} for the same
+    //      wallet are also stale after a disconnect (the user might
+    //      reconnect a different wallet next), and the cost of
+    //      re-prompting is one EIP-712 signature per chain.
+    clearBurnerCaches();
   };
 
   // Prevent unnecessary re-renders
