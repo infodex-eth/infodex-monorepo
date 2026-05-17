@@ -135,13 +135,15 @@ contract BurnerProxy {
 
 ## Zama SDK / WASM packaging
 
-The Zama relayer SDK ships a multi-MB WASM blob. To preserve the single-file-on-Arweave property of the dApp:
+Zama SDK docs: <https://docs.zama.org/protocol/sdk/getting-started/quick-start#viem>
+
+The Zama SDK (<https://github.com/zama-ai/sdk>) ships a multi-MB WASM blob. To preserve the single-file-on-Arweave property of the dApp:
 
 - The Zama SDK JS is **lazy-loaded** (dynamic `import()`) only when the publish flow or `userDecrypt`-based recovery flow first runs; Vite code-splits it into the publish chunk.
 - The WASM file is **published once to Arweave** via a manual `scripts/upload-zama-wasm.ts` workflow; the resulting tx id is hardcoded as `https://arweave.net/<txid>` and passed to the Zama SDK init.
 - The base bundle (read-only browsing, listings, buyer-side `buy`/`userDecrypt`) stays lean by gating the heavy WASM load behind the few flows that need it.
 
-If the Zama SDK does not accept a custom WASM URL at runtime, the fallback is inline base64 in the publish chunk only — to be decided at implementation time.
+If the Zama SDK (<https://github.com/zama-ai/sdk>) does not accept a custom WASM URL at runtime, the fallback is inline base64 in the publish chunk only — to be decided at implementation time.
 
 ## Turbo SDK constraints
 
