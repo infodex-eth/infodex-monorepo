@@ -62,15 +62,13 @@ export function DeriveBurnerButton({
   if (variant === "card") {
     return (
       <div className="mt-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <small className="text-base-content/60 uppercase tracking-wide">Burner</small>
-          {!isSupportedChain && (
-            <small className="text-warning">Not supported on this chain</small>
-          )}
+        <div className="text-center">
+          <small className="text-base-content/60 uppercase tracking-wide block mb-2">Burner</small>
+          {!isSupportedChain && <small className="text-warning">Not supported on this chain</small>}
         </div>
 
         {isCached && burner ? (
-          <div className="bg-base-200 p-4 rounded-lg">
+          <div className="bg-base-200 p-4 rounded-lg text-center">
             <p className="p-0 font-mono break-all text-sm">{burner.address}</p>
           </div>
         ) : (
@@ -141,9 +139,7 @@ export function DeriveBurnerButton({
           </small>
         )}
       </div>
-      {pressed && error && (
-        <small className="text-error break-words">{error.message}</small>
-      )}
+      {pressed && error && <small className="text-error break-words">{error.message}</small>}
     </div>
   );
 }

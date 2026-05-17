@@ -51,7 +51,7 @@ export function ConnectWallet() {
                   Wallet
                 </small>
                 <div className="bg-base-200 p-4 rounded-lg">
-                  <p className="p-0 font-mono break-all">{address}</p>
+                  <p className="p-0 font-mono break-all text-sm">{address}</p>
                 </div>
               </div>
 

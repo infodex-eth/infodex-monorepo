@@ -30,12 +30,14 @@ export function BurnerGate() {
 
   const fheEnabled = featuresFor(chain.id).fheWritesEnabled;
 
+  console.log(isCached, fheEnabled);
+
   // Once a burner is cached on a supported chain, hide the placeholder
   // entirely — M13 will replace this with a real overlay state.
   if (isCached && fheEnabled) return null;
 
   return (
-    <div className="alert alert-info mb-4 flex-col items-start gap-3">
+    <div className="alert alert-info mt-2 mb-4 flex flex-col items-start gap-3">
       <div>
         <h6 className="m-0">Burner not derived</h6>
         <small className="text-base-content/70">
