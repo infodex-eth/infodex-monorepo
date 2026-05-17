@@ -43,7 +43,7 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
     // 1. Stake on behalf of the publisher if not already done
     const currentStake = await listingsGate.publisherStake(signers[0].address);
     if (currentStake === 0n) {
-      const STAKE_AMOUNT = ethers.parseEther("0.01");
+      const STAKE_AMOUNT = ethers.parseEther("0.001");
       console.log("Staking ETH for publisher...");
       const stakeTx = await listingsGate.connect(signers[0]).depositStake({ value: STAKE_AMOUNT });
       await stakeTx.wait();
