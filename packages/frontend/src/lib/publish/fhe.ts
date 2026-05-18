@@ -1,0 +1,145 @@
+// Zama relayer-sdk wrapper for the publish flow.
+//
+// Per the spec (`docs/listing-creation-flow.md`) and M6 of
+// `LISTING_FLOW_ROADMAP.md`, each new listing AES-encrypts its private file
+// under a freshly-generated 16-byte key (see `aes.ts`), then FHE-encrypts
+// that AES key into an `externalEuint128 inputKeyCt` plus an `inputProof`
+// that the on-chain `FHE.fromExternal` precompile validates against the
+// expected `msg.sender` (the BurnerProxy, after M4).
+//
+// SDK choice — `@zama-fhe/relayer-sdk@0.4.1`, browser entry `/web`. The
+// alternative `@zama-fhe/sdk` is a higher-level token-API layer (ERC-7984,
+// still alpha) and does not expose the low-level
+// `createEncryptedInput(contract, signer).add128(...).encrypt()` builder
+// this milestone needs. The relayer-sdk pin matches `packages/contracts`
+// so handle / proof formats stay byte-identical between Hardhat tests and
+// the browser path.
+//
+// Module shape — `getFhevmInstance` memoises one `FhevmInstance` per
+// `chainId` so the heavy `initSDK` + `createInstance` round-trip (WASM
+// load + multi-MB FHE public-key fetch) only runs once per session.
+// `encryptAesKey` is the only public path-of-use; it returns the on-chain
+// ABI-shaped `{handle, proof}` pair.
+//
+// Bundle handling — the relayer-sdk plus its transitive `ethers` and two
+// WASM blobs (`tfhe_bg.wasm`, `kms_lib_bg.wasm`) is multi-MB. M6 splits
+// it into a `fhe-sdk` manualChunk (see `vite.config.ts`) and accesses it
+// via a dynamic `import("@zama-fhe/relayer-sdk/web")` so the home /
+// listings pages don't pay the cost.
+
+import { featuresFor } from "@/lib/chain-config";
+import { AES_KEY_BYTES } from "./aes";
+
+type SdkModule = typeof import("@zama-fhe/relayer-sdk/web");
+type FhevmInstance = Awaited<ReturnType<SdkModule["createInstance"]>>;
+
+/** What the SDK accepts as its `network` field. In production this is the
+ *  public RPC URL from `rpcUrlsFor(chainId)`; an EIP-1193 provider also
+ *  works if the caller wants the SDK's chain reads to share the wallet's
+ *  RPC connection. */
+export type FheNetwork =
+  | string
+  | { request: (args: { method: string; params?: unknown[] | object }) => Promise<unknown> };
+
+let _instancePromise: Promise<FhevmInstance> | null = null;
+let _instanceChainId: number | null = null;
+let _sdkLoader: () => Promise<SdkModule> = () => import("@zama-fhe/relayer-sdk/web");
+
+/** Test seam — injects a mock SDK without `vi.mock` hoisting gymnastics
+ *  and resets the memoised instance. Production code never calls this. */
+export function _setSdkLoaderForTesting(loader: () => Promise<SdkModule>): void {
+  _sdkLoader = loader;
+  _instancePromise = null;
+  _instanceChainId = null;
+}
+
+/** Test seam — clears the memoised instance + chainId without touching
+ *  the loader. Useful when a single test wants to assert init-call counts
+ *  but keep the same mock SDK across multiple `getFhevmInstance` runs. */
+export function _resetFhevmInstanceForTesting(): void {
+  _instancePromise = null;
+  _instanceChainId = null;
+}
+
+/** Lazy, memoised SDK initialiser. First call loads the WASM and fetches
+ *  Zama's FHE public-key material (multi-MB, cached server-side and by
+ *  the SDK in IndexedDB); subsequent calls within the same session
+ *  resolve immediately. Switching chainId mid-session re-initialises. */
+export async function getFhevmInstance({
+  network,
+  chainId,
+}: {
+  network: FheNetwork;
+  chainId: number;
+}): Promise<FhevmInstance> {
+  if (!featuresFor(chainId).fheWritesEnabled) {
+    throw new Error(`FHE writes are not enabled for chainId ${chainId}`);
+  }
+  if (_instancePromise && _instanceChainId === chainId) return _instancePromise;
+  _instanceChainId = chainId;
+  _instancePromise = (async () => {
+    const sdk = await _sdkLoader();
+    await sdk.initSDK();
+    return sdk.createInstance({ ...sdk.SepoliaConfig, network });
+  })();
+  return _instancePromise;
+}
+
+export type EncryptedAesKey = {
+  /** 32-byte handle (0x-prefixed), suitable for the on-chain
+   *  `inputKeyCt: bytes32` ABI field. */
+  handle: `0x${string}`;
+  /** Variable-length input proof (0x-prefixed), suitable for the
+   *  on-chain `inputProof: bytes` ABI field. */
+  proof: `0x${string}`;
+};
+
+function bytesToHex(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) {
+    s += bytes[i].toString(16).padStart(2, "0");
+  }
+  return s;
+}
+
+function prefix(bytes: Uint8Array): `0x${string}` {
+  return `0x${bytesToHex(bytes)}` as `0x${string}`;
+}
+
+/** 16 bytes → bigint, big-endian. Exported so tests can pin the conversion
+ *  shape against the SDK's `add128(bigint)` expectation. */
+export function keyToBigInt(key: Uint8Array): bigint {
+  if (key.length !== AES_KEY_BYTES) {
+    throw new Error(`AES key must be ${AES_KEY_BYTES} bytes, got ${key.length}`);
+  }
+  return BigInt(`0x${bytesToHex(key)}`);
+}
+
+/** FHE-encrypt an AES key for submission to `FHEListingsGate.createListing`.
+ *
+ *  `signerAddress` MUST be the predicted `BurnerProxy` address — after M4
+ *  the proxy is `msg.sender` of `createListing`, so the input-proof binds
+ *  to the proxy address and `FHE.fromExternal` reverts if encrypted
+ *  against the wallet directly. The factory's `predictProxyAddress` is
+ *  the canonical source; M11 threads that value through. */
+export async function encryptAesKey({
+  key,
+  contractAddress,
+  signerAddress,
+  network,
+  chainId,
+}: {
+  key: Uint8Array;
+  contractAddress: `0x${string}`;
+  signerAddress: `0x${string}`;
+  network: FheNetwork;
+  chainId: number;
+}): Promise<EncryptedAesKey> {
+  const asBigint = keyToBigInt(key);
+  const instance = await getFhevmInstance({ network, chainId });
+  const built = await instance
+    .createEncryptedInput(contractAddress, signerAddress)
+    .add128(asBigint)
+    .encrypt();
+  return { handle: prefix(built.handles[0]), proof: prefix(built.inputProof) };
+}

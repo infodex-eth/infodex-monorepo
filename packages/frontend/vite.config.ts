@@ -1,11 +1,20 @@
 import path from "path";
 import tailwindcss from "@tailwindcss/vite";
 import preact from "@preact/preset-vite";
-import { viteSingleFile } from "vite-plugin-singlefile";
 import ViteMinifyPlugin from "vite-plugin-html-minifier-terser";
 import { defineConfig } from "vite";
 import { visualizer } from "rollup-plugin-visualizer";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
+
+// M6 deviation from prior single-file build: large, page-scoped libraries
+// (the Zama relayer SDK + its WASM, Turbo bundler in M7) are split into
+// their own dynamically-imported chunks so the base bundle stays small and
+// these payloads only load when the publish page is exercised. The Arweave
+// constraint is preserved by uploading each emitted asset and uniting them
+// under a single ANS-104 manifest at deploy time — the relative `base: "./"`
+// keeps asset paths manifest-friendly. Static assets that ship with every
+// page (CSS, the main app JS) remain inlined into index.html so the home /
+// listing pages still resolve from a single fetch.
 
 export default defineConfig({
   // ARWEAVE REQUIREMENT: Relative paths for assets
@@ -26,8 +35,6 @@ export default defineConfig({
       },
       protocolImports: true, // Polyfill node: protocol imports
     }),
-
-    viteSingleFile(),
 
     // Minify HTML aggressively
     ViteMinifyPlugin({
@@ -54,21 +61,7 @@ export default defineConfig({
   },
 
   resolve: {
-    alias: [
-      { find: "@", replacement: path.resolve(__dirname, "./src") },
-      //{ find: /^@solana\/web3\.js$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //// { find: /^ethers$/, replacement: path.resolve(__dirname, "./empty.js") }, // required by turbo
-      //{ find: /^@cosmjs\/.*$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //{ find: /^tweetnacl$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //{ find: /^cli-progress$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //{ find: /^commander$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //{ find: /^prompts$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //// crypto and stream are polyfilled instead of aliased
-      //// { find: /^@ethersproject\/.*$/, replacement: path.resolve(__dirname, "./empty.js") }, // required by turbo
-      //{ find: /^@solana-program\/.*$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //{ find: /^@solana\/.*$/, replacement: path.resolve(__dirname, "./empty.js") },
-      //{ find: /^@permaweb\/aoconnect$/, replacement: path.resolve(__dirname, "./empty.js") },
-    ],
+    alias: [{ find: "@", replacement: path.resolve(__dirname, "./src") }],
   },
 
   build: {
@@ -79,7 +72,14 @@ export default defineConfig({
     sourcemap: false, // Turn off sourcemap for actual size measurement
     rollupOptions: {
       output: {
-        inlineDynamicImports: true, // forces everything into one chunk (singlefile likes this)
+        // Split the Zama relayer SDK into its own dynamically-loaded chunk
+        // so the publish page is the only place that pays its weight (~MB
+        // of JS + two WASM blobs). Other heavy publish-only modules (Turbo
+        // SDK in M7) will land in similar manualChunks entries.
+        manualChunks: (id) => {
+          if (id.includes("@zama-fhe/relayer-sdk")) return "fhe-sdk";
+          return undefined;
+        },
       },
       treeshake: {
         moduleSideEffects: (id) => {

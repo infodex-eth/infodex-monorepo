@@ -17,6 +17,7 @@
     "@ardrive/turbo-sdk": "^1.41.1",
     "@noble/hashes": "^2.2.0",
     "@noble/secp256k1": "^3.1.0",
+    "@zama-fhe/relayer-sdk": "0.4.1",
     "bignumber.js": "9.3.1",
     "dompurify": "^3.3.1",
     "idb-keyval": "^6.2.2",
