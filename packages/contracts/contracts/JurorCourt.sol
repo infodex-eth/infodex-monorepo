@@ -109,7 +109,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ) external {
         // M4: resolve the underlying juror wallet behind the calling
         // `BurnerProxy`. Until the token-based juror pool lands (contracts
-        // AGENTS.md §5), the resolved wallet must equal `admin`, preserving
+        // internal-docs.md §5), the resolved wallet must equal `admin`, preserving
         // the admin-only invariant while routing through the burner model.
         address wallet = _resolveWallet(msg.sender);
         if (wallet != admin) revert OnlyAdmin();
