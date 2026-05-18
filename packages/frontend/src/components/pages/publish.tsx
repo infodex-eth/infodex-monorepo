@@ -85,6 +85,7 @@ type FormState = {
   releaseStrategy: 0 | 1 | 2;
   inputKeyCt: string; // 0x-prefixed 32 bytes
   inputProof: string; // 0x-prefixed bytes
+  iv: string; // 0x-prefixed 12 bytes (M4 stopgap — replaced by real per-listing IV in M13)
   metaEvidenceURI: string;
   stakeEth: string; // optional msg.value in ETH
 };
@@ -99,6 +100,11 @@ const INITIAL_FORM: FormState = {
   // simulate path run on chains where the FHE precompile isn't validating.
   inputKeyCt: `0x${"00".repeat(32)}`,
   inputProof: "0x",
+  // M4 stopgap: a placeholder 12-byte all-zero IV keeps `pnpm build` green
+  // after the ABI change introduced an `iv` parameter to `createListing`.
+  // M13 replaces this with a real per-listing IV generated alongside the
+  // AES key (see `LISTING_FLOW_ROADMAP.md`).
+  iv: `0x${"00".repeat(12)}`,
   metaEvidenceURI: "",
   stakeEth: "",
 };
@@ -192,6 +198,17 @@ function validate(form: FormState): { errors: FormErrors; parsed?: ValidatedArgs
     inputProof = proofTrim;
   }
 
+  // --- iv: 0x-prefixed 12-byte hex (M4 stopgap, real generator in M13) ---
+  let iv: Hex | undefined;
+  const ivTrim = form.iv.trim();
+  if (!isHex(ivTrim)) {
+    errors.iv = "Must be a 0x-prefixed hex string";
+  } else if (hexSize(ivTrim) !== 12) {
+    errors.iv = `Must be exactly 12 bytes (got ${hexSize(ivTrim)})`;
+  } else {
+    iv = ivTrim;
+  }
+
   // --- metaEvidenceURI ---
   let metaEvidenceURI: string | undefined;
   const metaTrim = form.metaEvidenceURI.trim();
@@ -232,6 +249,7 @@ function validate(form: FormState): { errors: FormErrors; parsed?: ValidatedArgs
     numCopies: numCopies!,
     inputKeyCt: inputKeyCt!,
     inputProof: inputProof!,
+    iv: iv!,
     metaEvidenceURI: metaEvidenceURI!,
   } as unknown as CreateListingInputObj;
 
@@ -284,6 +302,7 @@ export default function PublishPage() {
       releaseStrategy: true,
       inputKeyCt: true,
       inputProof: true,
+      iv: true,
       metaEvidenceURI: true,
       stakeEth: true,
     });
@@ -567,6 +586,30 @@ export default function PublishPage() {
                   {fieldError("inputProof") && (
                     <div class="label">
                       <span class="label-text-alt text-error">{fieldError("inputProof")}</span>
+                    </div>
+                  )}
+                </label>
+
+                <label class="form-control w-full">
+                  <div class="label">
+                    <span class="label-text">iv (bytes12)</span>
+                    <span class="label-text-alt text-base-content/60">
+                      M4 stopgap — real per-listing IV lands in M13
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    spellcheck={false}
+                    class={`input input-bordered w-full font-mono text-xs${
+                      fieldError("iv") ? " input-error" : ""
+                    }`}
+                    value={form.iv}
+                    onInput={(e) => update("iv", (e.target as HTMLInputElement).value)}
+                    onBlur={() => setTouched((t) => ({ ...t, iv: true }))}
+                  />
+                  {fieldError("iv") && (
+                    <div class="label">
+                      <span class="label-text-alt text-error">{fieldError("iv")}</span>
                     </div>
                   )}
                 </label>

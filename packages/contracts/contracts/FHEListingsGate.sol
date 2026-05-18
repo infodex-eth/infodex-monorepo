@@ -8,6 +8,8 @@ import {DoublyLinkedListingsLib} from "./DoublyLinkedListingsLib.sol";
 import {EscrowLib} from "./EscrowLib.sol";
 import {IArbitrable} from "./IArbitrable.sol";
 import {IArbitrator} from "./IArbitrator.sol";
+import {BurnerProxy} from "./BurnerProxy.sol";
+import {BurnerRegistry} from "./BurnerRegistry.sol";
 
 interface IJurorCourt is IArbitrator {
     function getJurorPayoutData(
@@ -62,7 +64,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         ListingStatus status;             // Slot 2: + 1 = 32 bytes
 
         uint64 blockTimestampWhenPosted;  // Slot 3: 8
-        uint64 priceCentsUSD;             // Slot 3: + 8 = 16 bytes
+        uint64 priceCentsUSD;             // Slot 3: + 8
+        bytes12 iv;                       // Slot 3: + 12 = 28 bytes (M4: AES-GCM IV)
     }
 
     Listing[] public listings;
@@ -99,6 +102,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     IArbitrator public arbitratorContract;
     mapping(uint256 disputeId => uint256 escrowId) public disputeToEscrow;
 
+    /// @notice Registry resolving a burner EOA to the wallet that authorised it.
+    ///         Consulted by `createListing` to scope the FHE ACL grant (and
+    ///         the publisher identity) to the underlying wallet rather than
+    ///         the calling `BurnerProxy`. See M4 in
+    ///         `LISTING_FLOW_ROADMAP.md`.
+    BurnerRegistry public burnerRegistry;
+
     // Stake management
     mapping(address publisher => uint256) public publisherStake;
     mapping(address publisher => uint256) public publisherLockedStake;
@@ -128,6 +138,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     error CantFetchMoreListingsThan(uint16);
     error CallerNotArbitrator();
     error NotAParty();
+    /// @notice Reverted when `createListing` cannot resolve a wallet for the
+    ///         calling `BurnerProxy` — either no registry is wired up, the
+    ///         caller is not a `BurnerProxy`, or its burner was never
+    ///         registered. M4: the resolver is mandatory.
+    error BurnerNotRegistered();
+    /// @notice Reverted when the OG attempts to wire a zero address as the
+    ///         burner registry.
+    error InvalidBurnerRegistry();
 
     modifier isOg() {
         if (publisherToIdx[msg.sender] != 1) revert NotOg();
@@ -136,6 +154,15 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     function setArbitrator(address _arbitrator) external isOg {
         arbitratorContract = IArbitrator(_arbitrator);
+    }
+
+    /// @notice Wire the `BurnerRegistry` consulted by `createListing` to
+    ///         resolve the wallet behind a calling `BurnerProxy`. OG-only
+    ///         (mirrors `setArbitrator`).
+    /// @param  _registry The deployed `BurnerRegistry` singleton.
+    function setBurnerRegistry(address _registry) external isOg {
+        if (_registry == address(0)) revert InvalidBurnerRegistry();
+        burnerRegistry = BurnerRegistry(_registry);
     }
 
     function depositStake() external payable {
@@ -207,11 +234,18 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint64 numCopies,
         externalEuint128 inputKeyCt,
         bytes calldata inputProof,
+        bytes12 iv,
         string calldata metaEvidenceURI
     ) external payable nonReentrant {
         if (copies == NumCopiesCategory.N && (numCopies == 0 || numCopies > MAX_N_COPIES)) {
             revert BadNumberOfCopies(numCopies);
         }
+
+        // M4: resolve the underlying wallet behind the calling `BurnerProxy`.
+        // This is the identity that owns the listing on-chain (stake,
+        // publisher record, FHE ACL recipient) — never `msg.sender`, which
+        // is the proxy contract itself.
+        address wallet = _resolveWallet(msg.sender);
 
         uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
         uint256 courtCostWei = (5_00 + (uint256(priceCentsUSD) * 3) / 100) * weiPerCent;
@@ -219,14 +253,22 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 requiredStake = courtCostWei + deterrenceWei;
 
         if (msg.value > 0) {
-            publisherStake[msg.sender] += msg.value;
+            publisherStake[wallet] += msg.value;
         }
 
         euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
         FHE.allowThis(keyCt);
+        // M4: grant the resolved wallet ACL on the encrypted key so it can be
+        // recovered via Zama's `userDecrypt` on any device the wallet signs
+        // from (cross-device recovery — see roadmap M15).
+        FHE.allow(keyCt, wallet);
 
-        if (publisherToIdx[msg.sender] == 0) {
-            addSelfPublisher();
+        if (publisherToIdx[wallet] == 0) {
+            // Inline the publisher record (cannot call `addSelfPublisher`
+            // here — that helper uses `msg.sender`, which is the proxy).
+            uint64 pIdx = uint64(publishers.length);
+            publishers.push(Publisher({selfAddress: wallet, listingsIdxs: new uint64[](0)}));
+            publisherToIdx[wallet] = pIdx;
         }
 
         numCopies = copies == NumCopiesCategory.Infinite
@@ -241,7 +283,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         listings.push(
             Listing({
                 title: title,
-                publisher: msg.sender,
+                publisher: wallet,
                 keyCt: keyCt,
                 copies: copies,
                 numCopies: numCopies,
@@ -249,16 +291,17 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 priceCentsUSD: priceCentsUSD,
                 status: ListingStatus.Active,
                 exists: true,
-                blockTimestampWhenPosted: blockTimestampWhenPosted
+                blockTimestampWhenPosted: blockTimestampWhenPosted,
+                iv: iv
             })
         );
 
-        uint64 pubIdx = publisherToIdx[msg.sender];
+        uint64 pubIdx = publisherToIdx[wallet];
         publishers[pubIdx].listingsIdxs.push(listingIdx);
         linkedListings.appendToUnsold(listingIdx);
 
         emit ListingPosted(
-            msg.sender,
+            wallet,
             listingIdx,
             releaseStrategy,
             priceCentsUSD,
@@ -267,6 +310,24 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             blockTimestampWhenPosted
         );
         emit MetaEvidence(listingIdx, metaEvidenceURI);
+    }
+
+    /// @notice Resolve the wallet that owns the burner controlling
+    ///         `caller` (a `BurnerProxy`). Reverts with
+    ///         `BurnerNotRegistered` if the registry is unset, the caller is
+    ///         not a proxy, or its burner has no recorded owner.
+    /// @param  caller The address that invoked this contract (i.e. `msg.sender`).
+    /// @return wallet The wallet authorised at registry time.
+    function _resolveWallet(address caller) internal view returns (address wallet) {
+        BurnerRegistry registry = burnerRegistry;
+        if (address(registry) == address(0)) revert BurnerNotRegistered();
+        // `BurnerProxy(caller).burner()` reverts if `caller` is an EOA
+        // (no code) or a non-proxy contract — both cases bubble up here
+        // and the publisher cannot proceed without a properly set-up
+        // burner stack.
+        address burnerEOA = BurnerProxy(payable(caller)).burner();
+        wallet = registry.burnerOwner(burnerEOA);
+        if (wallet == address(0)) revert BurnerNotRegistered();
     }
 
     function buyListing(uint64 listingIdx) external payable nonReentrant {

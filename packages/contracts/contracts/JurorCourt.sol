@@ -6,6 +6,8 @@ import {IArbitrable} from "./IArbitrable.sol";
 import {FHE, euint128, ebool, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {BurnerProxy} from "./BurnerProxy.sol";
+import {BurnerRegistry} from "./BurnerRegistry.sol";
 
 contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient {
     uint256 private constant ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000;
@@ -29,6 +31,16 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     // Platform AI Oracle / Admin setup for initial phase
     address public admin;
 
+    /// @notice Registry resolving a burner EOA to the wallet that authorised
+    ///         it. M4: `castVote` consults this to identify the underlying
+    ///         juror wallet behind a calling `BurnerProxy`. The full juror
+    ///         pool (token-based, drafted by stake) is still §5 outstanding
+    ///         work — until that lands, the resolved wallet is required to
+    ///         equal `admin`, which preserves the current admin-only
+    ///         invariant while making the contract coherent with the
+    ///         burner-routed publish/vote flow.
+    BurnerRegistry public burnerRegistry;
+
     // --- Errors ---
     error InsufficientFee();
     error OnlyAdmin();
@@ -37,9 +49,26 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     error AlreadyResolved();
     error VotingNotEnded();
     error AppealsNotImplemented();
+    /// @notice Reverted when `castVote` cannot resolve a wallet for the
+    ///         calling `BurnerProxy` — either no registry is wired up, the
+    ///         caller is not a `BurnerProxy`, or its burner was never
+    ///         registered. M4: the resolver is mandatory.
+    error BurnerNotRegistered();
+    /// @notice Reverted when the admin attempts to wire a zero address as
+    ///         the burner registry.
+    error InvalidBurnerRegistry();
 
     constructor() {
         admin = msg.sender;
+    }
+
+    /// @notice Wire the `BurnerRegistry` consulted by `castVote` to resolve
+    ///         the juror wallet behind a calling `BurnerProxy`. Admin-only.
+    /// @param  _registry The deployed `BurnerRegistry` singleton.
+    function setBurnerRegistry(address _registry) external {
+        if (msg.sender != admin) revert OnlyAdmin();
+        if (_registry == address(0)) revert InvalidBurnerRegistry();
+        burnerRegistry = BurnerRegistry(_registry);
     }
 
     function arbitrationCost(
@@ -78,8 +107,12 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         externalEuint128 inputKeyCt,
         bytes calldata inputProof
     ) external {
-        // Initially only admin is a juror, later this drafts from a pool based on stake
-        if (msg.sender != admin) revert OnlyAdmin();
+        // M4: resolve the underlying juror wallet behind the calling
+        // `BurnerProxy`. Until the token-based juror pool lands (contracts
+        // AGENTS.md §5), the resolved wallet must equal `admin`, preserving
+        // the admin-only invariant while routing through the burner model.
+        address wallet = _resolveWallet(msg.sender);
+        if (wallet != admin) revert OnlyAdmin();
 
         Dispute storage d = disputes[disputeID];
         if (block.timestamp > d.voteDeadline) revert VotingEnded();
@@ -91,6 +124,9 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
         // Ensure standard FHE capability scoping
         FHE.allowThis(encryptedVote);
+        // M4: grant ACL to the resolved juror wallet so the juror can verify
+        // their own vote on any device the wallet signs from.
+        FHE.allow(encryptedVote, wallet);
 
         // FHE.eq returns ebool
         ebool isSeller = FHE.eq(encryptedVote, FHE.asEuint128(1));
@@ -107,6 +143,20 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         );
 
         d.votesCast += 1;
+    }
+
+    /// @notice Resolve the wallet that owns the burner controlling `caller`
+    ///         (a `BurnerProxy`). Reverts with `BurnerNotRegistered` if the
+    ///         registry is unset, the caller is not a proxy, or its burner
+    ///         has no recorded owner.
+    /// @param  caller The address that invoked this contract (i.e. `msg.sender`).
+    /// @return wallet The wallet authorised at registry time.
+    function _resolveWallet(address caller) internal view returns (address wallet) {
+        BurnerRegistry registry = burnerRegistry;
+        if (address(registry) == address(0)) revert BurnerNotRegistered();
+        address burnerEOA = BurnerProxy(payable(caller)).burner();
+        wallet = registry.burnerOwner(burnerEOA);
+        if (wallet == address(0)) revert BurnerNotRegistered();
     }
 
     // After the deadline, compute the result.

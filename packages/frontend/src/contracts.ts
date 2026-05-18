@@ -235,6 +235,11 @@ export const FHEListingsGate = {
   },
   {
     "inputs": [],
+    "name": "BurnerNotRegistered",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "CallerNotArbitrator",
     "type": "error"
   },
@@ -272,6 +277,11 @@ export const FHEListingsGate = {
   {
     "inputs": [],
     "name": "InsufficientFunds",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidBurnerRegistry",
     "type": "error"
   },
   {
@@ -704,6 +714,19 @@ export const FHEListingsGate = {
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "burnerRegistry",
+    "outputs": [
+      {
+        "internalType": "contract BurnerRegistry",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "uint64",
@@ -778,6 +801,11 @@ export const FHEListingsGate = {
         "internalType": "bytes",
         "name": "inputProof",
         "type": "bytes"
+      },
+      {
+        "internalType": "bytes12",
+        "name": "iv",
+        "type": "bytes12"
       },
       {
         "internalType": "string",
@@ -967,6 +995,11 @@ export const FHEListingsGate = {
             "internalType": "uint64",
             "name": "priceCentsUSD",
             "type": "uint64"
+          },
+          {
+            "internalType": "bytes12",
+            "name": "iv",
+            "type": "bytes12"
           }
         ],
         "internalType": "struct FHEListingsGate.Listing",
@@ -1048,6 +1081,11 @@ export const FHEListingsGate = {
             "internalType": "uint64",
             "name": "priceCentsUSD",
             "type": "uint64"
+          },
+          {
+            "internalType": "bytes12",
+            "name": "iv",
+            "type": "bytes12"
           }
         ],
         "internalType": "struct FHEListingsGate.Listing[]",
@@ -1197,6 +1235,11 @@ export const FHEListingsGate = {
         "internalType": "uint64",
         "name": "priceCentsUSD",
         "type": "uint64"
+      },
+      {
+        "internalType": "bytes12",
+        "name": "iv",
+        "type": "bytes12"
       }
     ],
     "stateMutability": "view",
@@ -1294,6 +1337,19 @@ export const FHEListingsGate = {
   {
     "inputs": [
       {
+        "internalType": "address",
+        "name": "_registry",
+        "type": "address"
+      }
+    ],
+    "name": "setBurnerRegistry",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "escrowId",
         "type": "uint256"
@@ -1365,7 +1421,17 @@ export const JurorCourt = {
   },
   {
     "inputs": [],
+    "name": "BurnerNotRegistered",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InsufficientFee",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidBurnerRegistry",
     "type": "error"
   },
   {
@@ -1543,6 +1609,19 @@ export const JurorCourt = {
       }
     ],
     "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "burnerRegistry",
+    "outputs": [
+      {
+        "internalType": "contract BurnerRegistry",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -1823,6 +1902,19 @@ export const JurorCourt = {
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "_registry",
+        "type": "address"
+      }
+    ],
+    "name": "setBurnerRegistry",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   }
 ] as const,

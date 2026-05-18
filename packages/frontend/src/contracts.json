@@ -234,6 +234,11 @@
         },
         {
           "inputs": [],
+          "name": "BurnerNotRegistered",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "CallerNotArbitrator",
           "type": "error"
         },
@@ -271,6 +276,11 @@
         {
           "inputs": [],
           "name": "InsufficientFunds",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidBurnerRegistry",
           "type": "error"
         },
         {
@@ -703,6 +713,19 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "burnerRegistry",
+          "outputs": [
+            {
+              "internalType": "contract BurnerRegistry",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint64",
@@ -777,6 +800,11 @@
               "internalType": "bytes",
               "name": "inputProof",
               "type": "bytes"
+            },
+            {
+              "internalType": "bytes12",
+              "name": "iv",
+              "type": "bytes12"
             },
             {
               "internalType": "string",
@@ -966,6 +994,11 @@
                   "internalType": "uint64",
                   "name": "priceCentsUSD",
                   "type": "uint64"
+                },
+                {
+                  "internalType": "bytes12",
+                  "name": "iv",
+                  "type": "bytes12"
                 }
               ],
               "internalType": "struct FHEListingsGate.Listing",
@@ -1047,6 +1080,11 @@
                   "internalType": "uint64",
                   "name": "priceCentsUSD",
                   "type": "uint64"
+                },
+                {
+                  "internalType": "bytes12",
+                  "name": "iv",
+                  "type": "bytes12"
                 }
               ],
               "internalType": "struct FHEListingsGate.Listing[]",
@@ -1196,6 +1234,11 @@
               "internalType": "uint64",
               "name": "priceCentsUSD",
               "type": "uint64"
+            },
+            {
+              "internalType": "bytes12",
+              "name": "iv",
+              "type": "bytes12"
             }
           ],
           "stateMutability": "view",
@@ -1293,6 +1336,19 @@
         {
           "inputs": [
             {
+              "internalType": "address",
+              "name": "_registry",
+              "type": "address"
+            }
+          ],
+          "name": "setBurnerRegistry",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
               "internalType": "uint256",
               "name": "escrowId",
               "type": "uint256"
@@ -1363,7 +1419,17 @@
         },
         {
           "inputs": [],
+          "name": "BurnerNotRegistered",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "InsufficientFee",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidBurnerRegistry",
           "type": "error"
         },
         {
@@ -1541,6 +1607,19 @@
             }
           ],
           "stateMutability": "pure",
+          "type": "function"
+        },
+        {
+          "inputs": [],
+          "name": "burnerRegistry",
+          "outputs": [
+            {
+              "internalType": "contract BurnerRegistry",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
           "type": "function"
         },
         {
@@ -1821,6 +1900,19 @@
             }
           ],
           "stateMutability": "view",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "_registry",
+              "type": "address"
+            }
+          ],
+          "name": "setBurnerRegistry",
+          "outputs": [],
+          "stateMutability": "nonpayable",
           "type": "function"
         }
       ]

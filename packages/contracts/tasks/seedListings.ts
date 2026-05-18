@@ -4,19 +4,31 @@ import type { TaskArguments } from "hardhat/types";
 /**
  * Seeds the local (or remote) node with sample FHEListingsGate listings.
  *
- * Because listings require FHE-encrypted access keys, this task calls
- * `fhevm.initializeCLIApi()` to boot the FHEVM runtime outside of a test
- * context. This replaces the need to run the seed logic as a Mocha test.
+ * As of M4, `FHEListingsGate.createListing` rejects direct EOA calls — it
+ * requires `msg.sender` to be a `BurnerProxy` whose `burner()` is registered
+ * in `BurnerRegistry`. This task therefore:
+ *   1. Reuses the existing `BurnerRegistry` + `BurnerProxyFactory` from the
+ *      `hardhat-deploy` records.
+ *   2. Derives an in-memory burner EOA (via `ethers.Wallet.createRandom()`)
+ *      bound to the publisher signer for the duration of the task. The
+ *      burner is funded with enough ETH from `signers[0]` to pay gas for
+ *      proxy deployment and `executeBatch` calls. Crucially, the publisher
+ *      registers the burner under its own wallet address — the resolved
+ *      wallet inside `createListing` will therefore equal `signers[0]`, so
+ *      `publisherStake[signers[0]]` continues to be a meaningful counterpart
+ *      to the seeded listings.
+ *   3. Routes each `createListing` through `proxy.executeBatch`.
  *
- * The task is idempotent with respect to publisher staking: if the publisher
- * account already has a stake it is skipped, so the task can be run multiple
- * times safely.
+ * Because `BurnerRegistry.burnerOwner` is append-only, re-running the task
+ * after a fresh node restart works; re-running it without restarting will
+ * reuse the existing registration if the same burner address is supplied
+ * (it isn't here — a new random burner per invocation, which is acceptable
+ * because the registry is keyed by burner not wallet).
  *
  * Usage:
  *   npx hardhat --network localhost task:seed-listings
  *   npx hardhat --network localhost task:seed-listings --count 5
  *   npx hardhat --network sepolia task:seed-listings
- *   npx hardhat --network sepolia task:seed-listings --count 5
  */
 task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings")
   .addOptionalParam("count", "Number of listings to create (default: 3)", "3")
@@ -32,57 +44,98 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
     }
 
     const signers = await ethers.getSigners();
-    console.log("Seeding data with publisher:", signers[0].address);
+    const publisher = signers[0];
+    console.log("Seeding data with publisher wallet:", publisher.address);
 
     const FHEListingsGateDeployment = await deployments.get("FHEListingsGate");
+    const BurnerRegistryDeployment = await deployments.get("BurnerRegistry");
+    const BurnerProxyFactoryDeployment = await deployments.get("BurnerProxyFactory");
+
     const listingsGate = await ethers.getContractAt(
       "FHEListingsGate",
       FHEListingsGateDeployment.address,
     );
+    const burnerRegistry = await ethers.getContractAt(
+      "BurnerRegistry",
+      BurnerRegistryDeployment.address,
+    );
+    const burnerProxyFactory = await ethers.getContractAt(
+      "BurnerProxyFactory",
+      BurnerProxyFactoryDeployment.address,
+    );
 
     // 1. Stake on behalf of the publisher if not already done
-    const currentStake = await listingsGate.publisherStake(signers[0].address);
+    const currentStake = await listingsGate.publisherStake(publisher.address);
     if (currentStake === 0n) {
       const STAKE_AMOUNT = ethers.parseEther("0.001");
       console.log("Staking ETH for publisher...");
-      const stakeTx = await listingsGate.connect(signers[0]).depositStake({ value: STAKE_AMOUNT });
+      const stakeTx = await listingsGate.connect(publisher).depositStake({ value: STAKE_AMOUNT });
       await stakeTx.wait();
       console.log("Stake deposited!");
     } else {
       console.log("Publisher already staked, skipping stake deposit.");
     }
 
-    // 2. Create listings with FHE-encrypted access keys
-    console.log(`Creating ${count} listing(s)...`);
+    // 2. Set up an ephemeral burner + proxy for the publisher (M4 requirement).
+    const ephemeralBurner = ethers.Wallet.createRandom().connect(ethers.provider);
+    console.log("Ephemeral burner EOA:", ephemeralBurner.address);
+
+    // Fund the burner with enough to cover proxy deployment + N x executeBatch
+    // calls. Generous overcount — the publisher signer typically has 10000
+    // ETH on localhost / hardhat, so cost is negligible.
+    const BURNER_FUNDING = ethers.parseEther("0.05");
+    console.log("Registering burner and forwarding gas funds...");
+    const registerTx = await burnerRegistry
+      .connect(publisher)
+      .fundAndRegister(ephemeralBurner.address, { value: BURNER_FUNDING });
+    await registerTx.wait();
+
+    console.log("Deploying BurnerProxy via factory...");
+    const deployTx = await burnerProxyFactory
+      .connect(ephemeralBurner)
+      .deployProxy(ephemeralBurner.address);
+    await deployTx.wait();
+
+    const proxyAddr = await burnerProxyFactory.predictProxyAddress(ephemeralBurner.address);
+    console.log("BurnerProxy at:", proxyAddr);
+    const burnerProxy = await ethers.getContractAt("BurnerProxy", proxyAddr, ephemeralBurner);
+
+    // 3. Create listings via proxy.executeBatch
+    console.log(`Creating ${count} listing(s) via BurnerProxy...`);
     for (let i = 0; i < count; i++) {
       const uniqueSuffix = Date.now().toString().slice(-4) + "-" + i;
       const titleStr = `Seed Title ${uniqueSuffix}`;
       const title = "0x" + Buffer.from(titleStr.padEnd(32, "\0")).toString("hex");
-      const priceCentsUSD = 1000 + i * 100; // $10, $11, $12, ...
+      const priceCentsUSD = 1000 + i * 100;
       const copiesCategory = 1; // FINITE
       const releaseStrategy = 0; // ON_PAYMENT
       const numCopies = 10;
+      const iv = "0x000000000000000000000001"; // M4 placeholder IV (12 bytes)
 
       const clearKey = BigInt(12345678 + i);
 
-      // Encrypt the content access key for the listing
+      // FHE input MUST be encrypted against the proxy address — that is the
+      // `msg.sender` the FHE precompile sees inside `createListing`.
       const encryptedPayload = await fhevm
-        .createEncryptedInput(FHEListingsGateDeployment.address, signers[0].address)
+        .createEncryptedInput(FHEListingsGateDeployment.address, proxyAddr)
         .add128(clearKey)
         .encrypt();
 
-      const tx = await listingsGate
-        .connect(signers[0])
-        .createListing(
-          title,
-          priceCentsUSD,
-          copiesCategory,
-          releaseStrategy,
-          numCopies,
-          encryptedPayload.handles[0],
-          encryptedPayload.inputProof,
-          `ipfs://mock-uri-${i}-${uniqueSuffix}`,
-        );
+      const createCalldata = listingsGate.interface.encodeFunctionData("createListing", [
+        title,
+        priceCentsUSD,
+        copiesCategory,
+        releaseStrategy,
+        numCopies,
+        encryptedPayload.handles[0],
+        encryptedPayload.inputProof,
+        iv,
+        `ipfs://mock-uri-${i}-${uniqueSuffix}`,
+      ]);
+
+      const tx = await burnerProxy.executeBatch([
+        { to: FHEListingsGateDeployment.address, value: 0n, data: createCalldata },
+      ]);
       await tx.wait();
       console.log(`Listing ${i + 1} ('${titleStr}') created!`);
     }
