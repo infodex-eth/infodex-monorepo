@@ -135,15 +135,15 @@ contract BurnerProxy {
 
 ## Zama SDK / WASM packaging
 
-Zama SDK docs: <https://docs.zama.org/protocol/sdk/getting-started/quick-start#viem>
+SDK: **`@zama-fhe/relayer-sdk@^0.4.1`** (browser entry `/web`). Docs: <https://docs.zama.org/protocol/relayer-sdk-guides>. Matches the SDK family pinned by `packages/contracts` (`@zama-fhe/relayer-sdk@0.4.1`) — same protocol, no handle/proof format drift between Hardhat tests and the frontend.
 
-The Zama SDK (<https://github.com/zama-ai/sdk>) ships a multi-MB WASM blob. To preserve the single-file-on-Arweave property of the dApp:
+NOT the newer `@zama-fhe/sdk` (v3.0.0-alpha). That package is a higher-level token-API layer (ERC-7984 confidential tokens, hooks like `useConfidentialBalance` / `useConfidentialTransfer`), still in alpha, and does not expose the low-level `createEncryptedInput(contract, signer).add128(...).encrypt()` builder this flow needs to encrypt against a predicted `BurnerProxy` address (which is not the connected wallet — see "Burner contracts" above).
 
-- The Zama SDK JS is **lazy-loaded** (dynamic `import()`) only when the publish flow or `userDecrypt`-based recovery flow first runs; Vite code-splits it into the publish chunk.
-- The WASM file is **published once to Arweave** via a manual `scripts/upload-zama-wasm.ts` workflow; the resulting tx id is hardcoded as `https://arweave.net/<txid>` and passed to the Zama SDK init.
-- The base bundle (read-only browsing, listings, buyer-side `buy`/`userDecrypt`) stays lean by gating the heavy WASM load behind the few flows that need it.
+The relayer-sdk's JS + WASM crypto engine bundle into the npm package and therefore Vite-bundle into the static app — both ride along with the single-file-on-Arweave dApp at zero extra cost.
 
-If the Zama SDK (<https://github.com/zama-ai/sdk>) does not accept a custom WASM URL at runtime, the fallback is inline base64 in the publish chunk only — to be decided at implementation time.
+- The SDK is **lazy-loaded** (dynamic `import("@zama-fhe/relayer-sdk/web")`) only when the publish flow or `userDecrypt`-based recovery flow first runs; Vite code-splits it into the publish chunk so the base bundle (read-only browsing, listings) stays lean.
+- `createInstance(SepoliaConfig)` is memoised at module scope; repeat publishes in the same session reuse the instance.
+- The only true Zama runtime dependency is their hosted **relayer + KMS** services — used during `createInstance` to fetch public-key material (cached in IndexedDB by the SDK) and during `userDecrypt` to authorise threshold decryption. These are live HTTP services that compute per-request; they cannot be statically mirrored to Arweave. Achieving full Zama independence would require operating our own relayer node and/or participating in a KMS — out of scope for this roadmap.
 
 ## Turbo SDK constraints
 
@@ -165,7 +165,7 @@ src/lib/burner/
 
 src/lib/publish/
 ├── aes.ts                  # AES-128-GCM encrypt/decrypt via WebCrypto
-├── fhe.ts                  # Lazy-load Zama SDK from Arweave-hosted WASM, encrypt euint128
+├── fhe.ts                  # Lazy-load @zama-fhe/relayer-sdk/web, encrypt euint128 against predicted proxy
 ├── fhe-recover.ts          # userDecrypt path for recovering the AES key from FHE ACL
 ├── arweave-bundle.ts       # ANS-104 data-item signing, manifest + metaEvidence builders
 ├── turbo.ts                # Lazy-load @ardrive/turbo-sdk, cost/balance/topUp/upload
