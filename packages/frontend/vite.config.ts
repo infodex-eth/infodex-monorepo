@@ -72,16 +72,20 @@ export default defineConfig({
     sourcemap: false, // Turn off sourcemap for actual size measurement
     rollupOptions: {
       output: {
-        // Split the Zama relayer SDK into its own dynamically-loaded chunk
-        // so the publish page is the only place that pays its weight (~MB
-        // of JS + two WASM blobs). Other heavy publish-only modules (Turbo
-        // SDK in M7) will land in similar manualChunks entries.
+        // Split the Zama relayer SDK and the Turbo bundler into their own
+        // dynamically-loaded chunks so the publish page is the only place
+        // that pays their weight (FHE = ~MB JS + two WASM blobs; Turbo =
+        // ~MB JS via the @dha-team/arbundles ANS-104 codec).
         manualChunks: (id) => {
           if (id.includes("@zama-fhe/relayer-sdk")) return "fhe-sdk";
+          if (id.includes("@ardrive/turbo-sdk") || id.includes("@dha-team/arbundles")) return "turbo-sdk";
           return undefined;
         },
       },
       treeshake: {
+        // Marking the Turbo + arbundles modules as side-effect-free still
+        // helps shrink the `turbo-sdk` chunk (unused exports can be dropped).
+        // Re-evaluated in M7 — kept as load-bearing.
         moduleSideEffects: (id) => {
           if (id.includes("@ardrive/turbo-sdk") || id.includes("@dha-team/arbundles")) return false;
           return true;

@@ -25,3 +25,14 @@ export {
   decryptResultToKey16,
   type FheSignTypedDataFn,
 } from "./fhe-recover";
+
+export {
+  getCost,
+  getBalance,
+  getTurboPaymentWallet,
+  buildTopUpTx,
+  submitFundTransaction,
+  uploadDataItem,
+  wincToWei,
+  TURBO_DESTINATION_MEMO_PREFIX,
+} from "./turbo";

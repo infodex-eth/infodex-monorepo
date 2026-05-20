@@ -22,6 +22,12 @@ export type ChainFeatures = {
   /** Whether Turbo (Arweave bundler) is reachable / accepts payments here. */
   turboEnabled: boolean;
   /**
+   * Base URL of Turbo's Payment Service for this chain. Production
+   * (`https://payment.ardrive.io`) for mainnet, dev (`https://payment.ardrive.dev`)
+   * for Sepolia. `null` where `turboEnabled` is false. Consumed by `lib/publish/turbo.ts`.
+   */
+  turboPaymentBaseUrl: string | null;
+  /**
    * Whether browser-side FHE writes (createListing / castVote) can be
    * exercised end-to-end. Only true on Sepolia, where Zama's hosted relayer
    * is available. Mainnet has no FHE deployment yet; Hardhat node has no
@@ -39,6 +45,7 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
     ethUsdFeedAddress: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
     loggerAddress: null,
     turboEnabled: true,
+    turboPaymentBaseUrl: "https://payment.ardrive.io",
     fheWritesEnabled: false,
     label: "Ethereum (Mainnet)",
     rpcUrls: [
@@ -50,6 +57,7 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
     ethUsdFeedAddress: "0x694AA1769357215DE4FAC081bf1f309aDC325306",
     loggerAddress: "0xffE2F29b09Ca8e0F7089820afDc529E9343e48DF",
     turboEnabled: true,
+    turboPaymentBaseUrl: "https://payment.ardrive.dev",
     fheWritesEnabled: true,
     label: "Sepolia (Testnet)",
     rpcUrls: [
@@ -61,6 +69,7 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
     ethUsdFeedAddress: null,
     loggerAddress: null,
     turboEnabled: false,
+    turboPaymentBaseUrl: null,
     fheWritesEnabled: false,
     label: "Hardhat (Local)",
     rpcUrls: ["http://127.0.0.1:8545"],
@@ -71,6 +80,7 @@ const FALLBACK: ChainFeatures = {
   ethUsdFeedAddress: null,
   loggerAddress: null,
   turboEnabled: false,
+  turboPaymentBaseUrl: null,
   fheWritesEnabled: false,
   label: "Unsupported chain",
   rpcUrls: [],

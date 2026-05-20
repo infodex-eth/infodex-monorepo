@@ -68,7 +68,7 @@ const config: HardhatUserConfig = {
       // If the private key exists in .env, use it. Otherwise, fallback to an empty array
       accounts: SEPOLIA_PRIVATE_KEY ? [SEPOLIA_PRIVATE_KEY] : [],
       chainId: 11155111,
-      url: `https://ethereum-sepolia-rpc.publicnode.com`,
+      url: `https://sepolia.drpc.org`,
     },
   },
   paths: {

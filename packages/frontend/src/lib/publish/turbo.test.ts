@@ -1,0 +1,360 @@
+// Tests for src/lib/publish/turbo.ts.
+//
+// Validated invariants:
+// - `buildTopUpTx` produces the EXACT byte shape Turbo's Payment Service
+//   regex-matches against — `utf8("turboCreditDestinationAddress=" + addr)`
+//   hex-encoded. Bundling inside `executeBatch` is mechanically impossible
+//   (the outer-tx `data` must be exactly this UTF-8 memo); a regression of
+//   this byte shape would make every top-up tx the burner sends silently
+//   uncreditable.
+// - The lazy SDK loader runs at most once per session: two consecutive calls
+//   to any public function with the same burner+chain go through ONE
+//   `TurboFactory.authenticated` invocation.
+// - `submitFundTransaction` is idempotent on the client side — calling it
+//   twice with the same `txId` invokes the SDK twice without throwing,
+//   matching the Payment Service's server-side dedupe semantics so M14's
+//   resume path can re-POST without guarding.
+// - `getTurboPaymentWallet` fetches `/info`, caches per chain, and validates
+//   the returned ethereum address shape. Failures are NOT cached.
+// - `wincToWei` ceil-rounds (burner is never short-funded) and short-circuits
+//   on a zero/negative target.
+// - The chain-config gate throws synchronously on unsupported chains so M11
+//   never accidentally routes through here on Hardhat (chainId 31337).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sepolia, mainnet, localhost } from "viem/chains";
+import {
+  TURBO_DESTINATION_MEMO_PREFIX,
+  _resetTurboCachesForTesting,
+  _setSdkLoaderForTesting,
+  buildTopUpTx,
+  getBalance,
+  getCost,
+  getTurboPaymentWallet,
+  submitFundTransaction,
+  uploadDataItem,
+  wincToWei,
+} from "./turbo";
+
+const BURNER_PK = "0x1111111111111111111111111111111111111111111111111111111111111111" as const;
+const BURNER_ADDR = "0xabcdef0123456789abcdef0123456789abcdef01" as const;
+const TURBO_WALLET = "0x9999999999999999999999999999999999999999" as const;
+
+type Mocks = {
+  authenticated: ReturnType<typeof vi.fn>;
+  getUploadCosts: ReturnType<typeof vi.fn>;
+  getBalance: ReturnType<typeof vi.fn>;
+  submitFundTransaction: ReturnType<typeof vi.fn>;
+  uploadSignedDataItem: ReturnType<typeof vi.fn>;
+  getWincForToken: ReturnType<typeof vi.fn>;
+};
+
+function makeMockSdk(overrides?: Partial<Mocks>): Mocks {
+  const getUploadCosts = overrides?.getUploadCosts ?? vi.fn().mockResolvedValue([{ winc: "1000" }]);
+  const getBalance = overrides?.getBalance ?? vi.fn().mockResolvedValue({ winc: "500" });
+  const submitFundTransaction =
+    overrides?.submitFundTransaction ?? vi.fn().mockResolvedValue({ id: "tx-0xabc", status: "pending" });
+  const uploadSignedDataItem =
+    overrides?.uploadSignedDataItem ?? vi.fn().mockResolvedValue({ id: "data-item-id", winc: "42" });
+  const getWincForToken =
+    overrides?.getWincForToken ?? vi.fn().mockResolvedValue({ winc: "1000000", actualTokenAmount: "100000000000000000" });
+  const authenticated = vi.fn().mockReturnValue({
+    getUploadCosts,
+    getBalance,
+    submitFundTransaction,
+    uploadSignedDataItem,
+    getWincForToken,
+  });
+  return { authenticated, getUploadCosts, getBalance, submitFundTransaction, uploadSignedDataItem, getWincForToken };
+}
+
+function installMockSdk(mocks: Mocks) {
+  _setSdkLoaderForTesting(
+    async () =>
+      ({
+        TurboFactory: { authenticated: mocks.authenticated as unknown },
+      }) as unknown as typeof import("@ardrive/turbo-sdk"),
+  );
+}
+
+afterEach(() => {
+  _resetTurboCachesForTesting();
+  vi.restoreAllMocks();
+});
+
+describe("buildTopUpTx (byte-for-byte determinism)", () => {
+  it("encodes data as utf8 hex of 'turboCreditDestinationAddress=' + address", () => {
+    const tx = buildTopUpTx({
+      amountWei: 12345n,
+      destinationAddress: BURNER_ADDR,
+      paymentWallet: TURBO_WALLET,
+    });
+    // Manual reference: encode the memo with TextEncoder, hex-encode.
+    const memo = TURBO_DESTINATION_MEMO_PREFIX + BURNER_ADDR;
+    const bytes = new TextEncoder().encode(memo);
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
+    expect(tx.data).toBe(`0x${hex}`);
+    expect(tx.to).toBe(TURBO_WALLET);
+    expect(tx.value).toBe(12345n);
+  });
+
+  it("matches the SDK's `hexlify(toUtf8Bytes(...))` shape for the memo prefix", () => {
+    // `turboCreditDestinationAddress=` is ASCII — each byte literally
+    // 0x74, 0x75, 0x72, 0x62, 0x6f, ...
+    const tx = buildTopUpTx({
+      amountWei: 0n,
+      destinationAddress: "0x0000000000000000000000000000000000000000",
+      paymentWallet: TURBO_WALLET,
+    });
+    const expectedPrefixHex = "747572626f43726564697444657374696e6174696f6e416464726573733d"; // "turboCreditDestinationAddress="
+    expect(tx.data.startsWith(`0x${expectedPrefixHex}`)).toBe(true);
+  });
+
+  it("is deterministic for the same inputs", () => {
+    const a = buildTopUpTx({ amountWei: 1n, destinationAddress: BURNER_ADDR, paymentWallet: TURBO_WALLET });
+    const b = buildTopUpTx({ amountWei: 1n, destinationAddress: BURNER_ADDR, paymentWallet: TURBO_WALLET });
+    expect(a).toEqual(b);
+  });
+
+  it("differs across destination addresses (regression: must not stop at the prefix)", () => {
+    const a = buildTopUpTx({
+      amountWei: 1n,
+      destinationAddress: "0x1111111111111111111111111111111111111111",
+      paymentWallet: TURBO_WALLET,
+    });
+    const b = buildTopUpTx({
+      amountWei: 1n,
+      destinationAddress: "0x2222222222222222222222222222222222222222",
+      paymentWallet: TURBO_WALLET,
+    });
+    expect(a.data).not.toBe(b.data);
+  });
+});
+
+describe("SDK init memoisation", () => {
+  it("invokes TurboFactory.authenticated once across multiple calls", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    await getCost({ items: [{ byteCount: 1024 }], burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    await getBalance({
+      burnerAddress: BURNER_ADDR,
+      burnerPrivateKeyHex: BURNER_PK,
+      chainId: sepolia.id,
+    });
+    expect(mocks.authenticated).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-initialises when chainId changes", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    await getCost({ items: [{ byteCount: 1 }], burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    await getCost({ items: [{ byteCount: 1 }], burnerPrivateKeyHex: BURNER_PK, chainId: mainnet.id });
+    expect(mocks.authenticated).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards privateKey + token + payment-service URL to TurboFactory.authenticated", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    await getCost({ items: [{ byteCount: 1 }], burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    expect(mocks.authenticated).toHaveBeenCalledWith({
+      privateKey: BURNER_PK,
+      token: "ethereum",
+      paymentServiceConfig: { url: "https://payment.ardrive.dev" },
+    });
+  });
+
+  it("uses production payment base on mainnet", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    await getCost({ items: [{ byteCount: 1 }], burnerPrivateKeyHex: BURNER_PK, chainId: mainnet.id });
+    expect(mocks.authenticated.mock.calls[0][0]).toMatchObject({
+      paymentServiceConfig: { url: "https://payment.ardrive.io" },
+    });
+  });
+});
+
+describe("chain gating", () => {
+  it("throws for chains without Turbo (Hardhat / 31337)", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    await expect(
+      getCost({ items: [{ byteCount: 1 }], burnerPrivateKeyHex: BURNER_PK, chainId: localhost.id }),
+    ).rejects.toThrow(/Turbo not enabled/i);
+    expect(mocks.authenticated).not.toHaveBeenCalled();
+  });
+
+  it("throws synchronously on unsupported chains", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    await expect(
+      getCost({ items: [{ byteCount: 1 }], burnerPrivateKeyHex: BURNER_PK, chainId: 999999 }),
+    ).rejects.toThrow(/Turbo not enabled/i);
+  });
+});
+
+describe("getCost", () => {
+  it("sums winc across multiple data items", async () => {
+    const mocks = makeMockSdk({
+      getUploadCosts: vi.fn().mockResolvedValue([{ winc: "100" }, { winc: "250" }, { winc: "50" }]),
+    });
+    installMockSdk(mocks);
+    const out = await getCost({
+      items: [{ byteCount: 1 }, { byteCount: 2 }, { byteCount: 3 }],
+      burnerPrivateKeyHex: BURNER_PK,
+      chainId: sepolia.id,
+    });
+    expect(out.winc).toBe(400n);
+    expect(mocks.getUploadCosts).toHaveBeenCalledWith({ bytes: [1, 2, 3] });
+  });
+
+  it("returns 0n for an empty item list", async () => {
+    const mocks = makeMockSdk({ getUploadCosts: vi.fn().mockResolvedValue([]) });
+    installMockSdk(mocks);
+    const out = await getCost({ items: [], burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    expect(out.winc).toBe(0n);
+  });
+});
+
+describe("getBalance", () => {
+  it("forwards burner address + parses winc as bigint", async () => {
+    const mocks = makeMockSdk({ getBalance: vi.fn().mockResolvedValue({ winc: "987654321" }) });
+    installMockSdk(mocks);
+    const out = await getBalance({ burnerAddress: BURNER_ADDR, burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    expect(out.winc).toBe(987654321n);
+    expect(mocks.getBalance).toHaveBeenCalledWith(BURNER_ADDR);
+  });
+});
+
+describe("submitFundTransaction (idempotency)", () => {
+  it("re-submitting the same txId does not throw", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    await submitFundTransaction({ txId: "0xdeadbeef", burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    await submitFundTransaction({ txId: "0xdeadbeef", burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    expect(mocks.submitFundTransaction).toHaveBeenCalledTimes(2);
+    expect(mocks.submitFundTransaction).toHaveBeenNthCalledWith(1, { txId: "0xdeadbeef" });
+    expect(mocks.submitFundTransaction).toHaveBeenNthCalledWith(2, { txId: "0xdeadbeef" });
+  });
+});
+
+describe("uploadDataItem", () => {
+  it("streams bytes through uploadSignedDataItem with the correct size factory", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7]);
+    const out = await uploadDataItem({
+      signedBytes: bytes,
+      burnerPrivateKeyHex: BURNER_PK,
+      chainId: sepolia.id,
+    });
+    expect(out).toEqual({ id: "data-item-id", winc: "42" });
+    expect(mocks.uploadSignedDataItem).toHaveBeenCalledTimes(1);
+    const args = mocks.uploadSignedDataItem.mock.calls[0][0];
+    expect(args.dataItemSizeFactory()).toBe(7);
+    // Stream factory yields the exact bytes provided
+    const stream: ReadableStream<Uint8Array> = args.dataItemStreamFactory();
+    const reader = stream.getReader();
+    const { value, done } = await reader.read();
+    expect(done).toBe(false);
+    expect(value).toEqual(bytes);
+    const next = await reader.read();
+    expect(next.done).toBe(true);
+  });
+});
+
+describe("wincToWei (rate conversion)", () => {
+  it("returns 0n for non-positive winc input (short-circuit, no SDK call)", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    expect(await wincToWei({ winc: 0n, burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id })).toBe(0n);
+    expect(await wincToWei({ winc: -5n, burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id })).toBe(0n);
+    expect(mocks.getWincForToken).not.toHaveBeenCalled();
+  });
+
+  it("converts winc → wei using the rate, ceil-rounded", async () => {
+    // Rate: 1e17 wei → 1,000,000 winc. So 1 winc = 1e11 wei.
+    const mocks = makeMockSdk({
+      getWincForToken: vi.fn().mockResolvedValue({ winc: "1000000", actualTokenAmount: "100000000000000000" }),
+    });
+    installMockSdk(mocks);
+    // 1,000,000 winc -> 1e17 wei (exact).
+    expect(
+      await wincToWei({ winc: 1_000_000n, burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id }),
+    ).toBe(10n ** 17n);
+  });
+
+  it("ceil-rounds so the burner is never short-funded", async () => {
+    // Rate: 1e17 wei → 3 winc. So 1 winc costs 1e17/3 wei, ceil-rounded.
+    const mocks = makeMockSdk({
+      getWincForToken: vi.fn().mockResolvedValue({ winc: "3", actualTokenAmount: "100000000000000000" }),
+    });
+    installMockSdk(mocks);
+    const out = await wincToWei({ winc: 1n, burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    // 1 * 1e17 / 3 = 33333333333333333.33... -> ceil 33333333333333334
+    expect(out).toBe(33_333_333_333_333_334n);
+  });
+
+  it("throws if the rate oracle returns 0 winc", async () => {
+    const mocks = makeMockSdk({
+      getWincForToken: vi.fn().mockResolvedValue({ winc: "0", actualTokenAmount: "100000000000000000" }),
+    });
+    installMockSdk(mocks);
+    await expect(
+      wincToWei({ winc: 100n, burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id }),
+    ).rejects.toThrow(/non-positive/i);
+  });
+});
+
+describe("getTurboPaymentWallet", () => {
+  beforeEach(() => {
+    _resetTurboCachesForTesting();
+  });
+
+  it("fetches /info and returns the ethereum address (Sepolia → dev base)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ addresses: { ethereum: TURBO_WALLET } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await getTurboPaymentWallet({ chainId: sepolia.id });
+    expect(out.ethereum).toBe(TURBO_WALLET.toLowerCase());
+    expect(fetchMock).toHaveBeenCalledWith("https://payment.ardrive.dev/info");
+  });
+
+  it("memoises per chain (single fetch across two calls)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ addresses: { ethereum: TURBO_WALLET } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await getTurboPaymentWallet({ chainId: sepolia.id });
+    await getTurboPaymentWallet({ chainId: sepolia.id });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT cache failures (next call retries)", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ addresses: { ethereum: TURBO_WALLET } }) });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(getTurboPaymentWallet({ chainId: sepolia.id })).rejects.toThrow(/HTTP 503/);
+    const out = await getTurboPaymentWallet({ chainId: sepolia.id });
+    expect(out.ethereum).toBe(TURBO_WALLET.toLowerCase());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a malformed /info response", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ addresses: { ethereum: "not-an-address" } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(getTurboPaymentWallet({ chainId: sepolia.id })).rejects.toThrow(/missing addresses\.ethereum/);
+  });
+
+  it("throws synchronously on chains without Turbo", async () => {
+    await expect(getTurboPaymentWallet({ chainId: localhost.id })).rejects.toThrow(/Turbo not enabled/);
+  });
+});
