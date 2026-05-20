@@ -8,15 +8,18 @@ import {
   JurorCourt,
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
-import { ContractTransactionResponse } from "ethers";
+import { ContractTransactionResponse, HDNodeWallet, Wallet, Signer } from "ethers";
 import { ethers } from "hardhat";
 
 /// Test helpers shared across `FHEListingsGate.ts` and
-/// `JurorCourtEscrowIntegration.ts` for the M4 burner-routed call shape.
+/// `JurorCourtEscrowIntegration.ts` for the M4 burner-routed call shape, and
+/// for the Phase 1 (security remediation) sig-gated registry path.
 ///
 /// After M4, `FHEListingsGate.createListing` and `JurorCourt.castVote` reject
 /// direct EOA calls — they require `msg.sender` to be a `BurnerProxy` whose
-/// `burner()` is registered in `BurnerRegistry`. These helpers stand up the
+/// `burner()` is registered in `BurnerRegistry`. After Phase 1, the burner
+/// must additionally sign an EIP-712 `RegisterBurner({wallet})` payload that
+/// the wallet forwards to `fundAndRegister`. These helpers stand up the
 /// burner stack and provide a `createListingViaProxy` convenience to keep the
 /// existing test bodies focused on listing/escrow logic rather than burner
 /// plumbing.
@@ -42,13 +45,41 @@ export async function deployBurnerStack(
   return { registry, factory };
 }
 
-/// Register `burner` under `wallet` in the registry and CREATE2-deploy
-/// `wallet`'s `BurnerProxy` through the factory. Returns the proxy bound to
-/// the burner signer so the caller can `executeBatch` straight away. The
-/// proxy is funded with whatever `value` is passed (0 by default; the M3
-/// flow funds via `fundAndRegister`, but tests typically don't need ETH on
-/// the proxy because `createListing` payments — stake top-ups — are
-/// optional and stake is deposited separately via `depositStake`).
+/// Burner-style signer for tests. Either a Hardhat-managed signer or an
+/// ephemeral `ethers.Wallet` derived from a private key — both implement the
+/// `signTypedData` method that EIP-712 sigs require.
+export type BurnerSigner = HardhatEthersSigner | Wallet | HDNodeWallet;
+
+/// Build a `RegisterBurner({wallet})` EIP-712 signature with `burner` as the
+/// signer. The domain mirrors the on-chain `EIP712("InfoDEX-BurnerRegistry",
+/// "1")` constructor, with `verifyingContract = registry`. Both Hardhat
+/// signers and ephemeral `ethers.Wallet`s expose `signTypedData` with the
+/// same shape, so this works for either.
+export async function signRegisterBurner(
+  burner: BurnerSigner,
+  registry: BurnerRegistry,
+  wallet: string,
+): Promise<string> {
+  const network = await ethers.provider.getNetwork();
+  const registryAddr = await registry.getAddress();
+  const domain = {
+    name: "InfoDEX-BurnerRegistry",
+    version: "1",
+    chainId: network.chainId,
+    verifyingContract: registryAddr,
+  };
+  const types = {
+    RegisterBurner: [{ name: "wallet", type: "address" }],
+  };
+  const value = { wallet };
+  return burner.signTypedData(domain, types, value);
+}
+
+/// Register `burner` under `wallet` in the registry (using the burner's
+/// EIP-712 sig over the wallet) and CREATE2-deploy `wallet`'s `BurnerProxy`
+/// through the factory. Returns the proxy bound to the burner signer so the
+/// caller can `executeBatch` straight away. The proxy is funded with whatever
+/// `value` is passed (0 by default).
 export async function setupBurnerProxy(
   registry: BurnerRegistry,
   factory: BurnerProxyFactory,
@@ -56,9 +87,10 @@ export async function setupBurnerProxy(
   burner: HardhatEthersSigner,
   opts?: { fundWei?: bigint },
 ): Promise<{ proxy: BurnerProxy; proxyAddr: string }> {
+  const sig = await signRegisterBurner(burner, registry, wallet.address);
   await registry
     .connect(wallet)
-    .fundAndRegister(burner.address, { value: opts?.fundWei ?? 0n });
+    .fundAndRegister(burner.address, sig, { value: opts?.fundWei ?? 0n });
   await factory.connect(burner).deployProxy(burner.address);
   const proxyAddr = await factory.predictProxyAddress(burner.address);
   const proxy = (await ethers.getContractAt(
@@ -69,9 +101,9 @@ export async function setupBurnerProxy(
   return { proxy, proxyAddr };
 }
 
-/// Tuple matching the M4 `createListing` ABI ordering (iv between inputProof
-/// and metaEvidenceURI). Kept explicit so test call sites read in the same
-/// order as the Solidity function signature.
+/// Tuple matching the Phase 1 `createListing` ABI ordering (manifestId
+/// between iv and metaEvidenceURI). Kept explicit so test call sites read in
+/// the same order as the Solidity function signature.
 export type CreateListingArgs = [
   title: string,
   priceCentsUSD: bigint,
@@ -81,6 +113,7 @@ export type CreateListingArgs = [
   inputKeyCt: string,
   inputProof: string,
   iv: string,
+  manifestId: string,
   metaEvidenceURI: string,
 ];
 
@@ -93,6 +126,17 @@ export const TEST_IV: string = "0x000000000000000000000001";
 /// stored exactly as passed.
 export const ZERO_IV: string = "0x000000000000000000000000";
 
+/// A deterministic non-zero `bytes32` manifestId for tests that don't care
+/// about the value. `createListing` rejects `bytes32(0)`, so test bodies need
+/// a sentinel handy.
+export const TEST_MANIFEST_ID: string =
+  "0x0000000000000000000000000000000000000000000000000000000000000001";
+
+/// All-zero `bytes32` manifestId — should always cause `createListing` to
+/// revert with `InvalidManifestId`.
+export const ZERO_MANIFEST_ID: string =
+  "0x0000000000000000000000000000000000000000000000000000000000000000";
+
 /// Route a `createListing` call through `proxy.executeBatch` — the only
 /// shape `FHEListingsGate` accepts after M4. Any ETH supplied through
 /// `opts.value` is forwarded as `msg.value` to `createListing` (and the
@@ -100,7 +144,7 @@ export const ZERO_IV: string = "0x000000000000000000000000";
 export async function createListingViaProxy(
   listingsGate: FHEListingsGate,
   proxy: BurnerProxy,
-  burner: HardhatEthersSigner,
+  burner: Signer,
   args: CreateListingArgs,
   opts?: { value?: bigint },
 ): Promise<ContractTransactionResponse> {
@@ -113,7 +157,8 @@ export async function createListingViaProxy(
 
 /// Wire the same `BurnerRegistry` into both gate contracts (mirrors the
 /// `deploy.ts` linkage). The deployer signer must be the OG / admin of the
-/// respective contract.
+/// respective contract. `setBurnerRegistry` is one-shot per Phase 1, so this
+/// helper is only safe on freshly deployed gate contracts.
 export async function wireBurnerRegistry(
   deployer: HardhatEthersSigner,
   registry: BurnerRegistry,

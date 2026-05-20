@@ -57,16 +57,27 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     /// @notice Reverted when the admin attempts to wire a zero address as
     ///         the burner registry.
     error InvalidBurnerRegistry();
+    /// @notice Reverted when `setBurnerRegistry` is called after the registry
+    ///         is already set. Pinning the registry pointer is the
+    ///         non-upgradeable anchor that protects the FHE ACL recipient
+    ///         from a compromised admin key — see
+    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2.
+    error RegistryAlreadySet();
 
     constructor() {
         admin = msg.sender;
     }
 
     /// @notice Wire the `BurnerRegistry` consulted by `castVote` to resolve
-    ///         the juror wallet behind a calling `BurnerProxy`. Admin-only.
+    ///         the juror wallet behind a calling `BurnerProxy`. Admin-gated
+    ///         and ONE-SHOT — subsequent calls revert with
+    ///         `RegistryAlreadySet`. Hot-swapping the registry is total
+    ///         privacy compromise (see
+    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2).
     /// @param  _registry The deployed `BurnerRegistry` singleton.
     function setBurnerRegistry(address _registry) external {
         if (msg.sender != admin) revert OnlyAdmin();
+        if (address(burnerRegistry) != address(0)) revert RegistryAlreadySet();
         if (_registry == address(0)) revert InvalidBurnerRegistry();
         burnerRegistry = BurnerRegistry(_registry);
     }
@@ -111,7 +122,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         // `BurnerProxy`. Until the token-based juror pool lands (contracts
         // internal-docs.md §5), the resolved wallet must equal `admin`, preserving
         // the admin-only invariant while routing through the burner model.
-        address wallet = _resolveWallet(msg.sender);
+        address wallet = _resolveWallet();
         if (wallet != admin) revert OnlyAdmin();
 
         Dispute storage d = disputes[disputeID];
@@ -145,16 +156,15 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         d.votesCast += 1;
     }
 
-    /// @notice Resolve the wallet that owns the burner controlling `caller`
-    ///         (a `BurnerProxy`). Reverts with `BurnerNotRegistered` if the
-    ///         registry is unset, the caller is not a proxy, or its burner
-    ///         has no recorded owner.
-    /// @param  caller The address that invoked this contract (i.e. `msg.sender`).
+    /// @notice Resolve the wallet that owns the burner controlling
+    ///         `msg.sender` (a `BurnerProxy`). Reverts with
+    ///         `BurnerNotRegistered` if the registry is unset, the caller is
+    ///         not a proxy, or its burner has no recorded owner.
     /// @return wallet The wallet authorised at registry time.
-    function _resolveWallet(address caller) internal view returns (address wallet) {
+    function _resolveWallet() internal view returns (address wallet) {
         BurnerRegistry registry = burnerRegistry;
         if (address(registry) == address(0)) revert BurnerNotRegistered();
-        address burnerEOA = BurnerProxy(payable(caller)).burner();
+        address burnerEOA = BurnerProxy(payable(msg.sender)).burner();
         wallet = registry.burnerOwner(burnerEOA);
         if (wallet == address(0)) revert BurnerNotRegistered();
     }

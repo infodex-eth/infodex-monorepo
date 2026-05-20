@@ -66,6 +66,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint64 blockTimestampWhenPosted;  // Slot 3: 8
         uint64 priceCentsUSD;             // Slot 3: + 8
         bytes12 iv;                       // Slot 3: + 12 = 28 bytes (M4: AES-GCM IV)
+
+        // Slot 4: full 32-byte content commitment to the off-chain ANS-104
+        // bundle (manifest data-item signature hash). Binds the on-chain
+        // listing to a specific Arweave bundle — see
+        // `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #3.
+        bytes32 manifestId;
     }
 
     Listing[] public listings;
@@ -146,6 +152,17 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     /// @notice Reverted when the OG attempts to wire a zero address as the
     ///         burner registry.
     error InvalidBurnerRegistry();
+    /// @notice Reverted when `setBurnerRegistry` is called after the registry
+    ///         is already set. Pinning the registry pointer is the
+    ///         non-upgradeable anchor that protects the FHE ACL recipient
+    ///         from a compromised OG key —
+    ///         see `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2.
+    error RegistryAlreadySet();
+    /// @notice Reverted when `createListing` is called with `manifestId` set
+    ///         to `bytes32(0)`. The on-chain commitment to the off-chain
+    ///         bundle is mandatory — see
+    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #3.
+    error InvalidManifestId();
 
     modifier isOg() {
         if (publisherToIdx[msg.sender] != 1) revert NotOg();
@@ -157,10 +174,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     }
 
     /// @notice Wire the `BurnerRegistry` consulted by `createListing` to
-    ///         resolve the wallet behind a calling `BurnerProxy`. OG-only
-    ///         (mirrors `setArbitrator`).
+    ///         resolve the wallet behind a calling `BurnerProxy`. OG-gated
+    ///         and ONE-SHOT — subsequent calls revert with
+    ///         `RegistryAlreadySet`. The registry pointer is the
+    ///         non-upgradeable anchor for the FHE ACL recipient; allowing a
+    ///         hot swap would let a compromised OG key redirect every future
+    ///         publisher's listing ACL to an attacker-controlled wallet (see
+    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2).
     /// @param  _registry The deployed `BurnerRegistry` singleton.
     function setBurnerRegistry(address _registry) external isOg {
+        if (address(burnerRegistry) != address(0)) revert RegistryAlreadySet();
         if (_registry == address(0)) revert InvalidBurnerRegistry();
         burnerRegistry = BurnerRegistry(_registry);
     }
@@ -235,17 +258,23 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         externalEuint128 inputKeyCt,
         bytes calldata inputProof,
         bytes12 iv,
+        bytes32 manifestId,
         string calldata metaEvidenceURI
     ) external payable nonReentrant {
         if (copies == NumCopiesCategory.N && (numCopies == 0 || numCopies > MAX_N_COPIES)) {
             revert BadNumberOfCopies(numCopies);
         }
+        // Phase 1 (security remediation #3): the on-chain commitment to the
+        // off-chain bundle is mandatory. Empty / 404 / bait-and-switch
+        // listings are now impossible — the bundle ID is sealed at commit
+        // time and verified at recovery time.
+        if (manifestId == bytes32(0)) revert InvalidManifestId();
 
         // M4: resolve the underlying wallet behind the calling `BurnerProxy`.
         // This is the identity that owns the listing on-chain (stake,
         // publisher record, FHE ACL recipient) — never `msg.sender`, which
         // is the proxy contract itself.
-        address wallet = _resolveWallet(msg.sender);
+        address wallet = _resolveWallet();
 
         uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
         uint256 courtCostWei = (5_00 + (uint256(priceCentsUSD) * 3) / 100) * weiPerCent;
@@ -292,7 +321,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 status: ListingStatus.Active,
                 exists: true,
                 blockTimestampWhenPosted: blockTimestampWhenPosted,
-                iv: iv
+                iv: iv,
+                manifestId: manifestId
             })
         );
 
@@ -313,19 +343,18 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     }
 
     /// @notice Resolve the wallet that owns the burner controlling
-    ///         `caller` (a `BurnerProxy`). Reverts with
+    ///         `msg.sender` (a `BurnerProxy`). Reverts with
     ///         `BurnerNotRegistered` if the registry is unset, the caller is
     ///         not a proxy, or its burner has no recorded owner.
-    /// @param  caller The address that invoked this contract (i.e. `msg.sender`).
     /// @return wallet The wallet authorised at registry time.
-    function _resolveWallet(address caller) internal view returns (address wallet) {
+    function _resolveWallet() internal view returns (address wallet) {
         BurnerRegistry registry = burnerRegistry;
         if (address(registry) == address(0)) revert BurnerNotRegistered();
-        // `BurnerProxy(caller).burner()` reverts if `caller` is an EOA
-        // (no code) or a non-proxy contract — both cases bubble up here
-        // and the publisher cannot proceed without a properly set-up
-        // burner stack.
-        address burnerEOA = BurnerProxy(payable(caller)).burner();
+        // `BurnerProxy(msg.sender).burner()` reverts if `msg.sender` is an
+        // EOA (no code) or a non-proxy contract — both cases bubble up here
+        // and the publisher cannot proceed without a properly set-up burner
+        // stack.
+        address burnerEOA = BurnerProxy(payable(msg.sender)).burner();
         wallet = registry.burnerOwner(burnerEOA);
         if (wallet == address(0)) revert BurnerNotRegistered();
     }

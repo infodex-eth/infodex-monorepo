@@ -80,14 +80,30 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
     const ephemeralBurner = ethers.Wallet.createRandom().connect(ethers.provider);
     console.log("Ephemeral burner EOA:", ephemeralBurner.address);
 
+    // Phase 1: the burner must sign an EIP-712 `RegisterBurner({wallet})`
+    // payload that the wallet forwards to `fundAndRegister`. Construct the
+    // domain from the deployed registry's chain + verifyingContract so the
+    // sig matches what the contract expects.
+    const network = await ethers.provider.getNetwork();
+    const registerSig = await ephemeralBurner.signTypedData(
+      {
+        name: "InfoDEX-BurnerRegistry",
+        version: "1",
+        chainId: network.chainId,
+        verifyingContract: BurnerRegistryDeployment.address,
+      },
+      { RegisterBurner: [{ name: "wallet", type: "address" }] },
+      { wallet: publisher.address },
+    );
+
     // Fund the burner with enough to cover proxy deployment + N x executeBatch
     // calls. Generous overcount — the publisher signer typically has 10000
     // ETH on localhost / hardhat, so cost is negligible.
     const BURNER_FUNDING = ethers.parseEther("0.05");
-    console.log("Registering burner and forwarding gas funds...");
+    console.log("Registering burner (sig-gated) and forwarding gas funds...");
     const registerTx = await burnerRegistry
       .connect(publisher)
-      .fundAndRegister(ephemeralBurner.address, { value: BURNER_FUNDING });
+      .fundAndRegister(ephemeralBurner.address, registerSig, { value: BURNER_FUNDING });
     await registerTx.wait();
 
     console.log("Deploying BurnerProxy via factory...");
@@ -111,6 +127,10 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
       const releaseStrategy = 0; // ON_PAYMENT
       const numCopies = 10;
       const iv = "0x000000000000000000000001"; // M4 placeholder IV (12 bytes)
+      // Phase 1: `createListing` rejects bytes32(0). A deterministic
+      // non-zero placeholder keeps the seed task self-consistent until M11
+      // wires the real manifestId from the ANS-104 bundle.
+      const manifestId = ethers.keccak256(ethers.toUtf8Bytes(`seed-manifest-${uniqueSuffix}`));
 
       const clearKey = BigInt(12345678 + i);
 
@@ -130,6 +150,7 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
         encryptedPayload.handles[0],
         encryptedPayload.inputProof,
         iv,
+        manifestId,
         `ipfs://mock-uri-${i}-${uniqueSuffix}`,
       ]);
 

@@ -15,7 +15,9 @@ import { mine, time } from "@nomicfoundation/hardhat-network-helpers";
 import {
   CreateListingArgs,
   TEST_IV,
+  TEST_MANIFEST_ID,
   ZERO_IV,
+  ZERO_MANIFEST_ID,
   createListingViaProxy,
   deployBurnerStack,
   setupBurnerProxy,
@@ -144,6 +146,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       numCopies: bigint;
       clearKey: bigint;
       iv: string;
+      manifestId: string;
       metaEvidenceURI: string;
     }>,
   ): Promise<CreateListingArgs> {
@@ -154,6 +157,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
     const numCopies = overrides.numCopies ?? 1n;
     const clearKey = overrides.clearKey ?? 0x1n;
     const iv = overrides.iv ?? TEST_IV;
+    const manifestId = overrides.manifestId ?? TEST_MANIFEST_ID;
     const metaEvidenceURI = overrides.metaEvidenceURI ?? "ipfs://dummy";
     const enc = await encryptKey(contractAddress, aliceProxyAddr, clearKey);
     return [
@@ -165,6 +169,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       enc.handles[0] as unknown as string,
       enc.inputProof as unknown as string,
       iv,
+      manifestId,
       metaEvidenceURI,
     ];
   }
@@ -228,6 +233,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
         enc.handles[0] as unknown as string,
         enc.inputProof as unknown as string,
         TEST_IV,
+        TEST_MANIFEST_ID,
         "ipfs://dummy",
       ];
       const data = contract.interface.encodeFunctionData("createListing", args);
@@ -262,16 +268,56 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       expect(addrFromAlice).to.eq(signers.alice.address);
     });
 
-    it("Reverts with InvalidBurnerRegistry when OG tries to clear via zero address", async () => {
+    it("Reverts with RegistryAlreadySet when OG attempts a second setBurnerRegistry (Phase 1)", async () => {
+      // `beforeEach` wired the registry already, so any further call must
+      // revert — even attempts to clear via zero, even by the OG, even with
+      // the existing address. This is the non-upgradeable anchor that
+      // forecloses the OG-key-compromise privacy-redirect attack (security
+      // remediation #2).
+      await expect(
+        contract.connect(signers.deployer).setBurnerRegistry(await registry.getAddress()),
+      ).to.be.revertedWithCustomError(contract, "RegistryAlreadySet");
       await expect(
         contract.connect(signers.deployer).setBurnerRegistry(ethers.ZeroAddress),
-      ).to.be.revertedWithCustomError(contract, "InvalidBurnerRegistry");
+      ).to.be.revertedWithCustomError(contract, "RegistryAlreadySet");
     });
 
-    it("setBurnerRegistry is OG-gated", async () => {
+    it("setBurnerRegistry is OG-gated (OG gate runs before the one-shot check is reached)", async () => {
       await expect(
         contract.connect(signers.alice).setBurnerRegistry(await registry.getAddress()),
       ).to.be.revertedWithCustomError(contract, "NotOg");
+    });
+
+    it("setBurnerRegistry rejects zero address on a fresh deploy (InvalidBurnerRegistry)", async () => {
+      // Fresh, unwired gate — we can exercise the zero-address branch only
+      // before the one-shot fires.
+      const freshFactory = (await ethers.getContractFactory(
+        "FHEListingsGate",
+        signers.deployer,
+      )) as FHEListingsGate__factory;
+      const fresh = (await freshFactory.deploy()) as FHEListingsGate;
+      await expect(
+        fresh.connect(signers.deployer).setBurnerRegistry(ethers.ZeroAddress),
+      ).to.be.revertedWithCustomError(fresh, "InvalidBurnerRegistry");
+    });
+
+    it("createListing rejects bytes32(0) manifestId (Phase 1)", async () => {
+      const args = await makeArgs({ manifestId: ZERO_MANIFEST_ID });
+      const data = contract.interface.encodeFunctionData("createListing", args);
+      await expect(
+        aliceProxy
+          .connect(signers.aliceBurner)
+          .executeBatch([{ to: contractAddress, value: 0n, data }]),
+      ).to.be.revertedWithCustomError(contract, "InvalidManifestId");
+    });
+
+    it("Persists manifestId byte-for-byte alongside the listing (Phase 1)", async () => {
+      const customManifestId =
+        "0xdeadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef";
+      const args = await makeArgs({ manifestId: customManifestId });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
+      const listing = await contract.listings(0);
+      expect(listing.manifestId).to.eq(customManifestId);
     });
 
     it("Grants FHE ACL to the resolved wallet (cross-device recovery handle)", async () => {

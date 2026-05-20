@@ -7,6 +7,7 @@ The publish page (`src/components/pages/publish.tsx`) orchestrates a multi-step 
 - **Title** (`bytes32`, UTF-8 ≤ 32 bytes).
 - **Public counterpart**: a single Markdown document edited in a two-tab Edit/Preview component. Images pasted, dropped, or inserted via button are embedded as `data:image/...;base64,...` URIs — there is no multi-file image manifest, the public counterpart is one inlined `.md`.
 - **Private counterpart**: a single file of any type, encrypted client-side with AES-128-GCM. The 16-byte AES key is fresh per listing (`crypto.getRandomValues`), the 12-byte IV is fresh per listing, and the key is FHE-encrypted via Zama into an `externalEuint128` handle + proof. The IV is committed on-chain in plaintext alongside the FHE handle (IVs in GCM only need to be unique per key, not secret). The private file is mandatory.
+- **On-chain content commitment**: the ANS-104 manifest data-item's signature hash is stored on the `Listing` as `bytes32 manifestId`. `createListing` rejects `bytes32(0)`, so the listing cannot be committed without naming a specific bundle. This is what closes the "empty listing / bait-and-switch / blob mismatch" attack surface (see `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #3): the on-chain row points at exactly one Arweave bundle, recovery verifies the rebuilt manifest matches, and indexers can validate uploads against the commitment.
 - **Price (USD cents, uint64), copies enum, numCopies (when copies = N), release strategy, optional stake (ETH → `msg.value`)** — same semantics as the contract ABI. Example of a successful `createListing` contract write with current architecture (subject to change with this spec's implementation) is available in `src/components/pages/publish.tsx`.
 
 ## Burner gate
@@ -37,17 +38,21 @@ The single user-visible step is **wallet prompt #2: pay from your wallet to publ
 
 **First listing for this burner** (burner not yet registered):
 
-1. Wallet calls `registry.fundAndRegister{value: deployGas + turboDeficit + stake + gasBuffer}(burnerEOA)`. The registry:
-   - Requires `burnerOwner[burnerEOA] == address(0)` (front-run protection: only the first wallet to register wins; subsequent re-registration attempts revert).
+0. (Silent, offline.) Burner produces an EIP-712 signature over `RegisterBurner({wallet: walletAddress})` against the `BurnerRegistry`'s EIP-712 domain (`name: "InfoDEX-BurnerRegistry"`, `version: "1"`, `chainId`, `verifyingContract: registry`). The burner is a software key so this is free; the sig is persisted to IndexedDB so resume after a crash does not need to re-derive it.
+1. Wallet calls `registry.fundAndRegister{value: deployGas + turboDeficit + stake + gasBuffer}(burnerEOA, sig)`. The registry:
+   - Requires `burnerOwner[burnerEOA] == address(0)` (slot is empty or has been explicitly revoked).
+   - Recovers the EIP-712 signer and requires it to equal `burnerEOA`; rejects `address(0)` recovery. This makes pre-Phase 1 mempool front-running impossible — an attacker who copies the victim's `fundAndRegister(B, sig)` call cannot bind `B` to their own wallet because `msg.sender` is part of the signed payload, and they cannot produce a fresh sig from `B` without the burner's private key.
    - Sets `burnerOwner[burnerEOA] = msg.sender`.
    - Forwards `msg.value` to `burnerEOA`.
-2. Burner-signed tx: deploy `BurnerProxy(burnerEOA)` via CREATE2 with `salt = burnerEOA`. Address is deterministic and identical on every device for the same burner.
-3. Burner-signed tx: `proxy.executeBatch([turboTopUp, createListing])` — atomic by virtue of being one Ethereum transaction. `createListing(title, priceCentsUSD, copies, releaseStrategy, numCopies, inputKeyCt, inputProof, iv, metaEvidenceURI)` with optional stake forwarded by the proxy.
+2. Burner-signed tx: `BurnerProxyFactory.deployProxy(burnerEOA)`. The factory is the CREATE2 deployer (EOAs cannot execute the `CREATE2` opcode), so the predicted proxy address is `CREATE2(deployer = factoryAddr, salt = bytes32(uint256(uint160(burnerEOA))), code = BurnerProxy.creationCode ++ abi.encode(burnerEOA))`. Address is deterministic and identical on every device for the same `(burner, factory)`.
+3. Burner-signed tx: `proxy.executeBatch([createListing])` — atomic by virtue of being one Ethereum transaction. `createListing(title, priceCentsUSD, copies, releaseStrategy, numCopies, inputKeyCt, inputProof, iv, manifestId, metaEvidenceURI)` with optional stake forwarded by the proxy. The Turbo top-up cannot ride inside `executeBatch` — see "Turbo SDK constraints" below; if a top-up is needed it is a separate burner-signed L1 tx.
 
 **Subsequent listings** (burner already registered, proxy already deployed):
 
 1. Wallet sends raw ETH to `burnerEOA`, amount = `turboDeficit + stake + gasBuffer`. Pure value transfer, no contract interaction.
-2. Burner-signed tx: `proxy.executeBatch([turboTopUp, createListing])`.
+2. Burner-signed tx: `proxy.executeBatch([createListing])` (plus, if needed, a separate burner-signed Turbo top-up tx as described in "Turbo SDK constraints").
+
+**Burner recovery via `revokeBurner`**: if a burner key leaks (and the user notices), the owning wallet can call `BurnerRegistry.revokeBurner(burnerEOA)` to clear the slot. Same-wallet re-registration with a fresh sig immediately re-claims it; cross-wallet re-registration is structurally impossible without the burner's private key, so an honest user can always recover. Past listings remain decryptable by the wallet via the FHE ACL granted at `createListing` time — revocation only prevents *future* listings from being attributed to the wallet under that burner.
 
 Deploy-then-batch is intentionally not atomic — a spinner covers the burner-signed steps. If `executeBatch` fails after deploy succeeded, retry costs only gas; the proxy stays usable. If the wallet's funding tx confirms but the burner steps fail catastrophically, residual ETH stays on the burner (recoverable on next attempt).
 
@@ -57,14 +62,18 @@ Deploy-then-batch is intentionally not atomic — a spinner covers the burner-si
 address burnerEOA = BurnerProxy(msg.sender).burner();
 address wallet   = burnerRegistry.burnerOwner(burnerEOA);
 require(wallet != address(0), "burner not registered");
+require(manifestId != bytes32(0), "manifest commitment required");
 
 euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
 FHE.allow(keyCt, wallet);            // recoverable by the wallet via userDecrypt
 FHE.allow(keyCt, address(this));     // for sale/dispute flows
 listings[id].iv = iv;                // stored in plaintext
+listings[id].manifestId = manifestId; // on-chain commitment to the off-chain bundle
 ```
 
-Master leak after registration lets the attacker drain the burner's ETH float and submit grief listings, but **cannot** redirect FHE ACL: the wallet recipient is sealed in the registry at first publish and the contract refuses to set it elsewhere.
+The gate contract's `setBurnerRegistry` is **one-shot** (revert `RegistryAlreadySet` on second call) on both `FHEListingsGate` and `JurorCourt`. The registry pointer is the non-upgradeable anchor for the FHE ACL recipient — even a compromised OG / admin key cannot redirect future listings to an attacker-controlled wallet (see `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2). If a broader proxy/upgrade plan ever lands, the burner-registry pointer must remain in the non-upgradeable set.
+
+Master leak after registration lets the attacker drain the burner's ETH float and submit grief listings under the victim's wallet. Mitigation: the wallet calls `BurnerRegistry.revokeBurner(burnerEOA)` to clear the registration; subsequent attempts to publish through that burner revert at `_resolveWallet`. The attacker still **cannot** redirect FHE ACL on past listings (already sealed at `createListing` time) and cannot register the burner under their own wallet without the burner's private key — that key is the actual leaked secret, so this only collapses the additional attack surface introduced by post-leak registration.
 
 ## Upload phase
 
@@ -92,20 +101,30 @@ On every fresh wallet connection where the publisher needs a burner (or the user
 3. `burnerPrivKey = HKDF(masterKey, info="burner-v1", 32 bytes)` → secp256k1 → `burnerEOA`. This single key serves two roles:
    - **Off-chain**: signs ANS-104 data items for Turbo (deterministic ECDSA via `@noble/secp256k1` + RFC 6979, so identical content → identical data-item IDs across devices).
    - **On-chain**: signs Ethereum transactions from the burner EOA (deploy `BurnerProxy`, call `proxy.executeBatch(...)`).
-4. The BurnerProxy address is `CREATE2(deployer=burnerEOA, salt=burnerEOA, code=BurnerProxy(burnerEOA).creationCode)` — deterministic and predictable before deployment.
+4. The BurnerProxy address is `CREATE2(deployer = BurnerProxyFactory, salt = bytes32(uint256(uint160(burnerEOA))), code = BurnerProxy.creationCode ++ abi.encode(burnerEOA))` — deterministic and predictable before deployment. The factory is a permissionless singleton; EOAs cannot execute `CREATE2` directly, but front-running the deploy is harmless because the burner address is part of the init code hash, so any tx deploying for `burnerEOA` lands at the same address with the same burner sealed in.
 
 Because every component (master, burner key, upload signer, proxy address) is a deterministic function of `(wallet, chainId)`, recovery from a fresh device requires nothing beyond the wallet. Re-derivation reproduces every address and key. The AES file-encryption key is the only per-listing randomness, and it is recovered separately via the FHE ACL on chain (see "Cross-device recovery from a brick").
 
 ## Burner contracts (in `../../contracts/`)
 
 ```solidity
-// BurnerRegistry.sol
-contract BurnerRegistry {
+// BurnerRegistry.sol — EIP-712 sig-gated registration + explicit revoke
+contract BurnerRegistry is EIP712 {
     mapping(address => address) public burnerOwner;
     event BurnerRegistered(address indexed burner, address indexed wallet);
+    event BurnerRevoked(address indexed burner, address indexed wallet);
 
-    function fundAndRegister(address burnerEOA) external payable {
+    // EIP-712 domain: name "InfoDEX-BurnerRegistry", version "1", chainId,
+    //                 verifyingContract = address(this)
+    // primaryType: RegisterBurner(address wallet)
+
+    function fundAndRegister(address burnerEOA, bytes calldata sig) external payable {
         require(burnerOwner[burnerEOA] == address(0), "already registered");
+        bytes32 digest = _hashTypedDataV4(
+            keccak256(abi.encode(REGISTER_BURNER_TYPEHASH, msg.sender))
+        );
+        address recovered = ECDSA.recover(digest, sig);
+        require(recovered != address(0) && recovered == burnerEOA, "invalid sig");
         burnerOwner[burnerEOA] = msg.sender;
         emit BurnerRegistered(burnerEOA, msg.sender);
         if (msg.value > 0) {
@@ -113,9 +132,28 @@ contract BurnerRegistry {
             require(ok, "fund forward failed");
         }
     }
+
+    function revokeBurner(address burnerEOA) external {
+        require(burnerOwner[burnerEOA] == msg.sender, "not burner owner");
+        burnerOwner[burnerEOA] = address(0);
+        emit BurnerRevoked(burnerEOA, msg.sender);
+    }
 }
 
-// BurnerProxy.sol — one deployed per burner via CREATE2(salt=burnerEOA)
+// BurnerProxyFactory.sol — permissionless CREATE2 deployer (EOAs can't CREATE2)
+contract BurnerProxyFactory {
+    function deployProxy(address burnerEOA) external returns (address proxy) {
+        bytes32 salt = bytes32(uint256(uint160(burnerEOA)));
+        bytes memory initCode = abi.encodePacked(
+            type(BurnerProxy).creationCode, abi.encode(burnerEOA)
+        );
+        assembly { proxy := create2(0, add(initCode, 0x20), mload(initCode), salt) }
+        require(proxy != address(0), "deploy failed");
+    }
+    function predictProxyAddress(address burnerEOA) external view returns (address);
+}
+
+// BurnerProxy.sol — one deployed per burner via the factory
 contract BurnerProxy {
     address public immutable burner;
     struct Call { address to; uint256 value; bytes data; }
@@ -132,6 +170,11 @@ contract BurnerProxy {
 ```
 
 `FHEListingsGate.createListing` and `JurorCourt.castVote` (any write that grants FHE ACL on behalf of a wallet) chase `BurnerProxy(msg.sender).burner()` → `burnerRegistry.burnerOwner(burnerEOA)` to resolve the wallet. Buyer-side functions (`buy(listingId)` etc.) accept `msg.sender` directly as the wallet — no registry indirection — so buyers never need a burner.
+
+### Privacy caveats
+
+- **Burner ↔ wallet linkage is public on-chain.** The `BurnerRegistered(burner, wallet)` event makes every subsequent burner-signed tx (proxy deploy, Turbo top-up, `executeBatch`) trivially linkable back to the wallet via one indexer query. The burner does *not* pseudonymise gas spend; its job is to remove wallet prompts, not to obscure identity. Users who need on-chain pseudonymity should not assume the burner provides it.
+- **IndexedDB persists raw signed Turbo top-up bytes** (so the Resume path can re-broadcast deterministically without re-signing). Signed Ethereum txs are public once broadcast, but local persistence on a shared device creates a "this user paid Turbo $X on date Y" side channel for anyone with file-system access. The bytes do not contain any secret the chain doesn't already publish, but the side channel is worth flagging.
 
 ## Zama SDK / WASM packaging
 

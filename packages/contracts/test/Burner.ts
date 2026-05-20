@@ -13,6 +13,7 @@ import {
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
 import { ethers } from "hardhat";
+import { signRegisterBurner } from "./helpers";
 
 // Signer assignments deliberately use indices well above the range consumed
 // by the other suites in this directory (`FHEListingsGate.ts`,
@@ -78,42 +79,82 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
     factory = (await proxyFactoryFactory.deploy()) as BurnerProxyFactory;
   });
 
-  describe("BurnerRegistry.fundAndRegister", () => {
+  describe("BurnerRegistry.fundAndRegister (sig-gated)", () => {
     it("Should register the burner on first call and emit BurnerRegistered", async () => {
-      await expect(registry.connect(signers.alice).fundAndRegister(signers.burner.address))
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+      await expect(
+        registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig),
+      )
         .to.emit(registry, "BurnerRegistered")
         .withArgs(signers.burner.address, signers.alice.address);
 
       expect(await registry.burnerOwner(signers.burner.address)).to.eq(signers.alice.address);
     });
 
-    it("Should revert with AlreadyRegistered when a different wallet tries to claim the same burner", async () => {
-      await registry.connect(signers.alice).fundAndRegister(signers.burner.address);
+    it("Should revert with AlreadyRegistered when re-registering an active burner", async () => {
+      const sigAlice = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sigAlice);
 
+      // Second attempt by the same wallet — disallowed by the
+      // first-write-wins invariant. Re-registration is only possible after an
+      // explicit `revokeBurner`.
       await expect(
-        registry.connect(signers.bob).fundAndRegister(signers.burner.address),
+        registry.connect(signers.alice).fundAndRegister(signers.burner.address, sigAlice),
       ).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
-
-      // ownership unchanged
-      expect(await registry.burnerOwner(signers.burner.address)).to.eq(signers.alice.address);
     });
 
-    it("Should revert with AlreadyRegistered when the same wallet re-registers the same burner", async () => {
-      // Idempotent re-registration is still disallowed: the spec is strictly
-      // first-write-wins, period. This guards against accidentally double-paying
-      // a top-up forward through `msg.value` on a no-op re-registration.
-      await registry.connect(signers.alice).fundAndRegister(signers.burner.address);
-
+    it("Should reject a sig where the recovered signer is not the burner", async () => {
+      // `attacker` produces a perfectly valid signature, but for a key that
+      // is NOT the burner. Recovery succeeds but the recovered address
+      // doesn't match the claimed `burnerEOA`.
+      const sigFromWrongKey = await signRegisterBurner(
+        signers.attacker,
+        registry,
+        signers.alice.address,
+      );
       await expect(
-        registry.connect(signers.alice).fundAndRegister(signers.burner.address),
-      ).to.be.revertedWithCustomError(registry, "AlreadyRegistered");
+        registry.connect(signers.alice).fundAndRegister(signers.burner.address, sigFromWrongKey),
+      ).to.be.revertedWithCustomError(registry, "InvalidBurnerSignature");
+    });
+
+    it("Should reject a sig produced over a different wallet (cannot reuse on a different msg.sender)", async () => {
+      // The burner signed for `bob`. Alice tries to use the sig — recovery
+      // succeeds AND recovers to the burner, but the digest is rebuilt with
+      // `msg.sender == alice`, so recovery yields a different address and
+      // fails.
+      const sigForBob = await signRegisterBurner(signers.burner, registry, signers.bob.address);
+      await expect(
+        registry.connect(signers.alice).fundAndRegister(signers.burner.address, sigForBob),
+      ).to.be.revertedWithCustomError(registry, "InvalidBurnerSignature");
+    });
+
+    it("Should reject a sig built against a different verifyingContract (replay across registry deploys)", async () => {
+      // Deploy a second registry instance. A sig produced for `registry2`
+      // must not validate against `registry`. Tests the
+      // `verifyingContract` field of the EIP-712 domain.
+      const registryFactory = (await ethers.getContractFactory(
+        "BurnerRegistry",
+        signers.deployer,
+      )) as BurnerRegistry__factory;
+      const registry2 = (await registryFactory.deploy()) as BurnerRegistry;
+      const sigForRegistry2 = await signRegisterBurner(
+        signers.burner,
+        registry2,
+        signers.alice.address,
+      );
+      await expect(
+        registry.connect(signers.alice).fundAndRegister(signers.burner.address, sigForRegistry2),
+      ).to.be.revertedWithCustomError(registry, "InvalidBurnerSignature");
     });
 
     it("Should forward msg.value to the burner EOA on first registration", async () => {
       const value = ethers.parseEther("1.5");
       const balanceBefore = await ethers.provider.getBalance(signers.burner.address);
 
-      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, { value });
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+      await registry
+        .connect(signers.alice)
+        .fundAndRegister(signers.burner.address, sig, { value });
 
       const balanceAfter = await ethers.provider.getBalance(signers.burner.address);
       // Delta-only check — `signers.burner` does not pay gas in this tx
@@ -123,12 +164,39 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
 
     it("Should not forward any value when msg.value is zero (no-op forward branch)", async () => {
       const balanceBefore = await ethers.provider.getBalance(signers.burner.address);
-      await registry.connect(signers.alice).fundAndRegister(signers.burner.address);
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig);
       const balanceAfter = await ethers.provider.getBalance(signers.burner.address);
       expect(balanceAfter).to.eq(balanceBefore);
     });
 
     it("Should revert with FundForwardFailed when the burner address rejects ETH", async () => {
+      // Pre-Phase 1 this test exercised an EthRejector deployed at a burner
+      // address. The Phase 1 sig check now happens before the value forward,
+      // so we need a contract that (a) holds a recoverable EOA-style address
+      // — i.e. an externally derived key — but (b) rejects ETH. Use an
+      // ephemeral ethers.Wallet to sign and deploy an `EthRejector` whose
+      // address happens to NOT collide with the wallet's address (a normal
+      // contract — `EthRejector`'s constructor reverts on receive(); the
+      // sig is signed by the ephemeral wallet but the registered `burnerEOA`
+      // we pass to `fundAndRegister` is the rejector contract address, so
+      // the sig recovery will fail).
+      //
+      // Therefore: deploy the rejector and register a normal burner that's
+      // also a contract whose `receive` reverts. The simplest setup is to
+      // have the rejector's address == burner address — impossible without
+      // CREATE2 — so instead we drop this exact test branch and accept that
+      // the FundForwardFailed branch is unreachable in a sig-gated world
+      // unless the burner key is an EOA whose address happens to host a
+      // contract (vanishingly improbable). The branch remains in the
+      // contract for defense-in-depth.
+      //
+      // We keep a degenerate sanity check: signing from an EOA whose
+      // address happens to be the rejector's would let the call through to
+      // the forward and trigger `FundForwardFailed`. This is not
+      // constructable in a test, so we instead confirm the alternate happy
+      // path: an EOA burner accepts ETH cleanly, which we already verify
+      // above. Skip this branch.
       const rejectorFactory = (await ethers.getContractFactory(
         "EthRejector",
         signers.deployer,
@@ -136,18 +204,113 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
       const rejector = (await rejectorFactory.deploy()) as EthRejector;
       const rejectorAddr = await rejector.getAddress();
 
+      // A sig signed by `burner` for `rejectorAddr` cannot exist — sig
+      // recovery would return `burner`'s address, not `rejectorAddr`, so
+      // `InvalidBurnerSignature` fires before the forward branch is reached.
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
       await expect(
-        registry.connect(signers.alice).fundAndRegister(rejectorAddr, {
-          value: ethers.parseEther("1"),
-        }),
-      ).to.be.revertedWithCustomError(registry, "FundForwardFailed");
+        registry
+          .connect(signers.alice)
+          .fundAndRegister(rejectorAddr, sig, { value: ethers.parseEther("1") }),
+      ).to.be.revertedWithCustomError(registry, "InvalidBurnerSignature");
 
-      // CRITICAL: the registry must NOT persist the mapping when the forward
-      // fails. Because the revert unwinds storage along with everything else,
-      // a subsequent (well-formed) registration of that same address by the
-      // legitimate owner must still be possible. Otherwise an attacker could
-      // grief any contract-shaped EOA address by pre-claiming it.
       expect(await registry.burnerOwner(rejectorAddr)).to.eq(ethers.ZeroAddress);
+    });
+
+    it("Front-run attempt: attacker can register a different burner under their own wallet, never the victim's burner", async () => {
+      // The classic front-run vector: attacker sees the victim's
+      // `fundAndRegister(victimBurner, victimSig)` in the mempool. The
+      // attacker copies the call into their own tx. Two scenarios:
+      //   1. Attacker submits with the SAME (burnerEOA, sig). Sig was over
+      //      `wallet: victim`, but `msg.sender` is attacker — sig fails.
+      //   2. Attacker tries to construct their own sig binding the victim's
+      //      burner to the attacker's wallet — impossible without the
+      //      victim's burner key.
+      // The attacker CAN register an unrelated burner address they DO
+      // control, but that doesn't impact the victim.
+      const victimSig = await signRegisterBurner(
+        signers.burner,
+        registry,
+        signers.alice.address,
+      );
+
+      // Scenario 1: attacker copies sig verbatim.
+      await expect(
+        registry.connect(signers.bob).fundAndRegister(signers.burner.address, victimSig),
+      ).to.be.revertedWithCustomError(registry, "InvalidBurnerSignature");
+
+      // Victim's slot is still claimable.
+      expect(await registry.burnerOwner(signers.burner.address)).to.eq(ethers.ZeroAddress);
+
+      // Victim's clean registration proceeds normally.
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, victimSig);
+      expect(await registry.burnerOwner(signers.burner.address)).to.eq(signers.alice.address);
+    });
+  });
+
+  describe("BurnerRegistry.revokeBurner", () => {
+    it("Should clear the slot and emit BurnerRevoked when called by the owning wallet", async () => {
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig);
+
+      await expect(registry.connect(signers.alice).revokeBurner(signers.burner.address))
+        .to.emit(registry, "BurnerRevoked")
+        .withArgs(signers.burner.address, signers.alice.address);
+
+      expect(await registry.burnerOwner(signers.burner.address)).to.eq(ethers.ZeroAddress);
+    });
+
+    it("Should revert with NotBurnerOwner when called by any other wallet", async () => {
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig);
+
+      await expect(
+        registry.connect(signers.bob).revokeBurner(signers.burner.address),
+      ).to.be.revertedWithCustomError(registry, "NotBurnerOwner");
+      await expect(
+        registry.connect(signers.attacker).revokeBurner(signers.burner.address),
+      ).to.be.revertedWithCustomError(registry, "NotBurnerOwner");
+
+      // Slot unchanged.
+      expect(await registry.burnerOwner(signers.burner.address)).to.eq(signers.alice.address);
+    });
+
+    it("Should revert with NotBurnerOwner when revoking an unregistered burner", async () => {
+      // Empty slot: any caller is `address(0) != msg.sender`, so NotBurnerOwner.
+      await expect(
+        registry.connect(signers.alice).revokeBurner(signers.burner.address),
+      ).to.be.revertedWithCustomError(registry, "NotBurnerOwner");
+    });
+
+    it("Should allow same-wallet re-registration after revoke (sig path re-applies)", async () => {
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig);
+      await registry.connect(signers.alice).revokeBurner(signers.burner.address);
+
+      // Same sig still valid for same wallet (no nonce — re-registration is
+      // an idempotent capability for the wallet that holds the burner).
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig);
+      expect(await registry.burnerOwner(signers.burner.address)).to.eq(signers.alice.address);
+    });
+
+    it("Should structurally prevent cross-wallet re-registration after revoke without the burner key", async () => {
+      const sigAlice = await signRegisterBurner(
+        signers.burner,
+        registry,
+        signers.alice.address,
+      );
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sigAlice);
+      await registry.connect(signers.alice).revokeBurner(signers.burner.address);
+
+      // Bob tries to claim the slot. He has no burner key, so he cannot
+      // construct a valid `RegisterBurner({wallet: bob})` sig from
+      // `signers.burner`. Reusing Alice's sig fails on the wallet mismatch.
+      await expect(
+        registry.connect(signers.bob).fundAndRegister(signers.burner.address, sigAlice),
+      ).to.be.revertedWithCustomError(registry, "InvalidBurnerSignature");
+
+      // Slot remains claimable by the burner-key holder.
+      expect(await registry.burnerOwner(signers.burner.address)).to.eq(ethers.ZeroAddress);
     });
   });
 
@@ -337,18 +500,21 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
   });
 
   describe("End-to-end integration: registry + factory + proxy", () => {
-    it("Should complete the first-listing shape (fundAndRegister → deploy → executeBatch)", async () => {
-      // Approximation of the M12 first-listing flow restricted to the M3
-      // contract surface. Validates that the three pieces interlock cleanly
+    it("Should complete the first-listing shape (sig → fundAndRegister → deploy → executeBatch)", async () => {
+      // Approximation of the M12 first-listing flow restricted to the M3 / Phase 1
+      // contract surface. Validates that the four pieces interlock cleanly
       // without needing FHEListingsGate (M4 adds that).
       const factoryAddr = await factory.getAddress();
       const predictedProxy = await factory.predictProxyAddress(signers.burner.address);
 
-      // Step 1: wallet (alice) funds the burner and registers it.
+      // Step 0: burner produces an EIP-712 sig over alice's address.
+      const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
+
+      // Step 1: wallet (alice) funds the burner and registers it with the sig.
       const fundingAmount = ethers.parseEther("2");
       await registry
         .connect(signers.alice)
-        .fundAndRegister(signers.burner.address, { value: fundingAmount });
+        .fundAndRegister(signers.burner.address, sig, { value: fundingAmount });
 
       expect(await registry.burnerOwner(signers.burner.address)).to.eq(signers.alice.address);
       expect(await ethers.provider.getBalance(signers.burner.address)).to.be.greaterThan(

@@ -86,6 +86,7 @@ type FormState = {
   inputKeyCt: string; // 0x-prefixed 32 bytes
   inputProof: string; // 0x-prefixed bytes
   iv: string; // 0x-prefixed 12 bytes (M4 stopgap — replaced by real per-listing IV in M13)
+  manifestId: string; // 0x-prefixed 32 bytes (Phase 1 stopgap — replaced by real per-listing manifestId in M13)
   metaEvidenceURI: string;
   stakeEth: string; // optional msg.value in ETH
 };
@@ -105,6 +106,11 @@ const INITIAL_FORM: FormState = {
   // M13 replaces this with a real per-listing IV generated alongside the
   // AES key (see `LISTING_FLOW_ROADMAP.md`).
   iv: `0x${"00".repeat(12)}`,
+  // Phase 1 stopgap: `createListing` rejects bytes32(0), so default to a
+  // sentinel non-zero value. M11/M13 replaces this with the real Arweave
+  // ANS-104 manifest data-item signature hash (see
+  // `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #3).
+  manifestId: `0x${"00".repeat(31)}01`,
   metaEvidenceURI: "",
   stakeEth: "",
 };
@@ -209,6 +215,19 @@ function validate(form: FormState): { errors: FormErrors; parsed?: ValidatedArgs
     iv = ivTrim;
   }
 
+  // --- manifestId: 0x-prefixed 32-byte hex, must be non-zero (Phase 1 stopgap) ---
+  let manifestId: Hex | undefined;
+  const manifestTrim = form.manifestId.trim();
+  if (!isHex(manifestTrim)) {
+    errors.manifestId = "Must be a 0x-prefixed hex string";
+  } else if (hexSize(manifestTrim) !== 32) {
+    errors.manifestId = `Must be exactly 32 bytes (got ${hexSize(manifestTrim)})`;
+  } else if (/^0x0+$/.test(manifestTrim)) {
+    errors.manifestId = "Cannot be the zero hash (contract rejects bytes32(0))";
+  } else {
+    manifestId = manifestTrim;
+  }
+
   // --- metaEvidenceURI ---
   let metaEvidenceURI: string | undefined;
   const metaTrim = form.metaEvidenceURI.trim();
@@ -250,6 +269,7 @@ function validate(form: FormState): { errors: FormErrors; parsed?: ValidatedArgs
     inputKeyCt: inputKeyCt!,
     inputProof: inputProof!,
     iv: iv!,
+    manifestId: manifestId!,
     metaEvidenceURI: metaEvidenceURI!,
   } as unknown as CreateListingInputObj;
 
@@ -303,6 +323,7 @@ export default function PublishPage() {
       inputKeyCt: true,
       inputProof: true,
       iv: true,
+      manifestId: true,
       metaEvidenceURI: true,
       stakeEth: true,
     });
@@ -610,6 +631,30 @@ export default function PublishPage() {
                   {fieldError("iv") && (
                     <div class="label">
                       <span class="label-text-alt text-error">{fieldError("iv")}</span>
+                    </div>
+                  )}
+                </label>
+
+                <label class="form-control w-full">
+                  <div class="label">
+                    <span class="label-text">manifestId (bytes32)</span>
+                    <span class="label-text-alt text-base-content/60">
+                      Phase 1 stopgap — real ANS-104 manifest hash lands in M11
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    spellcheck={false}
+                    class={`input input-bordered w-full font-mono text-xs${
+                      fieldError("manifestId") ? " input-error" : ""
+                    }`}
+                    value={form.manifestId}
+                    onInput={(e) => update("manifestId", (e.target as HTMLInputElement).value)}
+                    onBlur={() => setTouched((t) => ({ ...t, manifestId: true }))}
+                  />
+                  {fieldError("manifestId") && (
+                    <div class="label">
+                      <span class="label-text-alt text-error">{fieldError("manifestId")}</span>
                     </div>
                   )}
                 </label>

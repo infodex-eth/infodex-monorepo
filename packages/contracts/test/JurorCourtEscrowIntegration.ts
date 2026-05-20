@@ -15,6 +15,7 @@ import { mine, time } from "@nomicfoundation/hardhat-network-helpers";
 import {
   CreateListingArgs,
   TEST_IV,
+  TEST_MANIFEST_ID,
   createListingViaProxy,
   deployBurnerStack,
   setupBurnerProxy,
@@ -127,6 +128,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — M4 burner-r
       enc.handles[0] as unknown as string,
       enc.inputProof as unknown as string,
       TEST_IV,
+      TEST_MANIFEST_ID,
       opts.metaEvidenceURI ?? "ipfs://dummy",
     ];
   }
