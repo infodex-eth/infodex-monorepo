@@ -1,0 +1,117 @@
+// ERC-1497 metaEvidence JSON builder for InfoDEX listings.
+//
+// The publisher's metaEvidence is one of the four ANS-104 data items that
+// M8's `arweave-bundle.ts` signs. It serves two callers:
+//   1. Kleros-style arbitration UIs (the `category` / `question` /
+//      `rulingOptions` block) — what jurors see when a dispute is raised.
+//   2. The InfoDEX viewer + cross-device recovery (M15) — the `infodex`
+//      namespace mirrors enough of the on-chain `Listing` struct to verify
+//      a manifest matches the on-chain row, plus the off-chain bits that
+//      recovery needs (`ivHex`, `fheHandleHex`, `./private.enc` ref).
+//
+// Determinism assumption: `JSON.stringify` preserves insertion order in modern engines
+// and the builder always assembles fields in the same order, so identical
+// inputs produce byte-identical bytes — which is what M15 cross-device
+// recovery and M8's `manifestId` determinism both lean on.
+
+export const META_EVIDENCE_FILENAME = "metaEvidence.json";
+export const PRIVATE_ENC_FILENAME = "private.enc";
+export const PUBLIC_MD_FILENAME = "public.md";
+
+export const ERC1497_INFODEX_RULING_TITLES: readonly [string, string] = [
+  "Refund buyer",
+  "Pay publisher",
+] as const;
+
+export const ERC1497_INFODEX_RULING_DESCRIPTIONS: readonly [string, string] = [
+  "Refund the buyer — the listing did not match its description.",
+  "Pay the publisher — the listing matched its description.",
+] as const;
+
+export const ERC1497_INFODEX_QUESTION = "Did the publisher's listing match its public description?";
+
+/** InfoDEX-specific extension to the ERC-1497 standard envelope. Mirrors
+ *  the on-chain `Listing` row plus the off-chain commitments needed to
+ *  decrypt + verify the bundle. */
+export interface InfodexMetaEvidenceFields {
+  /** Relative manifest path to the AES-GCM-encrypted private blob. */
+  privateRef: string;
+  /** 0x-prefixed 12-byte AES-GCM IV. Mirrors `Listing.iv`. */
+  ivHex: `0x${string}`;
+  /** 0x-prefixed 32-byte FHE ciphertext handle. Mirrors `Listing.keyCt`. */
+  fheHandleHex: `0x${string}`;
+  /** Plain-text title (the on-chain `bytes32` is padded UTF-8 of this). */
+  title: string;
+  /** Listing price in USD cents, serialised as decimal string so JSON
+   *  consumers don't truncate to Number's 53-bit range. */
+  priceCentsUSD: string;
+  /** `Copies` enum: 0=Infinite, 1=Limited, 2=Single. Mirrors on-chain. */
+  copies: 0 | 1 | 2;
+  /** `ReleaseStrategy` enum: 0|1|2. Mirrors on-chain. */
+  releaseStrategy: 0 | 1 | 2;
+  /** Decimal string of `numCopies` (uint64). */
+  numCopies: string;
+}
+
+/** Minimal ERC-1497 envelope with the InfoDEX namespace. Only the fields
+ *  InfoDEX populates are typed; ERC-1497 permits extra keys. */
+export interface MetaEvidence {
+  readonly category: string;
+  readonly title: string;
+  readonly description: string;
+  readonly question: string;
+  readonly rulingOptions: {
+    readonly type: "single-select";
+    readonly titles: readonly string[];
+    readonly descriptions: readonly string[];
+  };
+  readonly fileURI: string;
+  readonly infodex: InfodexMetaEvidenceFields;
+}
+
+export interface BuildMetaEvidenceArgs {
+  title: string;
+  /** Optional long-form description (defaults to title if omitted). */
+  description?: string;
+  priceCentsUSD: bigint;
+  copies: 0 | 1 | 2;
+  releaseStrategy: 0 | 1 | 2;
+  numCopies: bigint;
+  ivHex: `0x${string}`;
+  fheHandleHex: `0x${string}`;
+}
+
+/** Build the ERC-1497 metaEvidence object. Field-order stable. */
+export function buildMetaEvidence(args: BuildMetaEvidenceArgs): MetaEvidence {
+  return {
+    category: "InfoDEX listing",
+    title: args.title,
+    description: args.description ?? args.title,
+    question: ERC1497_INFODEX_QUESTION,
+    rulingOptions: {
+      type: "single-select",
+      titles: [...ERC1497_INFODEX_RULING_TITLES],
+      descriptions: [...ERC1497_INFODEX_RULING_DESCRIPTIONS],
+    },
+    // The viewer surfaces the public counterpart at this manifest-relative
+    // path; jurors and buyers reach it without leaving the manifest.
+    fileURI: `./${PUBLIC_MD_FILENAME}`,
+    infodex: {
+      privateRef: `./${PRIVATE_ENC_FILENAME}`,
+      ivHex: args.ivHex,
+      fheHandleHex: args.fheHandleHex,
+      title: args.title,
+      priceCentsUSD: args.priceCentsUSD.toString(),
+      copies: args.copies,
+      releaseStrategy: args.releaseStrategy,
+      numCopies: args.numCopies.toString(),
+    },
+  };
+}
+
+/** Serialise the metaEvidence to UTF-8 bytes — the exact byte string the
+ *  ANS-104 data item is built from. M8's signed-bundle builder calls this
+ *  to produce the bytes it hands to `createData`. */
+export function metaEvidenceToBytes(me: MetaEvidence): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(me));
+}

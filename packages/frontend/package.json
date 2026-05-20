@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@ardrive/turbo-sdk": "^1.41.1",
+    "@dha-team/arbundles": "1.0.4",
     "@noble/hashes": "^2.2.0",
     "@noble/secp256k1": "^3.1.0",
     "@zama-fhe/relayer-sdk": "0.4.1",
