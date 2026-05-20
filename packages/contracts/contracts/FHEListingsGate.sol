@@ -69,8 +69,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         // Slot 4: full 32-byte content commitment to the off-chain ANS-104
         // bundle (manifest data-item signature hash). Binds the on-chain
-        // listing to a specific Arweave bundle — see
-        // `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #3.
+        // listing to a specific Arweave bundle.
         bytes32 manifestId;
     }
 
@@ -155,13 +154,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     /// @notice Reverted when `setBurnerRegistry` is called after the registry
     ///         is already set. Pinning the registry pointer is the
     ///         non-upgradeable anchor that protects the FHE ACL recipient
-    ///         from a compromised OG key —
-    ///         see `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2.
+    ///         from a compromised OG key.
     error RegistryAlreadySet();
     /// @notice Reverted when `createListing` is called with `manifestId` set
     ///         to `bytes32(0)`. The on-chain commitment to the off-chain
-    ///         bundle is mandatory — see
-    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #3.
+    ///         bundle is mandatory.
     error InvalidManifestId();
 
     modifier isOg() {
@@ -179,8 +176,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         `RegistryAlreadySet`. The registry pointer is the
     ///         non-upgradeable anchor for the FHE ACL recipient; allowing a
     ///         hot swap would let a compromised OG key redirect every future
-    ///         publisher's listing ACL to an attacker-controlled wallet (see
-    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2).
+    ///         publisher's listing ACL to an attacker-controlled wallet.
     /// @param  _registry The deployed `BurnerRegistry` singleton.
     function setBurnerRegistry(address _registry) external isOg {
         if (address(burnerRegistry) != address(0)) revert RegistryAlreadySet();

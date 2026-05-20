@@ -60,8 +60,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     /// @notice Reverted when `setBurnerRegistry` is called after the registry
     ///         is already set. Pinning the registry pointer is the
     ///         non-upgradeable anchor that protects the FHE ACL recipient
-    ///         from a compromised admin key — see
-    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2.
+    ///         from a compromised admin key.
     error RegistryAlreadySet();
 
     constructor() {
@@ -72,8 +71,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         the juror wallet behind a calling `BurnerProxy`. Admin-gated
     ///         and ONE-SHOT — subsequent calls revert with
     ///         `RegistryAlreadySet`. Hot-swapping the registry is total
-    ///         privacy compromise (see
-    ///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #2).
+    ///         privacy compromise.
     /// @param  _registry The deployed `BurnerRegistry` singleton.
     function setBurnerRegistry(address _registry) external {
         if (msg.sender != admin) revert OnlyAdmin();

@@ -17,8 +17,7 @@ import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 ///         where an attacker observes the victim's `fundAndRegister(B)` in the
 ///         mempool and submits their own with higher gas: without the burner's
 ///         private key the attacker cannot produce a valid signature binding
-///         `B` to their wallet. See
-///         `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #1.
+///         `B` to their wallet.
 ///
 ///         The mapping is mutable through `revokeBurner` (callable by the
 ///         current owner wallet only), enabling recovery if a burner key

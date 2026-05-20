@@ -32,3 +32,18 @@ export {
   clearBurnerCaches,
   type UseBurner,
 } from "./use-burner";
+
+export {
+  signRegisterBurner,
+  REGISTER_BURNER_DOMAIN_NAME,
+  REGISTER_BURNER_DOMAIN_VERSION,
+  REGISTER_BURNER_PRIMARY_TYPE,
+  REGISTER_BURNER_TYPES,
+} from "./register-burner";
+
+export {
+  predictProxyAddress,
+  burnerProxyInitCode,
+  burnerProxySalt,
+  BURNER_PROXY_CREATION_CODE,
+} from "./predict-proxy-address";

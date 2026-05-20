@@ -106,10 +106,9 @@ const INITIAL_FORM: FormState = {
   // M13 replaces this with a real per-listing IV generated alongside the
   // AES key (see `LISTING_FLOW_ROADMAP.md`).
   iv: `0x${"00".repeat(12)}`,
-  // Phase 1 stopgap: `createListing` rejects bytes32(0), so default to a
-  // sentinel non-zero value. M11/M13 replaces this with the real Arweave
-  // ANS-104 manifest data-item signature hash (see
-  // `LISTING_FLOW_SECURITY_REMEDIATION.md` finding #3).
+  // Stopgap: `createListing` rejects bytes32(0), so default to a sentinel
+  // non-zero value. M11/M13 replaces this with the real Arweave ANS-104
+  // manifest data-item signature hash.
   manifestId: `0x${"00".repeat(31)}01`,
   metaEvidenceURI: "",
   stakeEth: "",

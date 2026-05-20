@@ -6,13 +6,17 @@
   "main": "index.js",
   "scripts": {
     "install:all": "pnpm install",
+    "------hardhat------": "------------",
     "hardhat:compile": "pnpm --filter ./packages/contracts run compile",
     "hardhat:export:local": "pnpm --filter ./packages/contracts run export:local",
     "hardhat:export:sepolia": "pnpm --filter ./packages/contracts run export:sepolia",
     "hardhat:deploy:localhost": "pnpm --filter ./packages/contracts run deploy:localhost",
     "hardhat:deploy:sepolia": "pnpm --filter ./packages/contracts run deploy:sepolia",
+    "hardhat:test": "pnpm --filter ./packages/contracts run test",
+    "------frontend------": "------------",
     "frontend:dev": "pnpm --filter ./packages/frontend run dev",
-    "frontend:build": "pnpm --filter ./packages/frontend run build"
+    "frontend:build": "pnpm --filter ./packages/frontend run build",
+    "frontend:test": "pnpm --filter ./packages/frontend run test"
   },
   "keywords": [],
   "author": "",

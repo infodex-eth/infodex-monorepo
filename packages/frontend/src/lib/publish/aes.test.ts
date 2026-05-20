@@ -6,6 +6,7 @@
 // validation, and the spec-mandated >10 MB round-trip.
 
 import { describe, expect, it } from "vitest";
+import { bytesToHex } from "viem";
 import {
   AES_IV_BYTES,
   AES_KEY_BYTES,
@@ -38,6 +39,17 @@ describe("generateKey", () => {
     const b = generateKey();
     expect(a).not.toEqual(b);
   });
+
+  // AES-GCM is catastrophic under `(key, iv)` reuse, so the orchestrator's
+  // nonce freshness derives entirely from `generateKey` / `generateIv`
+  // returning distinct values per call. The pair-wise check above only
+  // proves "not always equal" — this one proves "always distinct" over a
+  // 10-deep window (which is what M11 surfaces per Publish click).
+  it("produces 10 pairwise-distinct outputs in a row", () => {
+    const keys = Array.from({ length: 10 }, () => bytesToHex(generateKey()));
+    const unique = new Set(keys);
+    expect(unique.size).toBe(keys.length);
+  });
 });
 
 describe("generateIv", () => {
@@ -51,6 +63,14 @@ describe("generateIv", () => {
     const a = generateIv();
     const b = generateIv();
     expect(a).not.toEqual(b);
+  });
+
+  // Same rationale as the 10-deep `generateKey` test above — GCM IV
+  // reuse under the same key is catastrophic.
+  it("produces 10 pairwise-distinct outputs in a row", () => {
+    const ivs = Array.from({ length: 10 }, () => bytesToHex(generateIv()));
+    const unique = new Set(ivs);
+    expect(unique.size).toBe(ivs.length);
   });
 });
 
