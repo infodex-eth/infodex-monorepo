@@ -61,3 +61,13 @@ export {
   type ArweavePathManifest,
   type BuildSignedBundleArgs,
 } from "./arweave-bundle";
+
+export {
+  put as putPendingUpload,
+  getByWalletChain as getPendingUploadsByWalletChain,
+  deletePending as deletePendingUpload,
+  markStatus as markPendingUploadStatus,
+  type PendingUpload,
+  type PendingUploadStatus,
+  type SignedDataItemRefs,
+} from "./pending-uploads";
