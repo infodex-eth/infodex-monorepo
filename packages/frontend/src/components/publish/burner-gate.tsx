@@ -30,8 +30,6 @@ export function BurnerGate() {
 
   const fheEnabled = featuresFor(chain.id).fheWritesEnabled;
 
-  console.log(isCached, fheEnabled);
-
   // Once a burner is cached on a supported chain, hide the placeholder
   // entirely — M13 will replace this with a real overlay state.
   if (isCached && fheEnabled) return null;
