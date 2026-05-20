@@ -106,7 +106,12 @@ describe("encryptPrivate / decryptPrivate round-trip", () => {
 
     const pt = await decryptPrivate({ key, blob });
     expect(pt.length).toBe(SIZE);
-    expect(pt).toEqual(plaintext);
+
+    const [a, b] = await Promise.all([
+      crypto.subtle.digest("SHA-256", pt as BufferSource),
+      crypto.subtle.digest("SHA-256", plaintext as BufferSource),
+    ]);
+    expect(bytesToHex(new Uint8Array(a))).toBe(bytesToHex(new Uint8Array(b)));
   }, 60_000);
 
   it("recovers binary plaintext with all byte values", async () => {
