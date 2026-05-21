@@ -169,6 +169,8 @@ contract BurnerProxy {
 }
 ```
 
+**Why `Call[]` if the publish flow only ever passes one call?** The original design bundled `[turboTopUp, createListing]` inside `executeBatch` — the batch was the entire justification for the proxy. M7 discovered Turbo's Payment Service credits `msg.sender` (== `proxyAddr` for an inner call) and matches credits to an EOA-originating tx by URL-encoded memo, so the top-up cannot ride inside `executeBatch`; it was moved out to a standalone burner-signed L1 tx (see "Turbo SDK constraints" below). The `Call[]` signature is preserved deliberately for forward-compatible composite flows (e.g., a future stake-withdraw + create-listing combo). Today's publish path always calls `executeBatch([createListing])` with a single-element array; readers should not infer any other inner call from the array shape.
+
 `FHEListingsGate.createListing` and `JurorCourt.castVote` (any write that grants FHE ACL on behalf of a wallet) chase `BurnerProxy(msg.sender).burner()` → `burnerRegistry.burnerOwner(burnerEOA)` to resolve the wallet. Buyer-side functions (`buy(listingId)` etc.) accept `msg.sender` directly as the wallet — no registry indirection — so buyers never need a burner.
 
 ### Privacy caveats
