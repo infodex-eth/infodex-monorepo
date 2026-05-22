@@ -272,6 +272,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // is the proxy contract itself.
         address wallet = _resolveWallet();
 
+        // NOTE:
+        // I think there's an oversight in how the publisher stake is calculated.
+        // Since it is calculated at the moment of publishing, its USD value drifts with time as Ethereum's price changes.
+        // So the courtCostWei locks the $5 which might become $2 when the purchase happens. Due to this, lets change it to add a small amount of Eth as the base court cost, like 0.0005 Eth (= $1 at $2000 / Eth; seems reasonable).
+        //
+        // Also, examine all the places (even not yet implemented) where staking or money locking happens in such a way that Ethereum's volatility can change the value at time of purchase or execution. So find other places that have pay now - get later situation. Caution needs to be exercised in such situations.
         uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
         uint256 courtCostWei = (5_00 + (uint256(priceCentsUSD) * 3) / 100) * weiPerCent;
         uint256 deterrenceWei = ((uint256(priceCentsUSD) * 10) / 100) * weiPerCent;
@@ -296,11 +302,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             publisherToIdx[wallet] = pIdx;
         }
 
-        numCopies = copies == NumCopiesCategory.Infinite
-            ? 0
-            : copies == NumCopiesCategory.One
-                ? 1
-                : numCopies;
+        numCopies =
+            copies == NumCopiesCategory.Infinite
+                ? 0
+                : copies == NumCopiesCategory.One
+                    ? 1
+                    : numCopies;
 
         uint64 blockTimestampWhenPosted = uint64(block.timestamp);
         uint64 listingIdx = uint64(listings.length);
@@ -324,6 +331,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         uint64 pubIdx = publisherToIdx[wallet];
         publishers[pubIdx].listingsIdxs.push(listingIdx);
+        // NOTE: Perhaps there needs to be an additional linked listing for listings that don't fully cover the court cost (stake is less than court cost) so that cheap mass-creation of unstacked listing can't flood / spam the feed.
         linkedListings.appendToUnsold(listingIdx);
 
         emit ListingPosted(
@@ -400,8 +408,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             listingReleasedTo[listingIdx][msg.sender] = true;
         }
 
-        uint256 feeCentsUSD = (uint80(listing.priceCentsUSD) * uint80(PERCENT_FEE_2_DECIMALS) +
-            9_999) / 10_000;
+        uint256 feeCentsUSD =
+            (uint80(listing.priceCentsUSD) * uint80(PERCENT_FEE_2_DECIMALS) + 9_999) / 10_000;
         feeCentsUSD = feeCentsUSD > 10_00 ? 10_00 : feeCentsUSD;
         uint256 feeWei = feeCentsUSD * weiPerCent;
 
@@ -422,8 +430,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 deterrenceWei = ((uint256(listing.priceCentsUSD) * 10) / 100) * weiPerCent;
         uint256 totalSlashWei = courtCostWei + deterrenceWei;
 
-        uint256 availableStake = publisherStake[listing.publisher] -
-            publisherLockedStake[listing.publisher];
+        uint256 availableStake =
+            publisherStake[listing.publisher] - publisherLockedStake[listing.publisher];
         uint256 toLock = availableStake < totalSlashWei ? availableStake : totalSlashWei;
 
         escrowLockedStake[escrowId] = toLock;
