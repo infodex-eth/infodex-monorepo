@@ -67,6 +67,36 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   } else {
     console.log(`JurorCourt already wired to BurnerRegistry.`);
   }
+
+  // SR4: wire the two AI oracle voters that complete the v1 fast-lane voter
+  // set `{admin, ai1, ai2}`. Read from env (AI1_ADDRESS / AI2_ADDRESS) for
+  // sepolia; fall back to signers[1] / signers[2] for the local mnemonic so
+  // `pnpm hardhat:deploy:localhost` works out of the box.
+  const currentAi1 = await jurorCourt.ai1();
+  const currentAi2 = await jurorCourt.ai2();
+  if (currentAi1 === ethers.ZeroAddress && currentAi2 === ethers.ZeroAddress) {
+    let ai1Address = process.env.AI1_ADDRESS;
+    let ai2Address = process.env.AI2_ADDRESS;
+    if (!ai1Address || !ai2Address) {
+      const signers = await ethers.getSigners();
+      if (signers.length < 3) {
+        console.warn(
+          `Skipping setAIVoters: AI1_ADDRESS / AI2_ADDRESS not set and only ${signers.length} signer(s) available. Wire voters with a follow-up tx before opening v1 fast-lane disputes.`,
+        );
+      } else {
+        ai1Address = signers[1].address;
+        ai2Address = signers[2].address;
+      }
+    }
+    if (ai1Address && ai2Address) {
+      console.log(`Wiring AI voters into JurorCourt (ai1=${ai1Address}, ai2=${ai2Address})...`);
+      const tx = await jurorCourt.setAIVoters(ai1Address, ai2Address);
+      await tx.wait();
+      console.log(`Successfully wired!`);
+    }
+  } else {
+    console.log(`JurorCourt AI voters already set (ai1=${currentAi1}, ai2=${currentAi2}).`);
+  }
 };
 
 export default func;

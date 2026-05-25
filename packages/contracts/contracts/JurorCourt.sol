@@ -10,6 +10,17 @@ import {BurnerProxy} from "./BurnerProxy.sol";
 import {BurnerRegistry} from "./BurnerRegistry.sol";
 
 contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient {
+    /// @notice Court tier picked by the buyer at `raiseDispute` time (and by
+    ///         the appellant on appeal, see SR5). v1 only accepts `Small`;
+    ///         `Medium` / `Large` are ABI-prepped and unlocked alongside the
+    ///         token-based juror pool (M19+). See game-theory.md §"Court
+    ///         tiers".
+    enum CourtTier {
+        Small,
+        Medium,
+        Large
+    }
+
     struct Dispute {
         IArbitrable arbitrable;
         uint256 choices;
@@ -21,6 +32,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         euint128 buyerVotesEnc;
         uint256 numJurors;
         uint256 votesCast;
+        CourtTier tier;
     }
 
     mapping(uint256 => Dispute) public disputes;
@@ -28,6 +40,17 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
     // Platform AI Oracle / Admin setup for initial phase
     address public admin;
+
+    /// @notice The two automated AI oracle voters that complete the v1
+    ///         fast-lane voter set `{admin, ai1, ai2}`. Wired post-deploy via
+    ///         `setAIVoters` (one-shot, symmetric to `setBurnerRegistry`).
+    address public ai1;
+    address public ai2;
+
+    /// @notice One vote per voter per dispute. `castVote` flips the entry the
+    ///         first time a v1 voter participates; subsequent calls revert
+    ///         `AlreadyVoted`.
+    mapping(uint256 disputeId => mapping(address voter => bool)) public hasVoted;
 
     /// @notice Registry resolving a burner EOA to the wallet that authorised
     ///         it. M4: `castVote` consults this to identify the underlying
@@ -60,6 +83,26 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         non-upgradeable anchor that protects the FHE ACL recipient
     ///         from a compromised admin key.
     error RegistryAlreadySet();
+    /// @notice Reverted by `arbitrationCost` / `createDispute` when extraData
+    ///         carries a `CourtTier` other than `Small`. v1 only routes the
+    ///         fast-lane; `Medium` / `Large` unlock with the juror pool in
+    ///         M19+. See game-theory.md §"Court tiers".
+    error UnsupportedTierInV1();
+    /// @notice Reverted by `castVote` when the resolved wallet is not one of
+    ///         the v1 fast-lane voters (`{admin, ai1, ai2}`).
+    error NotAuthorizedVoter();
+    /// @notice Reverted by `castVote` when the same voter wallet tries to
+    ///         cast a second vote on the same dispute. One-vote-per-voter is
+    ///         the v1 quorum prerequisite.
+    error AlreadyVoted();
+    /// @notice Reverted when `setAIVoters` is called after the voters are
+    ///         already set. One-shot, symmetric to `setBurnerRegistry` —
+    ///         hot-swapping the voter set after disputes are open would let a
+    ///         compromised admin redirect the 2-of-3 quorum.
+    error VotersAlreadySet();
+    /// @notice Reverted when `setAIVoters` is called with a zero address for
+    ///         either voter slot.
+    error InvalidAIVoters();
 
     constructor() {
         admin = msg.sender;
@@ -78,29 +121,57 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         burnerRegistry = BurnerRegistry(_registry);
     }
 
-    /// @notice ERC-792 cost estimator. Post-SR1 the extraData blob carries a
-    ///         wei-denominated court cost (`uint256 courtCostWei`) sealed onto
-    ///         the listing at create time. JurorCourt simply forwards that
-    ///         number so the gate and the arbitrator agree by construction —
-    ///         see STAKE_REDESIGN_SPEC.md §3.3.3 option (a).
+    /// @notice Wire the two automated AI oracle voters that complete the v1
+    ///         fast-lane voter set `{admin, ai1, ai2}`. Admin-gated and
+    ///         ONE-SHOT — subsequent calls revert with `VotersAlreadySet`.
+    ///         Symmetric to `setBurnerRegistry`: hot-swapping the voter set
+    ///         after disputes are open would let a compromised admin
+    ///         redirect the 2-of-3 quorum.
+    /// @param  _ai1 The first AI oracle EOA.
+    /// @param  _ai2 The second AI oracle EOA.
+    function setAIVoters(address _ai1, address _ai2) external {
+        if (msg.sender != admin) revert OnlyAdmin();
+        if (ai1 != address(0) || ai2 != address(0)) revert VotersAlreadySet();
+        if (_ai1 == address(0) || _ai2 == address(0)) revert InvalidAIVoters();
+        ai1 = _ai1;
+        ai2 = _ai2;
+    }
+
+    /// @notice ERC-792 cost estimator. Post-SR4 the extraData blob carries
+    ///         `(uint256 courtCostWei, CourtTier tier)`: the wei-denominated
+    ///         court cost sealed onto the listing at create time
+    ///         (STAKE_REDESIGN_SPEC.md §3.3.3 option (a)) plus the buyer's
+    ///         chosen tier. v1 reverts `UnsupportedTierInV1` on anything
+    ///         other than `Small` — `Medium` / `Large` arrive with the juror
+    ///         pool (M19+).
     function arbitrationCost(
         bytes calldata _extraData
     ) public pure override returns (uint256 cost) {
         if (_extraData.length == 0) return 0;
-        return abi.decode(_extraData, (uint256));
+        (uint256 courtCostWei, CourtTier tier) = abi.decode(_extraData, (uint256, CourtTier));
+        if (tier != CourtTier.Small) revert UnsupportedTierInV1();
+        return courtCostWei;
     }
 
     function createDispute(
         uint256 _choices,
         bytes calldata _extraData
     ) external payable override returns (uint256 disputeID) {
+        // SR4: decode the (courtCostWei, tier) bundle and reject non-Small
+        // tiers at the door so a downstream `executeRuling` never operates on
+        // a tier the v1 quorum can't service.
+        (, CourtTier tier) = abi.decode(_extraData, (uint256, CourtTier));
+        if (tier != CourtTier.Small) revert UnsupportedTierInV1();
+
         disputeID = nextDisputeId++;
         Dispute storage d = disputes[disputeID];
         d.arbitrable = IArbitrable(msg.sender);
         d.choices = _choices;
         d.fee = msg.value;
         d.status = DisputeStatus.Waiting;
-        d.voteDeadline = block.timestamp + 3 days;
+        // game-theory.md §"Court tiers": v1 voteWindow = 24h.
+        d.voteDeadline = block.timestamp + 24 hours;
+        d.tier = tier;
 
         // Initialize encrypted vote counters to 0
         d.sellerVotesEnc = FHE.asEuint128(0);
@@ -115,15 +186,19 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         bytes calldata inputProof
     ) external {
         // M4: resolve the underlying juror wallet behind the calling
-        // `BurnerProxy`. Until the token-based juror pool lands (contracts
-        // internal-docs.md §5), the resolved wallet must equal `admin`, preserving
-        // the admin-only invariant while routing through the burner model.
+        // `BurnerProxy`. SR4: the v1 fast-lane voter set is
+        // `{admin, ai1, ai2}` — `castVote` accepts any of the three (one
+        // vote each per dispute). The token-based juror pool replaces this
+        // gate in M19+.
         address wallet = _resolveWallet();
-        if (wallet != admin) revert OnlyAdmin();
+        if (wallet != admin && wallet != ai1 && wallet != ai2) revert NotAuthorizedVoter();
+        if (hasVoted[disputeID][wallet]) revert AlreadyVoted();
 
         Dispute storage d = disputes[disputeID];
         if (block.timestamp > d.voteDeadline) revert VotingEnded();
         if (d.status != DisputeStatus.Waiting) revert NotInVotingPhase();
+
+        hasVoted[disputeID][wallet] = true;
 
         // FHE Vote Casting
         // Vote = 1 (Seller Wins), Vote = 2 (Buyer Wins)
@@ -183,15 +258,20 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
         d.status = DisputeStatus.Solved;
 
-        // Determine winner
+        // SR4: 2-of-3 quorum (v1-specific). game-theory.md §"Court tiers":
+        // a ruling is decided when ≥2 voters agree on the same side; any
+        // other outcome — split or abstentions that prevent 2 same-side
+        // votes — lands as no-majority (`_ruling = 0`), which routes the
+        // escrow into `AwaitingRetrial` so SR5's appeal path can pick it up.
+        // Medium/Large tiers derive their threshold from juror count in
+        // M19+; v1 only services `Small`, so a literal `>= 2` is correct.
         uint256 winningRuling;
-        if (_decryptedSellerVotes > _decryptedBuyerVotes) {
+        if (_decryptedSellerVotes >= 2) {
             winningRuling = 1; // Seller
-        } else if (_decryptedBuyerVotes > _decryptedSellerVotes) {
+        } else if (_decryptedBuyerVotes >= 2) {
             winningRuling = 2; // Buyer
         } else {
-            // Tie -> default to refusing to rule or a default winner
-            winningRuling = 0;
+            winningRuling = 0; // No majority
         }
 
         d.finalRuling = winningRuling;

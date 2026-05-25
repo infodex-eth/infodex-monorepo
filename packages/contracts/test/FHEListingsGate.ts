@@ -49,17 +49,25 @@ enum ListingStatus {
   Sold = 1,
   Delisted = 2,
 }
+// SR4: court-tier picker on raiseDispute. v1 fast-lane is `Small` only.
+enum CourtTier {
+  Small = 0,
+  Medium = 1,
+  Large = 2,
+}
 
 // `signers.aliceBurner` deliberately sits past the buyer indices used by the
 // other suites (0..12 in JurorCourtEscrowIntegration, 0..3 here and the
 // 10-buyer loop in the Reputation Damage Multiplier test which reaches up to
 // ethSigners[13]). Indices 10..14 are reserved by `Burner.ts`. 15+ is safe.
 type Signers = {
-  deployer: HardhatEthersSigner; // arbitrator / OG
+  deployer: HardhatEthersSigner; // arbitrator / OG / SR4 admin voter
   alice: HardhatEthersSigner; // publisher (wallet)
   bob: HardhatEthersSigner; // buyer 1
   charlie: HardhatEthersSigner; // buyer 2
   aliceBurner: HardhatEthersSigner; // alice's M4 burner EOA
+  ai1: HardhatEthersSigner; // SR4 fast-lane voter slot 1
+  ai2: HardhatEthersSigner; // SR4 fast-lane voter slot 2
 };
 
 const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
@@ -130,6 +138,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       bob: ethSigners[2],
       charlie: ethSigners[3],
       aliceBurner: ethSigners[15],
+      // SR4 voter slots — indices reserved by Burner.ts run from 10..14;
+      // 15 is aliceBurner; 17..18 are unused elsewhere.
+      ai1: ethSigners[17],
+      ai2: ethSigners[18],
     };
   });
 
@@ -137,6 +149,11 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     ({ contract, address: contractAddress, courtContract } = await deploy(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    // SR4: wire the v1 fast-lane AI voter slots so executeRuling sees a
+    // legitimate 2-of-3 voter set on every test (admin is the deployer).
+    await courtContract
+      .connect(signers.deployer)
+      .setAIVoters(signers.ai1.address, signers.ai2.address);
     ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
       registry,
       factory,
@@ -601,23 +618,27 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const costWei = priceCents * WEI_PER_CENT;
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
 
-      // Buyer raises dispute paying exactly the snapshot total.
+      // Buyer raises dispute paying exactly the snapshot total. SR4: tier
+      // = Small (v1 fast-lane) is the only accepted tier.
       const totalFee = cc + dt;
-      await contract.connect(signers.bob).raiseDispute(0, { value: totalFee });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalFee });
 
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await time.increase(24 * 60 * 60 + 10);
+      // SR4: 2-of-3 quorum (admin + ai1 both vote for buyer).
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
-      // Buyer-wins fully-staked: jurors get cc, platform gets dt, buyer
-      // refund = cc + dt (full dispute-fee refund). Listing stake drained
-      // exactly to {fromStakeJurors=cc, fromStakePlatform=dt}.
+      // Buyer-wins fully-staked: jurors split cc evenly (2 majority voters
+      // → cc/2 each), platform gets dt, buyer refund = cc + dt. Listing
+      // stake drained exactly to {fromStakeJurors=cc, fromStakePlatform=dt}.
       const post = await contract.listings(0);
       expect(post.stakedWei).to.eq(0n);
 
-      const jurorPending = await contract.getPendingBalance(signers.deployer.address);
-      expect(jurorPending).to.eq(cc);
+      const adminPending = await contract.getPendingBalance(signers.deployer.address);
+      const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+      expect(adminPending).to.eq(cc / 2n);
+      expect(ai1Pending).to.eq(cc / 2n);
 
       const bobPending = await contract.getPendingBalance(signers.bob.address);
       // Buyer received: escrow.amount (costWei) + dispute refund (cc+dt).
@@ -643,12 +664,13 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
           value: stakeAtCreate,
         });
         await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-        await contract.connect(signers.bob).raiseDispute(0, { value: cc + dt });
-        await time.increase(3 * 24 * 60 * 60 + 10);
+        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+        await time.increase(24 * 60 * 60 + 10);
         const feeBefore = await ethers.provider.getBalance(contractAddress);
+        // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
         await courtContract
           .connect(signers.deployer)
-          .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
         return { feeBefore };
       }
 
@@ -657,8 +679,11 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         const post = await contract.listings(0);
         expect(post.stakedWei).to.eq(0n);
 
-        const jurorPending = await contract.getPendingBalance(signers.deployer.address);
-        expect(jurorPending).to.eq(cc); // jurors made whole
+        // Jurors made whole (cc/2 each, 2 voters).
+        const adminPending = await contract.getPendingBalance(signers.deployer.address);
+        const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+        expect(adminPending).to.eq(cc / 2n);
+        expect(ai1Pending).to.eq(cc / 2n);
 
         const bobPending = await contract.getPendingBalance(signers.bob.address);
         // Buyer refund = deterrenceWei only (gap = cc - 0 = cc) + escrow.amount.
@@ -674,8 +699,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         const post = await contract.listings(0);
         expect(post.stakedWei).to.eq(0n); // drained entirely to jurors
 
-        const jurorPending = await contract.getPendingBalance(signers.deployer.address);
-        expect(jurorPending).to.eq(cc);
+        const adminPending = await contract.getPendingBalance(signers.deployer.address);
+        const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+        expect(adminPending).to.eq(cc / 2n);
+        expect(ai1Pending).to.eq(cc / 2n);
 
         const bobPending = await contract.getPendingBalance(signers.bob.address);
         // gap = 0 → buyer refund = cc + dt.
@@ -688,8 +715,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         const post = await contract.listings(0);
         expect(post.stakedWei).to.eq(0n);
 
-        const jurorPending = await contract.getPendingBalance(signers.deployer.address);
-        expect(jurorPending).to.eq(cc);
+        const adminPending = await contract.getPendingBalance(signers.deployer.address);
+        const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+        expect(adminPending).to.eq(cc / 2n);
+        expect(ai1Pending).to.eq(cc / 2n);
 
         const bobPending = await contract.getPendingBalance(signers.bob.address);
         expect(bobPending).to.eq(costWei + cc + dt);
@@ -739,25 +768,25 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(listing.stakedWei).to.eq(stake);
       expect(listing.status).to.eq(ListingStatus.Sold);
 
-      // Raise both disputes BEFORE advancing time past their 1-day window.
-      await contract.connect(b1).raiseDispute(0, { value: cc + dt });
-      await contract.connect(b2).raiseDispute(1, { value: cc + dt });
+      // Raise both disputes BEFORE advancing time past the 24h window.
+      await contract.connect(b1).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+      await contract.connect(b2).raiseDispute(1, CourtTier.Small, { value: cc + dt });
 
-      // Advance past the 3-day vote deadline.
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      // Advance past the 24h vote deadline (SR4).
+      await time.increase(24 * 60 * 60 + 10);
 
-      // b1 buyer-wins → drains (cc + dt) from stake.
+      // b1 buyer-wins → drains (cc + dt) from stake. 2-of-3 quorum.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
       listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(stake - (cc + dt));
       expect(listing.liveEscrowCount).to.eq(2n);
 
-      // b2 seller-wins → no stake change.
+      // b2 seller-wins → no stake change. 2-of-3 quorum.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(1, 1, 0, [signers.deployer.address], []);
+        .executeRuling(1, 2, 0, [signers.deployer.address, signers.ai1.address], []);
       listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(stake - (cc + dt));
       expect(listing.liveEscrowCount).to.eq(1n);
@@ -1230,13 +1259,14 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
 
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await time.increase(24 * 60 * 60 + 10);
 
+      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.DisputeEndedBuyerWon);
@@ -1249,20 +1279,24 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(0n);
 
-      // Jurors: a single juror got the full courtCost.
-      const jurorPending = await contract.getPendingBalance(signers.deployer.address);
-      expect(jurorPending).to.eq(courtCostWei);
+      // Jurors split courtCost evenly (2 majority voters → cc/2 each).
+      const adminPending = await contract.getPendingBalance(signers.deployer.address);
+      const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+      expect(adminPending).to.eq(courtCostWei / 2n);
+      expect(ai1Pending).to.eq(courtCostWei / 2n);
     });
 
     it("Only admin can execute ruling", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await time.increase(24 * 60 * 60 + 10);
 
       await expect(
-        courtContract.connect(signers.alice).executeRuling(0, 0, 1, [], [signers.deployer.address]),
+        courtContract
+          .connect(signers.alice)
+          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]),
       ).to.be.revertedWithCustomError(courtContract, "OnlyAdmin");
     });
 
@@ -1278,11 +1312,14 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       // Seller-wins dispute — platform gets deterrenceWei from the buyer.
       await contract.connect(signers.charlie).buyListing(0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.charlie).raiseDispute(1, { value: totalCost });
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await contract
+        .connect(signers.charlie)
+        .raiseDispute(1, CourtTier.Small, { value: totalCost });
+      await time.increase(24 * 60 * 60 + 10);
+      // SR4: 2-of-3 quorum — admin + ai1 vote seller.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 1, 0, [signers.deployer.address], []);
+        .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
 
       const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
       const tx = await contract.connect(signers.deployer).ogWithdraw();
@@ -1314,7 +1351,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
-        contract.connect(signers.charlie).raiseDispute(0, { value: totalCost }),
+        contract.connect(signers.charlie).raiseDispute(0, CourtTier.Small, { value: totalCost }),
       ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
     });
 
@@ -1327,10 +1364,11 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
     it("Cannot raise dispute after deadline", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      // SR4: dispute-raise window flat 24h.
       await time.increase(24 * 60 * 60 + 120);
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
-        contract.connect(signers.bob).raiseDispute(0, { value: totalCost }),
+        contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost }),
       ).to.be.revertedWithCustomError(contract, "DisputeWindowClosed");
     });
 
@@ -1350,11 +1388,11 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     it("Seller cannot withdraw escrow that belongs to buyer", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
+      await time.increase(24 * 60 * 60 + 10);
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
       await expect(
         contract.connect(signers.alice).withdrawFromEscrow(),

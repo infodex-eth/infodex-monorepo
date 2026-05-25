@@ -8,6 +8,7 @@ import {DoublyLinkedListingsLib} from "./DoublyLinkedListingsLib.sol";
 import {EscrowLib} from "./EscrowLib.sol";
 import {IArbitrable} from "./IArbitrable.sol";
 import {IArbitrator} from "./IArbitrator.sol";
+import {JurorCourt} from "./JurorCourt.sol";
 import {BurnerProxy} from "./BurnerProxy.sol";
 import {BurnerRegistry} from "./BurnerRegistry.sol";
 
@@ -459,14 +460,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
 
         // SR1: F_L_i = 0. The full price routes to escrow; platform revenue
-        // is sourced solely from dispute deterrence.
+        // is sourced solely from dispute deterrence. SR4 (game-theory.md
+        // §"Court" opening paragraph): the dispute-raise window is a flat
+        // 24h.
         escrowState.createEscrow(
             msg.sender,
             listing.publisher,
             address(arbitratorContract),
             listingIdx,
             uint96(costWei),
-            1 days + 1 minutes
+            24 hours
         );
 
         uint256 excess = msg.value - costWei;
@@ -476,23 +479,25 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
     }
 
-    function raiseDispute(uint256 escrowId) external payable {
+    function raiseDispute(uint256 escrowId, JurorCourt.CourtTier tier) external payable {
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
         Listing memory listing = listings[escrow.itemIdx];
 
-        // Buyer pays exactly what the publisher staked at create time. The
-        // symmetric design in game-theory.md eliminates the drift surface and
-        // the 3%/10% asymmetry of the pre-SR1 contract.
+        // SR1: buyer pays exactly what the publisher staked at create time.
+        // game-theory.md §"Court tiers" v1: the buyer picks the tier; v1
+        // only accepts `Small` (JurorCourt.arbitrationCost reverts
+        // UnsupportedTierInV1 on Medium/Large). The snapshot already covers
+        // the publisher's chosen tier at create time — v2 revisits when
+        // cross-tier-at-raise needs a price delta.
         uint256 totalCost = uint256(listing.snapshotCourtCostWei) +
             uint256(listing.snapshotDeterrenceWei);
 
         if (msg.value < totalCost) revert InsufficientFunds();
 
-        // JurorCourt reads the wei-denominated court cost directly out of
-        // extraData (option (a) in STAKE_REDESIGN_SPEC.md §3.3.3) so the two
-        // sides agree by construction — no redundant arbitrationCost
-        // pre-check needed here.
-        bytes memory extraData = abi.encode(uint256(listing.snapshotCourtCostWei));
+        // SR4: extraData carries `(courtCostWei, tier)`; both
+        // `arbitrationCost` and `createDispute` on JurorCourt reject
+        // non-Small tiers, so v1 fails fast at the createDispute call below.
+        bytes memory extraData = abi.encode(uint256(listing.snapshotCourtCostWei), tier);
 
         escrowState.raiseDispute(escrowId, msg.sender, uint96(totalCost));
 

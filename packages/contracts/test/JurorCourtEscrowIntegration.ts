@@ -33,12 +33,20 @@ enum ReleaseStrategy {
   SafeFinality = 1,
   HardFinality = 2,
 }
+// SR4: court-tier picker on raiseDispute. v1 fast-lane is `Small` only.
+enum CourtTier {
+  Small = 0,
+  Medium = 1,
+  Large = 2,
+}
 
 type Signers = {
-  deployer: HardhatEthersSigner; // arbitrator / OG
+  deployer: HardhatEthersSigner; // arbitrator / OG / SR4 admin voter
   alice: HardhatEthersSigner; // publisher (wallet)
   bob: HardhatEthersSigner; // primary buyer
   aliceBurner: HardhatEthersSigner; // alice's M4 burner EOA
+  ai1: HardhatEthersSigner; // SR4 fast-lane voter slot 1
+  ai2: HardhatEthersSigner; // SR4 fast-lane voter slot 2
 };
 
 const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
@@ -99,6 +107,9 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       // Burner index 15 — past Burner.ts (10..14) and past the buyer indices
       // used by the scenarios below (3..13).
       aliceBurner: ethSigners[15],
+      // SR4 voter slots — past aliceBurner (15) and buyer range.
+      ai1: ethSigners[17],
+      ai2: ethSigners[18],
     };
   });
 
@@ -106,6 +117,11 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
     ({ contract, address: contractAddress, courtContract } = await deploy(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    // SR4: wire the v1 fast-lane AI voter slots so executeRuling sees a
+    // legitimate 2-of-3 voter set on every test (admin is the deployer).
+    await courtContract
+      .connect(signers.deployer)
+      .setAIVoters(signers.ai1.address, signers.ai2.address);
     ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
       registry,
       factory,
@@ -304,13 +320,14 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
 
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await time.increase(24 * 60 * 60 + 10);
 
+      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
       // Fully-staked buyer-wins: full dispute refund (cc + dt) + escrow refund.
       const pendingBuyer = await contract.getPendingBalance(signers.bob.address);
@@ -334,12 +351,13 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
 
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await time.increase(24 * 60 * 60 + 10);
+      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
       // Under-staked (stake=0): buyer absorbs the entire courtCost gap;
       // refund = deterrenceWei only (plus escrow.amount).
@@ -365,12 +383,13 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
 
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await time.increase(24 * 60 * 60 + 10);
+      // SR4: 2-of-3 quorum — admin + ai1 vote seller.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 1, 0, [signers.deployer.address], []);
+        .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
 
       // Seller wins: escrow.amount credited to publisher (no fee deduction
       // under SR1). Buyer's dispute fee is forfeit (cc to jurors, dt to
@@ -427,12 +446,13 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
 
       await contract.connect(signers.bob).buyListing(10n, { value: localCostWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(10, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(10, CourtTier.Small, { value: totalCost });
 
-      await time.increase(3 * 24 * 60 * 60 + 10);
+      await time.increase(24 * 60 * 60 + 10);
+      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
       await courtContract
         .connect(signers.deployer)
-        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
       // After buyer-wins on listing 10, listing 10's stake is fully drained.
       // R_n damage: stakeOnLoss += capWei = cc + dt. Reputation formula:
