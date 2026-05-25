@@ -82,6 +82,6 @@ contract BurnerProxy {
     ///         (subsequent-listing flow) can deposit value directly to the
     ///         proxy when desired. The dApp typically funds the burner EOA
     ///         instead, but accepting ETH here keeps the proxy a viable
-    ///         destination for refunds and stake withdrawals.
+    ///         destination for refunds from delisted listings / top-ups.
     receive() external payable {}
 }

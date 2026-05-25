@@ -1,9 +1,9 @@
 {
-  "name": "sepolia",
-  "chainId": "11155111",
+  "name": "localhost",
+  "chainId": "31337",
   "contracts": {
     "BurnerProxy": {
-      "address": "0x8e81203807bC11913Ee59A9bbfCbAc8890135A5C",
+      "address": "0xd1144AccBbaf41c311ee5238834EAB534BA0C886",
       "abi": [
         {
           "inputs": [
@@ -71,7 +71,7 @@
       ]
     },
     "BurnerProxyFactory": {
-      "address": "0x09442EB0Ae023c2e26aa482F79254a36ee3677D8",
+      "address": "0x720ed490D2269A0F68CB9e413C351bf105e7C964",
       "abi": [
         {
           "inputs": [],
@@ -138,7 +138,7 @@
       ]
     },
     "BurnerRegistry": {
-      "address": "0x67aE6CdfC0b3dFbDd4735ef206EC54a67E6e135E",
+      "address": "0xdF99c31222Df94FF58fbAF4325CE3Ac719eECd6A",
       "abi": [
         {
           "inputs": [],
@@ -393,7 +393,7 @@
       ]
     },
     "FHEListingsGate": {
-      "address": "0xc5c0816774137782C05E4ecB08Ce548996963B55",
+      "address": "0x72AD5f250f51cbd8083383f5804b221b2E0fCa5D",
       "abi": [
         {
           "inputs": [],
@@ -1022,13 +1022,6 @@
           "type": "function"
         },
         {
-          "inputs": [],
-          "name": "depositStake",
-          "outputs": [],
-          "stateMutability": "payable",
-          "type": "function"
-        },
-        {
           "inputs": [
             {
               "internalType": "uint256",
@@ -1041,25 +1034,6 @@
             {
               "internalType": "uint256",
               "name": "escrowId",
-              "type": "uint256"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint256",
-              "name": "escrowId",
-              "type": "uint256"
-            }
-          ],
-          "name": "escrowLockedStake",
-          "outputs": [
-            {
-              "internalType": "uint256",
-              "name": "",
               "type": "uint256"
             }
           ],
@@ -1111,11 +1085,6 @@
                 {
                   "internalType": "uint96",
                   "name": "amount",
-                  "type": "uint96"
-                },
-                {
-                  "internalType": "uint96",
-                  "name": "fee",
                   "type": "uint96"
                 },
                 {
@@ -1205,9 +1174,29 @@
                   "type": "bytes12"
                 },
                 {
+                  "internalType": "uint32",
+                  "name": "liveEscrowCount",
+                  "type": "uint32"
+                },
+                {
                   "internalType": "bytes32",
                   "name": "manifestId",
                   "type": "bytes32"
+                },
+                {
+                  "internalType": "uint128",
+                  "name": "stakedWei",
+                  "type": "uint128"
+                },
+                {
+                  "internalType": "uint128",
+                  "name": "snapshotCourtCostWei",
+                  "type": "uint128"
+                },
+                {
+                  "internalType": "uint128",
+                  "name": "snapshotDeterrenceWei",
+                  "type": "uint128"
                 }
               ],
               "internalType": "struct FHEListingsGate.Listing",
@@ -1296,9 +1285,29 @@
                   "type": "bytes12"
                 },
                 {
+                  "internalType": "uint32",
+                  "name": "liveEscrowCount",
+                  "type": "uint32"
+                },
+                {
                   "internalType": "bytes32",
                   "name": "manifestId",
                   "type": "bytes32"
+                },
+                {
+                  "internalType": "uint128",
+                  "name": "stakedWei",
+                  "type": "uint128"
+                },
+                {
+                  "internalType": "uint128",
+                  "name": "snapshotCourtCostWei",
+                  "type": "uint128"
+                },
+                {
+                  "internalType": "uint128",
+                  "name": "snapshotDeterrenceWei",
+                  "type": "uint128"
                 }
               ],
               "internalType": "struct FHEListingsGate.Listing[]",
@@ -1455,9 +1464,29 @@
               "type": "bytes12"
             },
             {
+              "internalType": "uint32",
+              "name": "liveEscrowCount",
+              "type": "uint32"
+            },
+            {
               "internalType": "bytes32",
               "name": "manifestId",
               "type": "bytes32"
+            },
+            {
+              "internalType": "uint128",
+              "name": "stakedWei",
+              "type": "uint128"
+            },
+            {
+              "internalType": "uint128",
+              "name": "snapshotCourtCostWei",
+              "type": "uint128"
+            },
+            {
+              "internalType": "uint128",
+              "name": "snapshotDeterrenceWei",
+              "type": "uint128"
             }
           ],
           "stateMutability": "view",
@@ -1468,44 +1497,6 @@
           "name": "ogWithdraw",
           "outputs": [],
           "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "address",
-              "name": "publisher",
-              "type": "address"
-            }
-          ],
-          "name": "publisherLockedStake",
-          "outputs": [
-            {
-              "internalType": "uint256",
-              "name": "",
-              "type": "uint256"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "address",
-              "name": "publisher",
-              "type": "address"
-            }
-          ],
-          "name": "publisherStake",
-          "outputs": [
-            {
-              "internalType": "uint256",
-              "name": "",
-              "type": "uint256"
-            }
-          ],
-          "stateMutability": "view",
           "type": "function"
         },
         {
@@ -1602,24 +1593,11 @@
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint256",
-              "name": "amount",
-              "type": "uint256"
-            }
-          ],
-          "name": "withdrawStake",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
         }
       ]
     },
     "JurorCourt": {
-      "address": "0xCba2e4047727C9a0ea5b455416C1a2d68b5AB618",
+      "address": "0x219BfC9cE05d15Bd55e8F0cAeD1Bad231E75C7fC",
       "abi": [
         {
           "inputs": [],

@@ -64,9 +64,18 @@ type Signers = {
 
 const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
 const WEI_PER_CENT = (1n * 10n ** 24n) / ETH_PRICE_IN_USD_8_DECIMALS;
+// SR1: wei-flat base court cost (STAKE_REDESIGN_SPEC.md §3.3.1).
+const BASE_COURT_COST_WEI = 25n * 10n ** 14n; // 0.0025 ether
 const SENTINEL_UNSOLD_IDX = 0n;
 const SENTINEL_SOLD_IDX = 1n;
 const SENTINEL_DELISTED_IDX = 2n;
+
+function courtCostWeiFor(priceCents: bigint): bigint {
+  return BASE_COURT_COST_WEI + ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+}
+function deterrenceWeiFor(priceCents: bigint): bigint {
+  return ((priceCents * 10n) / 100n) * WEI_PER_CENT;
+}
 
 async function deploy(deployer: HardhatEthersSigner) {
   const factory = (await ethers.getContractFactory(
@@ -99,7 +108,7 @@ async function encryptKey(contractAddress: string, signerAddress: string, clearK
   return fhevm.createEncryptedInput(contractAddress, signerAddress).add128(clearKey).encrypt();
 }
 
-describe("FHEListingsGate (M4 burner-routed createListing)", () => {
+describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute costs)", () => {
   let signers: Signers;
   let contract: FHEListingsGate;
   let courtContract: JurorCourt;
@@ -199,11 +208,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
   // ==================== M4 resolver semantics ====================
   describe("M4: burner resolver", () => {
     it("Direct EOA createListing reverts (no proxy / no resolver)", async () => {
-      // The pre-M4 call shape (alice signs createListing herself) MUST now
-      // fail because `BurnerProxy(msg.sender).burner()` reverts when
-      // `msg.sender` is an EOA (no code).
       const args = await makeArgs({});
-      // Encrypt against the EOA so it would otherwise be valid input.
       const enc = await encryptKey(contractAddress, signers.alice.address, 0x1n);
       args[5] = enc.handles[0] as unknown as string;
       args[6] = enc.inputProof as unknown as string;
@@ -211,9 +216,6 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
     });
 
     it("Reverts with BurnerNotRegistered when proxy's burner is unregistered", async () => {
-      // Use an unrelated signer's burner. Deploy a proxy for it directly
-      // through the factory (permissionless) without registering — the proxy
-      // exists but the registry has no record of the burner.
       const ghostBurner = (await ethers.getSigners())[16];
       await factory.connect(signers.deployer).deployProxy(ghostBurner.address);
       const ghostProxyAddr = await factory.predictProxyAddress(ghostBurner.address);
@@ -257,23 +259,12 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
       const listing = await contract.listings(0);
       expect(listing.publisher).to.eq(signers.alice.address);
-      // Sanity: `msg.sender` inside createListing was the proxy, but the
-      // resolver redirects identity to the wallet — proxy address must NOT
-      // appear anywhere in publisher slots.
       expect(listing.publisher).to.not.eq(aliceProxyAddr);
-
-      // Same for `publisherToIdx`: alice (the wallet) should now have a
-      // record, the proxy should not.
       const [addrFromAlice] = await contract.connect(signers.alice).getSelfPublisherProfile();
       expect(addrFromAlice).to.eq(signers.alice.address);
     });
 
     it("Reverts with RegistryAlreadySet when OG attempts a second setBurnerRegistry (Phase 1)", async () => {
-      // `beforeEach` wired the registry already, so any further call must
-      // revert — even attempts to clear via zero, even by the OG, even with
-      // the existing address. This is the non-upgradeable anchor that
-      // forecloses the OG-key-compromise privacy-redirect attack (security
-      // remediation #2).
       await expect(
         contract.connect(signers.deployer).setBurnerRegistry(await registry.getAddress()),
       ).to.be.revertedWithCustomError(contract, "RegistryAlreadySet");
@@ -289,8 +280,6 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
     });
 
     it("setBurnerRegistry rejects zero address on a fresh deploy (InvalidBurnerRegistry)", async () => {
-      // Fresh, unwired gate — we can exercise the zero-address branch only
-      // before the one-shot fires.
       const freshFactory = (await ethers.getContractFactory(
         "FHEListingsGate",
         signers.deployer,
@@ -321,10 +310,6 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
     });
 
     it("Grants FHE ACL to the resolved wallet (cross-device recovery handle)", async () => {
-      // The contract calls `FHE.allow(keyCt, wallet)` at createListing time.
-      // We can't easily decrypt here, but we can sanity-check via the
-      // fhevm test plugin that the wallet has been granted ACL by attempting
-      // a userDecrypt-equivalent: the plugin exposes `userDecryptEuint`.
       const clearKey = 0xfeed_dead_beef_cafe_0123_4567_89ab_cdefn;
       const args = await makeArgs({ clearKey });
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
@@ -332,7 +317,6 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       const listing = await contract.listings(0);
       const handle = listing.keyCt;
 
-      // Alice (the resolved wallet) should be allowed to decrypt.
       const decrypted = await fhevm.userDecryptEuint(
         FhevmType.euint128,
         handle,
@@ -343,48 +327,453 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
     });
   });
 
-  // ==================== Stake & Trust Value ====================
-  describe("Stake & Trust Value", () => {
-    it("Allows publishers to deposit and withdraw stake", async () => {
-      await contract.connect(signers.alice).depositStake({ value: 1000n });
-      expect(await contract.publisherStake(signers.alice.address)).to.eq(1000n);
-
-      await contract.connect(signers.alice).withdrawStake(500n);
-      expect(await contract.publisherStake(signers.alice.address)).to.eq(500n);
-    });
-
-    it("Reverts if publisher tries to withdraw more than available stake", async () => {
-      await expect(
-        contract.connect(signers.alice).withdrawStake(100n),
-      ).to.be.revertedWithCustomError(contract, "InsufficientFunds");
-    });
-
-    it("Trust Value calculations correctly reflect liquid and honesty guarantees", async () => {
-      const priceCents = 100_00n; // $100
-      const courtCostWei = (5_00n + (priceCents * 3n) / 100n) * WEI_PER_CENT; // $8
-      const deterrenceWei = ((priceCents * 10n) / 100n) * WEI_PER_CENT; // $10
-
+  // ==================== Per-listing stake binding (SR1) ====================
+  describe("Per-listing stake binding", () => {
+    it("createListing seals stakedWei from msg.value and snapshots dispute costs", async () => {
+      const priceCents = 100_00n;
+      const stakeWei = courtCostWeiFor(priceCents) + deterrenceWeiFor(priceCents);
       const args = await makeArgs({
-        title: ethers.encodeBytes32String("Trust Test"),
+        title: ethers.encodeBytes32String("Stake Test"),
         priceCentsUSD: priceCents,
         copies: NumCopiesCategory.Infinite,
         releaseStrategy: ReleaseStrategy.SoftFinality,
         numCopies: 0n,
       });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stakeWei,
+      });
+
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(stakeWei);
+      expect(listing.snapshotCourtCostWei).to.eq(courtCostWeiFor(priceCents));
+      expect(listing.snapshotDeterrenceWei).to.eq(deterrenceWeiFor(priceCents));
+      expect(listing.liveEscrowCount).to.eq(0n);
+    });
+
+    it("Trust value reflects per-listing stake — covers liquid and honesty fractions", async () => {
+      const priceCents = 100_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+
+      // Listing 0: zero stake → trust = 0.
+      const args0 = await makeArgs({
+        title: ethers.encodeBytes32String("Trust 0"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args0);
+      expect(await contract.getTrustValue(0n)).to.eq(0n);
+
+      // Listing 1: stake = courtCostWei only → liquid 100%, honesty stS / (cc+dt).
+      const args1 = await makeArgs({
+        title: ethers.encodeBytes32String("Trust 1"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x2n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args1, { value: cc });
+      const liquid1 = 10000n;
+      const honesty1 = (cc * 10000n) / (cc + dt);
+      expect(await contract.getTrustValue(1n)).to.eq(liquid1 / 2n + honesty1 / 2n);
+
+      // Listing 2: full stake (cc+dt) → trust = 100%.
+      const args2 = await makeArgs({
+        title: ethers.encodeBytes32String("Trust 2"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x3n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args2, {
+        value: cc + dt,
+      });
+      expect(await contract.getTrustValue(2n)).to.eq(10000n);
+    });
+
+    // Spec §6 case 1: cross-listing isolation + reputation propagation +
+    // perfect-trust cap. Listing B uses a higher priceCentsUSD than A/C so
+    // its honesty term doesn't saturate at the cap, letting us observe the
+    // capWei boundary through trust-value arithmetic.
+    it("§6.1 — cross-listing stake is isolated; reputation propagates publisher-wide; over-stake caps", async () => {
+      const priceSmall = 100_00n; // $100 (used for A and C)
+      const priceLarge = 1000_00n; // $1000 (used for B — measurement listing)
+      const ccA = courtCostWeiFor(priceSmall);
+      const dtA = deterrenceWeiFor(priceSmall);
+      const ceilingA = ccA + dtA;
+      const ccB = courtCostWeiFor(priceLarge);
+      const dtB = deterrenceWeiFor(priceLarge);
+
+      // A: half-staked (cc only) at $100.
+      const argsA = await makeArgs({
+        title: ethers.encodeBytes32String("A"),
+        priceCentsUSD: priceSmall,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x11n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsA, {
+        value: ccA,
+      });
+      // B: zero-staked at $1000 — measurement target.
+      const argsB = await makeArgs({
+        title: ethers.encodeBytes32String("B"),
+        priceCentsUSD: priceLarge,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x22n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsB);
+
+      // Per-listing isolation: each listing reports its own bound.
+      const trustABefore = await contract.getTrustValue(0n);
+      const trustBBefore = await contract.getTrustValue(1n);
+      expect(trustABefore).to.be.gt(trustBBefore);
+      expect(trustBBefore).to.eq(0n);
+
+      // Settle a sale on A → publisherStakeOnSuccess += min(ccA, ceilingA)
+      // = ccA. Cap doesn't bind here because A is under-staked.
+      const costWeiA = priceSmall * WEI_PER_CENT;
+      await contract.connect(signers.bob).buyListing(0n, { value: costWeiA });
+      await contract.connect(signers.bob).approveDelivery(0, 10);
+
+      // B picks up the publisher-wide rn boost. honestyB doesn't saturate
+      // because B is priced at $1000 (ceiling much larger than ccA).
+      const trustBPreC = await contract.getTrustValue(1n);
+      const expectedRnAfterA = ccA;
+      const expectedHonestyAfterA = (expectedRnAfterA * 10000n) / (ccB + dtB);
+      expect(trustBPreC).to.eq(0n + expectedHonestyAfterA / 2n);
+
+      // Third sub-fixture: listing C at $100, deliberately over-staked.
+      // Approve C; assert publisherStakeOnSuccess increment caps at
+      // ceilingA, not the full overStake.
+      const overStake = ceilingA + 10n ** 14n;
+      const argsC = await makeArgs({
+        title: ethers.encodeBytes32String("C"),
+        priceCentsUSD: priceSmall,
+        copies: NumCopiesCategory.One,
+        numCopies: 1n,
+        clearKey: 0x33n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsC, {
+        value: overStake,
+      });
+      await contract.connect(signers.charlie).buyListing(2n, { value: costWeiA });
+      await contract.connect(signers.charlie).approveDelivery(1, 10);
+
+      // After C: rn = ccA + ceilingA (cap bounded, NOT ccA + overStake).
+      const trustBPostC = await contract.getTrustValue(1n);
+      const expectedRnFinal = ccA + ceilingA;
+      const expectedHonestyFinal = (expectedRnFinal * 10000n) / (ccB + dtB);
+      const cappedHonesty =
+        expectedHonestyFinal > 10000n ? 10000n : expectedHonestyFinal;
+      expect(trustBPostC).to.eq(0n + cappedHonesty / 2n);
+
+      // Cap-binding regression: if capWei were the full overStake, rn would
+      // be ccA + overStake — the trust value would diverge.
+      const wouldBeRnWithoutCap = ccA + overStake;
+      const wouldBeHonesty = (wouldBeRnWithoutCap * 10000n) / (ccB + dtB);
+      const wouldBeCappedHonesty = wouldBeHonesty > 10000n ? 10000n : wouldBeHonesty;
+      const wouldBeTrust = 0n + wouldBeCappedHonesty / 2n;
+      expect(trustBPostC).to.not.eq(wouldBeTrust);
+    });
+
+    // Spec §6 case 2 (non-delist subset): stake-drain race is mechanically
+    // impossible (no withdrawStake), and the legacy self-delist branch is
+    // gone.
+    it("§6.2 (non-delist subset) — withdrawStake removed; self-buy is now a normal buy", async () => {
+      const priceCents = 10_00n;
+      // ABI sanity: depositStake / withdrawStake / publisherStake /
+      // publisherLockedStake / escrowLockedStake must NOT appear.
+      const removed = [
+        "depositStake",
+        "withdrawStake",
+        "publisherStake",
+        "publisherLockedStake",
+        "escrowLockedStake",
+      ];
+      const fragmentNames = contract.interface.fragments
+        .map((f) => ("name" in f ? (f.name as string) : null))
+        .filter((n): n is string => n !== null);
+      for (const r of removed) {
+        expect(fragmentNames.includes(r), `expected ${r} removed from ABI`).to.eq(false);
+      }
+
+      // Self-buy: alice (the wallet) calls buyListing on her own listing.
+      // SR1 removed the auto-delist branch, so this is a normal purchase —
+      // listing moves to Sold (One-copy) with no msg.value echo refund.
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("Self"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.One,
+        numCopies: 1n,
+        clearKey: 0xa11n,
+      });
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
+      const costWei = priceCents * WEI_PER_CENT;
+      await contract.connect(signers.alice).buyListing(0n, { value: costWei });
 
-      // Before staking: Trust should be 0
-      let trust = await contract.getTrustValue(0n);
-      expect(trust).to.eq(0n);
+      const listing = await contract.listings(0n);
+      expect(listing.status).to.eq(ListingStatus.Sold);
+      expect(listing.liveEscrowCount).to.eq(1n);
 
-      // Stake bare minimum for court cost
-      await contract.connect(signers.alice).depositStake({ value: courtCostWei });
-      trust = await contract.getTrustValue(0n);
-      expect(trust).to.eq(7222n);
+      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      const [sold] = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
+      const [delisted] = await contract.getListings(SENTINEL_DELISTED_IDX, 5, false);
+      expect(unsold.length).to.eq(0);
+      expect(sold.length).to.eq(1);
+      expect(delisted.length).to.eq(0);
+    });
 
-      await contract.connect(signers.alice).depositStake({ value: deterrenceWei });
-      trust = await contract.getTrustValue(0n);
-      expect(trust).to.eq(10000n);
+    // Spec §6 case 4: sold-out residual stake refunds to publisher.
+    it("§6.4 — sold-out N-copy with honest settlements refunds residual stake to publisher", async () => {
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const stake = cc + dt;
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("N"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.N,
+        numCopies: 2n,
+        clearKey: 0x42n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+
+      const costWei = priceCents * WEI_PER_CENT;
+      const ethSigners = await ethers.getSigners();
+      const b1 = ethSigners[2];
+      const b2 = ethSigners[3];
+      await contract.connect(b1).buyListing(0n, { value: costWei });
+      await contract.connect(b2).buyListing(0n, { value: costWei });
+
+      // Listing is Sold but liveEscrowCount = 2 → no refund yet.
+      let listing = await contract.listings(0);
+      expect(listing.status).to.eq(ListingStatus.Sold);
+      expect(listing.liveEscrowCount).to.eq(2n);
+      expect(listing.stakedWei).to.eq(stake);
+
+      await contract.connect(b1).approveDelivery(0, 10);
+      // Still one escrow live → still no refund.
+      listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(1n);
+      expect(listing.stakedWei).to.eq(stake);
+
+      await contract.connect(b2).approveDelivery(1, 10);
+      // All settled → residual stake credited to publisher.
+      listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(0n);
+      expect(listing.stakedWei).to.eq(0n);
+
+      const pendingAlice = await contract.getPendingBalance(signers.alice.address);
+      // Alice's escrow refunds (costWei each, twice) + sold-out stake refund.
+      expect(pendingAlice).to.eq(costWei * 2n + stake);
+    });
+
+    // Spec §6 case 7: snapshot stability — the listing's dispute-cost
+    // snapshot is what every downstream callsite reads.
+    it("§6.7 — dispute slashes / juror payouts read snapshot fields exactly", async () => {
+      const priceCents = 50_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const stake = cc + dt;
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("Snap"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x70n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+
+      const listing = await contract.listings(0);
+      // Snapshot fields are populated at create time.
+      expect(listing.snapshotCourtCostWei).to.eq(cc);
+      expect(listing.snapshotDeterrenceWei).to.eq(dt);
+
+      const costWei = priceCents * WEI_PER_CENT;
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+
+      // Buyer raises dispute paying exactly the snapshot total.
+      const totalFee = cc + dt;
+      await contract.connect(signers.bob).raiseDispute(0, { value: totalFee });
+
+      await time.increase(3 * 24 * 60 * 60 + 10);
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+
+      // Buyer-wins fully-staked: jurors get cc, platform gets dt, buyer
+      // refund = cc + dt (full dispute-fee refund). Listing stake drained
+      // exactly to {fromStakeJurors=cc, fromStakePlatform=dt}.
+      const post = await contract.listings(0);
+      expect(post.stakedWei).to.eq(0n);
+
+      const jurorPending = await contract.getPendingBalance(signers.deployer.address);
+      expect(jurorPending).to.eq(cc);
+
+      const bobPending = await contract.getPendingBalance(signers.bob.address);
+      // Buyer received: escrow.amount (costWei) + dispute refund (cc+dt).
+      expect(bobPending).to.eq(costWei + cc + dt);
+    });
+
+    // Spec §6 case 9: three-way buyer-wins under-staked sub-fixtures.
+    describe("§6.9 — buyer-wins, varying publisher stake", () => {
+      const priceCents = 100_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const costWei = priceCents * WEI_PER_CENT;
+
+      async function setupAndRule(stakeAtCreate: bigint) {
+        const args = await makeArgs({
+          title: ethers.encodeBytes32String("9"),
+          priceCentsUSD: priceCents,
+          copies: NumCopiesCategory.Infinite,
+          numCopies: 0n,
+          clearKey: 0x90n,
+        });
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: stakeAtCreate,
+        });
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+        await contract.connect(signers.bob).raiseDispute(0, { value: cc + dt });
+        await time.increase(3 * 24 * 60 * 60 + 10);
+        const feeBefore = await ethers.provider.getBalance(contractAddress);
+        await courtContract
+          .connect(signers.deployer)
+          .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+        return { feeBefore };
+      }
+
+      it("stakedWei = 0 → jurors get cc from buyer; platform 0; buyer net loss = cc", async () => {
+        await setupAndRule(0n);
+        const post = await contract.listings(0);
+        expect(post.stakedWei).to.eq(0n);
+
+        const jurorPending = await contract.getPendingBalance(signers.deployer.address);
+        expect(jurorPending).to.eq(cc); // jurors made whole
+
+        const bobPending = await contract.getPendingBalance(signers.bob.address);
+        // Buyer refund = deterrenceWei only (gap = cc - 0 = cc) + escrow.amount.
+        expect(bobPending).to.eq(costWei + dt);
+
+        // Publisher's stake-on-loss did NOT increment because capWei = 0.
+        // (We assert this by checking trust value — rn unchanged from baseline 0.)
+        // No direct accessor; skip.
+      });
+
+      it("stakedWei = cc (partial) → jurors fully from stake; platform 0; buyer refund full", async () => {
+        await setupAndRule(cc);
+        const post = await contract.listings(0);
+        expect(post.stakedWei).to.eq(0n); // drained entirely to jurors
+
+        const jurorPending = await contract.getPendingBalance(signers.deployer.address);
+        expect(jurorPending).to.eq(cc);
+
+        const bobPending = await contract.getPendingBalance(signers.bob.address);
+        // gap = 0 → buyer refund = cc + dt.
+        expect(bobPending).to.eq(costWei + cc + dt);
+      });
+
+      it("stakedWei = cc + dt (full) → jurors cc, platform dt, buyer refund full", async () => {
+        await setupAndRule(cc + dt);
+
+        const post = await contract.listings(0);
+        expect(post.stakedWei).to.eq(0n);
+
+        const jurorPending = await contract.getPendingBalance(signers.deployer.address);
+        expect(jurorPending).to.eq(cc);
+
+        const bobPending = await contract.getPendingBalance(signers.bob.address);
+        expect(bobPending).to.eq(costWei + cc + dt);
+
+        // Platform delta: ogWithdraw should successfully drain dt.
+        // Use ogWithdraw to verify feeStoreBalanceWei == dt.
+        const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+        const tx = await contract.connect(signers.deployer).ogWithdraw();
+        const receipt = await tx.wait();
+        const gas = receipt!.gasUsed * receipt!.gasPrice;
+        const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+        expect(ogBalAfter).to.eq(ogBalBefore + dt - gas);
+      });
+    });
+
+    // Spec §6 case 10 (non-delist subset): concurrent escrow counter +
+    // mixed settlement refund accounting.
+    it("§6.10 (non-delist subset) — liveEscrowCount tracks concurrent escrows; final refund = stake - slashes", async () => {
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const stake = (cc + dt) * 3n; // enough to back all three with margin
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("10"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.N,
+        numCopies: 3n,
+        clearKey: 0x10n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+
+      const ethSigners = await ethers.getSigners();
+      const b1 = ethSigners[2];
+      const b2 = ethSigners[3];
+      const b3 = ethSigners[4];
+      const costWei = priceCents * WEI_PER_CENT;
+
+      // Three buyers — listing sells out.
+      await contract.connect(b1).buyListing(0n, { value: costWei });
+      await contract.connect(b2).buyListing(0n, { value: costWei });
+      await contract.connect(b3).buyListing(0n, { value: costWei });
+
+      let listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(3n);
+      expect(listing.stakedWei).to.eq(stake);
+      expect(listing.status).to.eq(ListingStatus.Sold);
+
+      // Raise both disputes BEFORE advancing time past their 1-day window.
+      await contract.connect(b1).raiseDispute(0, { value: cc + dt });
+      await contract.connect(b2).raiseDispute(1, { value: cc + dt });
+
+      // Advance past the 3-day vote deadline.
+      await time.increase(3 * 24 * 60 * 60 + 10);
+
+      // b1 buyer-wins → drains (cc + dt) from stake.
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 0, 1, [], [signers.deployer.address]);
+      listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(stake - (cc + dt));
+      expect(listing.liveEscrowCount).to.eq(2n);
+
+      // b2 seller-wins → no stake change.
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(1, 1, 0, [signers.deployer.address], []);
+      listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(stake - (cc + dt));
+      expect(listing.liveEscrowCount).to.eq(1n);
+
+      // b3 honestly approves (no dispute, no timing constraint).
+      await contract.connect(b3).approveDelivery(2, 10);
+
+      // Final: sold-out + liveEscrowCount=0 → residual refund to publisher.
+      listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(0n);
+      expect(listing.stakedWei).to.eq(0n);
+
+      const pendingAlice = await contract.getPendingBalance(signers.alice.address);
+      // Successful escrows (b2 dispute seller-wins + b3 approve) credit
+      // costWei each. The b1 buyer-wins drained costWei to b1, so alice
+      // does NOT receive its escrow.amount. Plus residual stake refund.
+      const residual = stake - (cc + dt);
+      expect(pendingAlice).to.eq(costWei * 2n + residual);
     });
   });
 
@@ -415,8 +804,6 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
         numCopies: 0n,
         clearKey,
       });
-      // Inner createListing reverts; assembly bubble in BurnerProxy carries
-      // the custom error back through executeBatch.
       const data = contract.interface.encodeFunctionData("createListing", args);
       await expect(
         aliceProxy
@@ -448,15 +835,13 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
     const title = ethers.encodeBytes32String("Escrow Test");
     const priceCents = 100_00n; // $100.00
     const costWei = priceCents * WEI_PER_CENT;
-    const expectedFeeCents = 100n; // 1% of $100 = $1
-    const expectedEscrowWei = (priceCents - expectedFeeCents) * WEI_PER_CENT;
 
     let courtCostWei: bigint;
     let deterrenceWei: bigint;
 
     beforeEach(async () => {
-      courtCostWei = (5_00n + (priceCents * 3n) / 100n) * WEI_PER_CENT;
-      deterrenceWei = ((priceCents * 10n) / 100n) * WEI_PER_CENT;
+      courtCostWei = courtCostWeiFor(priceCents);
+      deterrenceWei = deterrenceWeiFor(priceCents);
 
       const args = await makeArgs({
         title,
@@ -466,49 +851,47 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
         numCopies: 0n,
         clearKey: 0xdeadbeefn,
       });
-      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
-
-      await contract.connect(signers.alice).depositStake({ value: courtCostWei + deterrenceWei });
+      // Stake at create time covers full perfect-trust.
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: courtCostWei + deterrenceWei,
+      });
     });
 
-    it("Correctly deducts fee and routes remainder to escrow", async () => {
+    it("F_L_i = 0: full price routes to escrow (no fee deduction)", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const escrow = await contract.getEscrow(0);
-      expect(escrow.amount).to.eq(expectedEscrowWei);
+      expect(escrow.amount).to.eq(costWei);
       expect(escrow.status).to.eq(EscrowStatus.AwaitingBuyerDecision);
     });
 
-    it("approveDelivery correctly unlocks seller stake", async () => {
+    it("approveDelivery decrements liveEscrowCount (stake stays on Infinite listing)", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-
-      let availableStake =
-        (await contract.publisherStake(signers.alice.address)) -
-        (await contract.publisherLockedStake(signers.alice.address));
-      expect(availableStake).to.eq(0n);
+      let listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(1n);
 
       await contract.connect(signers.bob).approveDelivery(0, 10);
-
-      availableStake =
-        (await contract.publisherStake(signers.alice.address)) -
-        (await contract.publisherLockedStake(signers.alice.address));
-      expect(availableStake).to.eq(courtCostWei + deterrenceWei);
+      listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(0n);
+      // Infinite listing stays Active — no sold-out refund yet.
+      expect(listing.status).to.eq(ListingStatus.Active);
+      expect(listing.stakedWei).to.eq(courtCostWei + deterrenceWei);
     });
 
-    it("Happy path: buyer approves → seller withdraws", async () => {
+    it("Happy path: buyer approves → seller withdraws full costWei (no fee)", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await contract.connect(signers.bob).approveDelivery(0, 10);
       const pending = await contract.getPendingBalance(signers.alice.address);
-      expect(pending).to.eq(expectedEscrowWei);
+      expect(pending).to.eq(costWei);
 
       const balBefore = await ethers.provider.getBalance(signers.alice.address);
       const tx = await contract.connect(signers.alice).withdrawFromEscrow();
       const receipt = await tx.wait();
       const gas = receipt!.gasUsed * receipt!.gasPrice;
       const balAfter = await ethers.provider.getBalance(signers.alice.address);
-      expect(balAfter).to.eq(balBefore + expectedEscrowWei - gas);
+      expect(balAfter).to.eq(balBefore + costWei - gas);
     });
 
-    it("Challenge period timeout: seller claims and stake unlocked", async () => {
+    it("Challenge period timeout: seller claims; stake untouched on Infinite", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await time.increase(24 * 60 * 60 + 120);
       await contract.connect(signers.alice).claimPassedDeadline(0);
@@ -516,25 +899,16 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.ChallengePeriodEnded);
 
-      const availableStake =
-        (await contract.publisherStake(signers.alice.address)) -
-        (await contract.publisherLockedStake(signers.alice.address));
-      expect(availableStake).to.eq(courtCostWei + deterrenceWei);
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(courtCostWei + deterrenceWei);
+      expect(listing.liveEscrowCount).to.eq(0n);
     });
 
-    it("Dispute → arbitrator sides with buyer (Stake is slashed)", async () => {
+    it("Dispute → buyer wins: stake slashed; payouts symmetric (game-theory.md)", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
 
-      const extraData = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]);
-      const courtCost = await courtContract.arbitrationCost(extraData);
-      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
-      const totalCost = courtCost + deterrencePenalty;
-
+      const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
-
-      await expect(
-        contract.connect(signers.alice).withdrawStake(100n),
-      ).to.be.revertedWithCustomError(contract, "InsufficientFunds");
 
       await time.increase(3 * 24 * 60 * 60 + 10);
 
@@ -545,20 +919,22 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.DisputeEndedBuyerWon);
 
+      // Fully-staked → gap = 0; buyer refund = full courtCost + deterrence.
       const pendingBob = await contract.getPendingBalance(signers.bob.address);
-      const totalSlashWei = courtCostWei + deterrenceWei;
+      expect(pendingBob).to.eq(costWei + courtCostWei + deterrenceWei);
 
-      expect(pendingBob).to.eq(costWei + totalSlashWei + totalCost);
+      // Listing stake drained to jurors + platform (cc + dt total).
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(0n);
 
-      expect(await contract.publisherStake(signers.alice.address)).to.eq(0n);
+      // Jurors: a single juror got the full courtCost.
+      const jurorPending = await contract.getPendingBalance(signers.deployer.address);
+      expect(jurorPending).to.eq(courtCostWei);
     });
 
     it("Only admin can execute ruling", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      const extraData = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]);
-      const courtCost = await courtContract.arbitrationCost(extraData);
-      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
-      const totalCost = courtCost + deterrencePenalty;
+      const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
 
       await time.increase(3 * 24 * 60 * 60 + 10);
@@ -568,69 +944,30 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
       ).to.be.revertedWithCustomError(courtContract, "OnlyAdmin");
     });
 
-    it("Publisher delisting (One copy) removes from unsold list and bypasses escrow", async () => {
-      const args = await makeArgs({
-        title,
-        priceCentsUSD: priceCents,
-        copies: NumCopiesCategory.One,
-        releaseStrategy: ReleaseStrategy.SoftFinality,
-        numCopies: 1n,
-        clearKey: 0x123n,
-      });
-      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
-
-      // alice (the wallet) self-buys her own listing — this is direct-EOA;
-      // `buyListing` does NOT go through the proxy, and the self-buy check
-      // compares msg.sender to listing.publisher (which is now alice).
-      await contract.connect(signers.alice).buyListing(1n, { value: costWei });
-
-      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
-      const [sold] = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
-      const [delisted, delistedIdxs] = await contract.getListings(
-        SENTINEL_DELISTED_IDX,
-        5,
-        false,
-      );
-
-      expect(unsold.length).to.eq(1);
-      expect(sold.length).to.eq(0);
-      expect(delisted.length).to.eq(1);
-      expect(delistedIdxs[0]).to.eq(1n);
-
-      const listing = await contract.listings(1n);
-      expect(listing.status).to.eq(ListingStatus.Delisted);
-    });
-
-    it("Infinite copy self-buy completely delists it", async () => {
-      await contract.connect(signers.alice).buyListing(0n, { value: costWei });
-      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
-      expect(unsold.length).to.eq(0);
-
-      const [delisted, delistedIdxs] = await contract.getListings(
-        SENTINEL_DELISTED_IDX,
-        5,
-        false,
-      );
-      expect(delisted.length).to.eq(1);
-      expect(delistedIdxs[0]).to.eq(0n);
-    });
-
-    it("OG can withdraw only the fee portion", async () => {
+    it("OG can withdraw platform fees from dispute deterrence (not from successful sales)", async () => {
+      // Successful sale — no platform revenue.
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await contract.connect(signers.bob).approveDelivery(0, 10);
-
-      const contractBalBefore = await ethers.provider.getBalance(contractAddress);
-      const feeWei = expectedFeeCents * WEI_PER_CENT;
-
-      await contract.connect(signers.deployer).ogWithdraw();
-
-      const contractBalAfter = await ethers.provider.getBalance(contractAddress);
-      expect(contractBalAfter).to.eq(contractBalBefore - feeWei);
-
       await expect(contract.connect(signers.deployer).ogWithdraw()).to.be.revertedWithCustomError(
         contract,
         "FeeBalanceIs0",
       );
+
+      // Seller-wins dispute — platform gets deterrenceWei from the buyer.
+      await contract.connect(signers.charlie).buyListing(0n, { value: costWei });
+      const totalCost = courtCostWei + deterrenceWei;
+      await contract.connect(signers.charlie).raiseDispute(1, { value: totalCost });
+      await time.increase(3 * 24 * 60 * 60 + 10);
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(0, 1, 0, [signers.deployer.address], []);
+
+      const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const receipt = await tx.wait();
+      const gas = receipt!.gasUsed * receipt!.gasPrice;
+      const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+      expect(ogBalAfter).to.eq(ogBalBefore + deterrenceWei - gas);
     });
 
     it("Non-OG cannot call ogWithdraw", async () => {
@@ -653,11 +990,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
         contract.connect(signers.charlie).approveDelivery(0, 10),
       ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
 
-      const courtCost = await courtContract.arbitrationCost(
-        ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]),
-      );
-      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
-      const totalCost = courtCost + deterrencePenalty;
+      const totalCost = courtCostWei + deterrenceWei;
       await expect(
         contract.connect(signers.charlie).raiseDispute(0, { value: totalCost }),
       ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
@@ -673,11 +1006,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
     it("Cannot raise dispute after deadline", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await time.increase(24 * 60 * 60 + 120);
-      const courtCost = await courtContract.arbitrationCost(
-        ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]),
-      );
-      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
-      const totalCost = courtCost + deterrencePenalty;
+      const totalCost = courtCostWei + deterrenceWei;
       await expect(
         contract.connect(signers.bob).raiseDispute(0, { value: totalCost }),
       ).to.be.revertedWithCustomError(contract, "DisputeWindowClosed");
@@ -698,10 +1027,7 @@ describe("FHEListingsGate (M4 burner-routed createListing)", () => {
 
     it("Seller cannot withdraw escrow that belongs to buyer", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      const extraData = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [priceCents]);
-      const courtCost = await courtContract.arbitrationCost(extraData);
-      const deterrencePenalty = ((priceCents * 3n) / 100n) * WEI_PER_CENT;
-      const totalCost = courtCost + deterrencePenalty;
+      const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, { value: totalCost });
       await time.increase(3 * 24 * 60 * 60 + 10);
       await courtContract

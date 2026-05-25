@@ -10,8 +10,6 @@ import {BurnerProxy} from "./BurnerProxy.sol";
 import {BurnerRegistry} from "./BurnerRegistry.sol";
 
 contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient {
-    uint256 private constant ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000;
-
     struct Dispute {
         IArbitrable arbitrable;
         uint256 choices;
@@ -80,16 +78,16 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         burnerRegistry = BurnerRegistry(_registry);
     }
 
+    /// @notice ERC-792 cost estimator. Post-SR1 the extraData blob carries a
+    ///         wei-denominated court cost (`uint256 courtCostWei`) sealed onto
+    ///         the listing at create time. JurorCourt simply forwards that
+    ///         number so the gate and the arbitrator agree by construction —
+    ///         see STAKE_REDESIGN_SPEC.md §3.3.3 option (a).
     function arbitrationCost(
         bytes calldata _extraData
     ) public pure override returns (uint256 cost) {
         if (_extraData.length == 0) return 0;
-        uint256 priceCentsUSD = abi.decode(_extraData, (uint256));
-        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
-
-        // $5 + 3% of the listing price
-        uint256 courtCostCents = 5_00 + (priceCentsUSD * 3) / 100;
-        return courtCostCents * weiPerCent;
+        return abi.decode(_extraData, (uint256));
     }
 
     function createDispute(

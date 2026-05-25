@@ -25,19 +25,21 @@ library EscrowLib {
         address arbitrator;     // Slot 2: 20
         uint96 amount;          // Slot 2: + 12 = 32 bytes
 
-        uint96 fee;             // Slot 3: 12 bytes
-        uint96 buyerDisputeFee; // Slot 3: + 12 = 24 bytes
-        uint48 retrialDeadline; // Slot 3: + 6 = 30 bytes
+        uint96 buyerDisputeFee; // Slot 3: 12 bytes
+        uint48 retrialDeadline; // Slot 3: + 6 = 18 bytes
     }
 
-    // Master state struct stored by the main contract
+    // Master state struct stored by the main contract. The two reputation
+    // mappings track per-publisher stake-on-success / stake-on-loss under the
+    // SR1 stake-based reputation model (see STAKE_REDESIGN_SPEC.md §3.1.4 and
+    // game-theory.md §"On the workings of trust value").
     struct State {
         uint256 nextEscrowId;
         uint256 feeStoreBalanceWei;
         mapping(uint256 => Escrow) escrows;
         mapping(address => uint256) pendingWithdrawals;
-        mapping(address => uint256) publisherFeesPaid;
-        mapping(address => uint256) publisherFeesLost;
+        mapping(address => uint256) publisherStakeOnSuccess;
+        mapping(address => uint256) publisherStakeOnLoss;
     }
 
     // --- Events ---
@@ -72,7 +74,6 @@ library EscrowLib {
         address _arbitrator,
         uint64 _itemIdx,
         uint96 _amount,
-        uint96 _fee,
         uint48 _disputeWindow
     ) internal returns (uint256) {
         uint256 escrowId = self.nextEscrowId++;
@@ -83,7 +84,6 @@ library EscrowLib {
             arbitrator: _arbitrator,
             itemIdx: _itemIdx,
             amount: _amount,
-            fee: _fee,
             buyerDisputeFee: 0,
             retrialDeadline: 0,
             disputeDeadline: uint48(block.timestamp + _disputeWindow),
@@ -110,12 +110,17 @@ library EscrowLib {
         emit EscrowDisputed(_escrowId);
     }
 
-    // Buyer accepts the item early, bypassing the dispute window
+    // Buyer accepts the item early, bypassing the dispute window. `_capWei`
+    // is the per-listing perfect-trust cap supplied by `FHEListingsGate` —
+    // `min(listing.stakedWei, snapshotCourtCostWei + snapshotDeterrenceWei)`.
+    // Reputation gain on the success path is bounded by this cap so that
+    // over-staking does not farm extra reputation (spec §3.1.4).
     function approveDelivery(
         State storage self,
         uint256 _escrowId,
         address _caller,
-        uint8 rating
+        uint8 rating,
+        uint128 _capWei
     ) internal {
         require(rating < 11, InvalidRating());
         Escrow storage escrow = self.escrows[_escrowId];
@@ -124,34 +129,39 @@ library EscrowLib {
 
         escrow.status = Status.Reviewed;
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
-        self.feeStoreBalanceWei += escrow.fee;
-        self.publisherFeesPaid[escrow.seller] += escrow.fee;
+        self.publisherStakeOnSuccess[escrow.seller] += _capWei;
 
         emit EscrowCompleted(_escrowId, rating);
         emit FundsQueued(escrow.seller, escrow.amount);
     }
 
-    // Seller claims funds after deadline passes without dispute
-    function claimPassedDeadline(State storage self, uint256 _escrowId) internal {
+    // Seller claims funds after deadline passes without dispute.
+    function claimPassedDeadline(
+        State storage self,
+        uint256 _escrowId,
+        uint128 _capWei
+    ) internal {
         Escrow storage escrow = self.escrows[_escrowId];
         require(block.timestamp >= escrow.disputeDeadline, DisputeWindowStillOpen());
         require(escrow.status == Status.AwaitingBuyerDecision, InvalidState());
 
         escrow.status = Status.ChallengePeriodEnded;
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
-        self.feeStoreBalanceWei += escrow.fee;
-        self.publisherFeesPaid[escrow.seller] += escrow.fee;
+        self.publisherStakeOnSuccess[escrow.seller] += _capWei;
 
         emit EscrowCompleted(_escrowId, 255);
         emit FundsQueued(escrow.seller, escrow.amount);
     }
 
-    // Arbitrator resolves a disputed escrow
+    // Arbitrator resolves a disputed escrow. `_capWei` mirrors the
+    // explanation above; on the AwaitingRetrial branch (_ruling == 0)
+    // neither side has won, so the reputation mappings are NOT touched.
     function resolveDispute(
         State storage self,
         uint256 _escrowId,
         address _caller,
-        uint256 _ruling
+        uint256 _ruling,
+        uint128 _capWei
     ) internal returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(_caller == escrow.arbitrator, OnlyArbitrator());
@@ -173,13 +183,12 @@ library EscrowLib {
         escrow.status = buyerWon ? Status.DisputeEndedBuyerWon : Status.DisputeEndedPublisherWon;
 
         if (buyerWon) {
-            self.pendingWithdrawals[_winner] += escrow.amount + escrow.fee;
-            self.publisherFeesLost[escrow.seller] += escrow.fee;
-            emit FundsQueued(_winner, escrow.amount + escrow.fee);
+            self.pendingWithdrawals[_winner] += escrow.amount;
+            self.publisherStakeOnLoss[escrow.seller] += _capWei;
+            emit FundsQueued(_winner, escrow.amount);
         } else {
             self.pendingWithdrawals[_winner] += escrow.amount;
-            self.feeStoreBalanceWei += escrow.fee;
-            self.publisherFeesPaid[escrow.seller] += escrow.fee;
+            self.publisherStakeOnSuccess[escrow.seller] += _capWei;
             emit FundsQueued(_winner, escrow.amount);
         }
 
@@ -190,18 +199,18 @@ library EscrowLib {
 
     function forceFinalize(
         State storage self,
-        uint256 _escrowId
+        uint256 _escrowId,
+        uint128 _capWei
     ) internal returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(escrow.status == Status.AwaitingRetrial, InvalidState());
         require(block.timestamp > escrow.retrialDeadline, DisputeWindowStillOpen());
 
-        // Default to seller wins
+        // Default to seller wins.
         escrow.status = Status.DisputeEndedPublisherWon;
 
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
-        self.feeStoreBalanceWei += escrow.fee;
-        self.publisherFeesPaid[escrow.seller] += escrow.fee;
+        self.publisherStakeOnSuccess[escrow.seller] += _capWei;
 
         emit FundsQueued(escrow.seller, escrow.amount);
         emit EscrowResolved(_escrowId, escrow.seller);
@@ -209,7 +218,7 @@ library EscrowLib {
         return (escrow.buyer, escrow.seller);
     }
 
-    // Calculates and resets funds for withdrawal (Checks & Effects)
+    // Calculates and resets funds for withdrawal (Checks & Effects).
     function processWithdrawal(State storage self, address _user) internal returns (uint256) {
         uint256 amount = self.pendingWithdrawals[_user];
         require(amount > 0, NoFundsToWithdraw());

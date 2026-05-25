@@ -50,32 +50,36 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     }
 
     // prettier-ignore
-    // Listing also needs links to its public and private counterparts (arweave ids)
+    // Per-listing stake binding per STAKE_REDESIGN_SPEC.md §3.1.1. `stakedWei`
+    // replaces the publisher-wide pool (one stake per listing); the two
+    // snapshot fields freeze the dispute-cost split at create time so payouts
+    // are immune to runtime drift of ETH_PRICE_IN_USD_8_DECIMALS.
     struct Listing {
-        bytes32 title;                    // Slot 0: 32 bytes
+        bytes32 title;                       // Slot 0: 32 bytes
 
-        euint128 keyCt;                   // Slot 1: 32 bytes
+        euint128 keyCt;                      // Slot 1: 32 bytes
 
-        address publisher;                // Slot 2: 20
-        bool exists;                      // Slot 2: + 1
-        NumCopiesCategory copies;         // Slot 2: + 1
-        uint64 numCopies;                 // Slot 2: + 8
-        ReleaseStrategy releaseStrategy;  // Slot 2: + 1
-        ListingStatus status;             // Slot 2: + 1 = 32 bytes
+        address publisher;                   // Slot 2: 20
+        bool exists;                         // Slot 2: + 1
+        NumCopiesCategory copies;            // Slot 2: + 1
+        uint64 numCopies;                    // Slot 2: + 8
+        ReleaseStrategy releaseStrategy;     // Slot 2: + 1
+        ListingStatus status;                // Slot 2: + 1 = 32 bytes
 
-        uint64 blockTimestampWhenPosted;  // Slot 3: 8
-        uint64 priceCentsUSD;             // Slot 3: + 8
-        bytes12 iv;                       // Slot 3: + 12 = 28 bytes (M4: AES-GCM IV)
+        uint64 blockTimestampWhenPosted;     // Slot 3: 8
+        uint64 priceCentsUSD;                // Slot 3: + 8
+        bytes12 iv;                          // Slot 3: + 12 (M4: AES-GCM IV)
+        uint32 liveEscrowCount;              // Slot 3: + 4 = 32 bytes
 
-        // Slot 4: full 32-byte content commitment to the off-chain ANS-104
-        // bundle (manifest data-item signature hash). Binds the on-chain
-        // listing to a specific Arweave bundle.
-        bytes32 manifestId;
+        bytes32 manifestId;                  // Slot 4: ANS-104 manifest commitment
+
+        uint128 stakedWei;                   // Slot 5: 16
+        uint128 snapshotCourtCostWei;        // Slot 5: + 16 = 32 bytes
+
+        uint128 snapshotDeterrenceWei;       // Slot 6: 16 (16 bytes reserved)
     }
 
     Listing[] public listings;
-
-    uint16 private constant PERCENT_FEE_2_DECIMALS = 1_00;
 
     mapping(uint64 listingIdx => mapping(address buyer => uint64)) private buyerToBlockNumberAtSale;
     mapping(uint64 listingIdx => mapping(address buyer => bool)) private listingReleasedTo;
@@ -114,12 +118,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         `LISTING_FLOW_ROADMAP.md`.
     BurnerRegistry public burnerRegistry;
 
-    // Stake management
-    mapping(address publisher => uint256) public publisherStake;
-    mapping(address publisher => uint256) public publisherLockedStake;
-    mapping(uint256 escrowId => uint256) public escrowLockedStake;
-
     uint256 private constant ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000;
+    // Wei-denominated base court cost per STAKE_REDESIGN_SPEC.md §3.3.1 and
+    // game-theory.md §"Court tiers" (Small base). Pinned in wei so dispute
+    // payouts do not drift with a future ETH/USD oracle.
+    uint256 private constant BASE_COURT_COST_WEI = 0.0025 ether;
 
     constructor() {
         linkedListings.initialize();
@@ -182,20 +185,6 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (address(burnerRegistry) != address(0)) revert RegistryAlreadySet();
         if (_registry == address(0)) revert InvalidBurnerRegistry();
         burnerRegistry = BurnerRegistry(_registry);
-    }
-
-    function depositStake() external payable {
-        publisherStake[msg.sender] += msg.value;
-    }
-
-    function withdrawStake(uint256 amount) external nonReentrant {
-        // Must leave locked stake intact for active escrows
-        uint256 availableStake = publisherStake[msg.sender] - publisherLockedStake[msg.sender];
-        if (availableStake < amount) revert InsufficientFunds();
-
-        publisherStake[msg.sender] -= amount;
-        (bool success, ) = msg.sender.call{value: amount}("");
-        if (!success) revert PaymentFailed();
     }
 
     function ogWithdraw() public isOg nonReentrant {
@@ -272,20 +261,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // is the proxy contract itself.
         address wallet = _resolveWallet();
 
-        // NOTE:
-        // I think there's an oversight in how the publisher stake is calculated.
-        // Since it is calculated at the moment of publishing, its USD value drifts with time as Ethereum's price changes.
-        // So the courtCostWei locks the $5 which might become $2 when the purchase happens. Due to this, lets change it to add a small amount of Eth as the base court cost, like 0.0005 Eth (= $1 at $2000 / Eth; seems reasonable).
-        //
-        // Also, examine all the places (even not yet implemented) where staking or money locking happens in such a way that Ethereum's volatility can change the value at time of purchase or execution. So find other places that have pay now - get later situation. Caution needs to be exercised in such situations.
+        // Freeze dispute-cost split into the listing at create time per
+        // STAKE_REDESIGN_SPEC.md §3.3.2. BASE_COURT_COST_WEI is wei-flat;
+        // the percentage components remain price-proportional.
         uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
-        uint256 courtCostWei = (5_00 + (uint256(priceCentsUSD) * 3) / 100) * weiPerCent;
-        uint256 deterrenceWei = ((uint256(priceCentsUSD) * 10) / 100) * weiPerCent;
-        uint256 requiredStake = courtCostWei + deterrenceWei;
-
-        if (msg.value > 0) {
-            publisherStake[wallet] += msg.value;
-        }
+        uint128 courtCostWei = uint128(
+            BASE_COURT_COST_WEI + ((uint256(priceCentsUSD) * 3) / 100) * weiPerCent
+        );
+        uint128 deterrenceWei = uint128(((uint256(priceCentsUSD) * 10) / 100) * weiPerCent);
 
         euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
         FHE.allowThis(keyCt);
@@ -325,13 +308,20 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 exists: true,
                 blockTimestampWhenPosted: blockTimestampWhenPosted,
                 iv: iv,
-                manifestId: manifestId
+                liveEscrowCount: 0,
+                manifestId: manifestId,
+                stakedWei: uint128(msg.value),
+                snapshotCourtCostWei: courtCostWei,
+                snapshotDeterrenceWei: deterrenceWei
             })
         );
 
         uint64 pubIdx = publisherToIdx[wallet];
         publishers[pubIdx].listingsIdxs.push(listingIdx);
-        // NOTE: Perhaps there needs to be an additional linked listing for listings that don't fully cover the court cost (stake is less than court cost) so that cheap mass-creation of unstacked listing can't flood / spam the feed.
+        // SR1 always routes to the unsold sentinel. SR3 introduces a separate
+        // under-staked sentinel for listings where stakedWei < court +
+        // deterrence; until that lands, low-stake listings still appear in
+        // the main feed.
         linkedListings.appendToUnsold(listingIdx);
 
         emit ListingPosted(
@@ -363,23 +353,23 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (wallet == address(0)) revert BurnerNotRegistered();
     }
 
+    /// @notice Per-listing perfect-trust cap used to bound the on-chain slash
+    ///         (in `rule`) and the reputation increment (passed to EscrowLib)
+    ///         per game-theory.md §"On the workings of trust value".
+    function _capWei(Listing storage listing) internal view returns (uint128) {
+        uint256 ceiling = uint256(listing.snapshotCourtCostWei) +
+            uint256(listing.snapshotDeterrenceWei);
+        if (uint256(listing.stakedWei) < ceiling) {
+            return listing.stakedWei;
+        }
+        return uint128(ceiling);
+    }
+
     function buyListing(uint64 listingIdx) external payable nonReentrant {
         if (buyerToBlockNumberAtSale[listingIdx][msg.sender] != 0) revert SenderAlreadyBoughtIt();
 
         Listing memory listing = listings[listingIdx];
         if (listing.status != ListingStatus.Active) revert ListingIsSoldOut();
-
-        if (msg.sender == listing.publisher) {
-            listing.status = ListingStatus.Delisted;
-            linkedListings.moveToDelisted(listingIdx);
-            listings[listingIdx] = listing;
-
-            if (msg.value > 0) {
-                (bool refunded, ) = msg.sender.call{value: msg.value}("");
-                if (!refunded) revert PaymentFailed();
-            }
-            return;
-        }
 
         uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
         uint256 costWei = uint256(listing.priceCentsUSD) * weiPerCent;
@@ -401,6 +391,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             ++listing.numCopies;
         }
 
+        listing.liveEscrowCount += 1;
         listings[listingIdx] = listing;
 
         if (listing.releaseStrategy == ReleaseStrategy.SoftFinality) {
@@ -408,34 +399,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             listingReleasedTo[listingIdx][msg.sender] = true;
         }
 
-        uint256 feeCentsUSD =
-            (uint80(listing.priceCentsUSD) * uint80(PERCENT_FEE_2_DECIMALS) + 9_999) / 10_000;
-        feeCentsUSD = feeCentsUSD > 10_00 ? 10_00 : feeCentsUSD;
-        uint256 feeWei = feeCentsUSD * weiPerCent;
-
-        uint96 weiToEscrow = uint96(costWei - feeWei);
-
-        uint256 escrowId = escrowState.createEscrow(
+        // SR1: F_L_i = 0. The full price routes to escrow; platform revenue
+        // is sourced solely from dispute deterrence.
+        escrowState.createEscrow(
             msg.sender,
             listing.publisher,
             address(arbitratorContract),
             listingIdx,
-            weiToEscrow,
-            uint96(feeWei),
+            uint96(costWei),
             1 days + 1 minutes
         );
-
-        // SNAPSHOT AND LOCK STAKE FOR DISPUTE
-        uint256 courtCostWei = (5_00 + (uint256(listing.priceCentsUSD) * 3) / 100) * weiPerCent;
-        uint256 deterrenceWei = ((uint256(listing.priceCentsUSD) * 10) / 100) * weiPerCent;
-        uint256 totalSlashWei = courtCostWei + deterrenceWei;
-
-        uint256 availableStake =
-            publisherStake[listing.publisher] - publisherLockedStake[listing.publisher];
-        uint256 toLock = availableStake < totalSlashWei ? availableStake : totalSlashWei;
-
-        escrowLockedStake[escrowId] = toLock;
-        publisherLockedStake[listing.publisher] += toLock;
 
         uint256 excess = msg.value - costWei;
         if (excess > 0) {
@@ -448,16 +421,20 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
         Listing memory listing = listings[escrow.itemIdx];
 
-        bytes memory extraData = abi.encode(uint256(listing.priceCentsUSD));
-        uint256 courtCost = arbitratorContract.arbitrationCost(extraData);
-
-        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
-        uint256 deterrencePenalty = ((uint256(listing.priceCentsUSD) * 3) / 100) * weiPerCent;
-        uint256 totalCost = courtCost + deterrencePenalty;
+        // Buyer pays exactly what the publisher staked at create time. The
+        // symmetric design in game-theory.md eliminates the drift surface and
+        // the 3%/10% asymmetry of the pre-SR1 contract.
+        uint256 totalCost = uint256(listing.snapshotCourtCostWei) +
+            uint256(listing.snapshotDeterrenceWei);
 
         if (msg.value < totalCost) revert InsufficientFunds();
 
-        // Using natively determined extraData avoids price spoofing attacks
+        // JurorCourt reads the wei-denominated court cost directly out of
+        // extraData (option (a) in STAKE_REDESIGN_SPEC.md §3.3.3) so the two
+        // sides agree by construction — no redundant arbitrationCost
+        // pre-check needed here.
+        bytes memory extraData = abi.encode(uint256(listing.snapshotCourtCostWei));
+
         escrowState.raiseDispute(escrowId, msg.sender, uint96(totalCost));
 
         uint256 disputeID = arbitratorContract.createDispute(2, extraData);
@@ -481,21 +458,40 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     }
 
     function approveDelivery(uint256 escrowId, uint8 rating) external {
-        escrowState.approveDelivery(escrowId, msg.sender, rating);
+        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
+        Listing storage listing = listings[escrow.itemIdx];
+        uint128 cap = _capWei(listing);
+        escrowState.approveDelivery(escrowId, msg.sender, rating, cap);
         _unlockStake(escrowId);
     }
 
     function claimPassedDeadline(uint256 escrowId) external {
-        escrowState.claimPassedDeadline(escrowId);
+        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
+        Listing storage listing = listings[escrow.itemIdx];
+        uint128 cap = _capWei(listing);
+        escrowState.claimPassedDeadline(escrowId, cap);
         _unlockStake(escrowId);
     }
 
+    /// @notice Settle the per-listing escrow counter. On the last in-flight
+    ///         escrow of a Sold listing, refunds whatever survived `rule`'s
+    ///         buyer-wins slash to the publisher's pendingWithdrawals (the
+    ///         sold-out refund path per spec §3.1.6).
     function _unlockStake(uint256 escrowId) internal {
-        uint256 locked = escrowLockedStake[escrowId];
-        if (locked > 0) {
-            address seller = escrowState.escrows[escrowId].seller;
-            publisherLockedStake[seller] -= locked;
-            escrowLockedStake[escrowId] = 0;
+        EscrowLib.Escrow storage escrow = escrowState.escrows[escrowId];
+        Listing storage listing = listings[escrow.itemIdx];
+
+        if (listing.liveEscrowCount > 0) {
+            listing.liveEscrowCount -= 1;
+        }
+
+        if (
+            listing.status == ListingStatus.Sold &&
+            listing.liveEscrowCount == 0 &&
+            listing.stakedWei > 0
+        ) {
+            escrowState.pendingWithdrawals[listing.publisher] += listing.stakedWei;
+            listing.stakedWei = 0;
         }
     }
 
@@ -503,7 +499,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (msg.sender != address(arbitratorContract)) revert CallerNotArbitrator();
         uint256 escrowId = disputeToEscrow[_disputeID];
 
-        (address buyer, address seller) = escrowState.resolveDispute(escrowId, msg.sender, _ruling);
+        // Snapshot the listing fields up front; resolveDispute may flip the
+        // escrow to AwaitingRetrial in which case we short-circuit before
+        // touching stake / payouts.
+        EscrowLib.Escrow memory escrowPre = escrowState.escrows[escrowId];
+        Listing storage listing = listings[escrowPre.itemIdx];
+        uint128 cap = _capWei(listing);
+
+        (address buyer, ) = escrowState.resolveDispute(escrowId, msg.sender, _ruling, cap);
 
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
         if (escrow.status == EscrowLib.Status.AwaitingRetrial) {
@@ -511,70 +514,87 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             return;
         }
 
-        Listing memory listing = listings[escrow.itemIdx];
-        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
-        uint256 courtCostWei = (5_00 + (uint256(listing.priceCentsUSD) * 3) / 100) * weiPerCent;
+        uint256 courtCostWei = uint256(listing.snapshotCourtCostWei);
+        uint256 deterrenceWei = uint256(listing.snapshotDeterrenceWei);
 
-        // Retrieve jurors
         (address[] memory majority, ) = IJurorCourt(address(arbitratorContract)).getJurorPayoutData(
             _disputeID
         );
 
-        // Payout jurors from the buyerDisputeFee / courtCost
-        if (majority.length > 0) {
-            uint256 payoutPerJuror = courtCostWei / majority.length;
-            for (uint i = 0; i < majority.length; i++) {
-                escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
-            }
-        } else {
-            // No majority? Refund to system fee balance
-            escrowState.feeStoreBalanceWei += courtCostWei;
-        }
-
-        uint256 deterrenceWeiBuyerPaid = escrow.buyerDisputeFee - courtCostWei;
-        uint256 locked = escrowLockedStake[escrowId]; // seller's staked amount
-
         if (_ruling == 2) {
-            // Buyer won
-            if (locked > 0) {
-                // Free it up internally and slash it
-                publisherLockedStake[seller] -= locked;
-                publisherStake[seller] -= locked;
-                escrowLockedStake[escrowId] = 0;
+            // BUYER WINS (publisher loses) — game-theory.md §"Payouts".
+            // Jurors receive snapshotCourtCostWei IN FULL regardless of
+            // publisher stake. When the publisher is under-staked, the
+            // buyer's pre-paid courtCost portion of buyerDisputeFee plugs the
+            // gap — that gap is what the buyer "loses" on an under-staked
+            // win per game-theory.md.
+            uint256 fromStakeJurors = courtCostWei > uint256(listing.stakedWei)
+                ? uint256(listing.stakedWei)
+                : courtCostWei;
+            uint256 buyerCourtCostGap = courtCostWei - fromStakeJurors;
+            uint256 stakeLeftAfterJurors = uint256(listing.stakedWei) - fromStakeJurors;
+            uint256 fromStakePlatform = stakeLeftAfterJurors > deterrenceWei
+                ? deterrenceWei
+                : stakeLeftAfterJurors;
+            listing.stakedWei -= uint128(fromStakeJurors + fromStakePlatform);
 
-                // Credit slashed amount to buyer
-                escrowState.pendingWithdrawals[buyer] += locked;
+            // Jurors paid the full courtCostWei (stake-funded + buyer-funded
+            // gap). Per-juror split is computed from courtCostWei, not from
+            // the stake-funded portion.
+            if (majority.length > 0) {
+                uint256 payoutPerJuror = courtCostWei / majority.length;
+                for (uint i = 0; i < majority.length; i++) {
+                    escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
+                }
+            } else {
+                escrowState.feeStoreBalanceWei += courtCostWei;
             }
-            // Refund buyer their dispute fee
-            escrowState.pendingWithdrawals[buyer] += escrow.buyerDisputeFee;
-        } else {
-            // Seller won
-            // Free seller's stake
-            _unlockStake(escrowId);
+            // Platform takes only what the publisher's stake covered beyond
+            // jurors' make-whole. The buyer's deterrenceWei never routes to
+            // the platform on buyer-wins (symmetry invariant in
+            // game-theory.md).
+            escrowState.feeStoreBalanceWei += fromStakePlatform;
 
-            // Seller also gets the buyer's deterrence penalty
-            escrowState.pendingWithdrawals[seller] += deterrenceWeiBuyerPaid;
+            // Buyer refund = full deterrenceWei + (courtCostWei - gap).
+            // Under-staked publishers shrink this refund by buyerCourtCostGap.
+            uint256 buyerRefund = deterrenceWei + (courtCostWei - buyerCourtCostGap);
+            escrowState.pendingWithdrawals[buyer] += buyerRefund;
+        } else {
+            // SELLER WINS (buyer loses) — game-theory.md §"Payouts".
+            // listing.stakedWei untouched. Buyer's buyerDisputeFee is
+            // forfeit, split: courtCostWei to jurors, deterrenceWei to
+            // platform. No party-to-party transfer.
+            if (majority.length > 0) {
+                uint256 payoutPerJuror = courtCostWei / majority.length;
+                for (uint i = 0; i < majority.length; i++) {
+                    escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
+                }
+            } else {
+                escrowState.feeStoreBalanceWei += courtCostWei;
+            }
+            escrowState.feeStoreBalanceWei += deterrenceWei;
         }
+
+        _unlockStake(escrowId);
 
         emit Ruling(arbitratorContract, _disputeID, _ruling);
     }
 
     function triggerDefaultFinalization(uint256 escrowId) external {
-        (, address seller) = escrowState.forceFinalize(escrowId);
+        EscrowLib.Escrow memory escrowPre = escrowState.escrows[escrowId];
+        Listing storage listing = listings[escrowPre.itemIdx];
+        uint128 cap = _capWei(listing);
+
+        escrowState.forceFinalize(escrowId, cap);
 
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
-        Listing memory listing = listings[escrow.itemIdx];
-        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
-        uint256 courtCostWei = (5_00 + (uint256(listing.priceCentsUSD) * 3) / 100) * weiPerCent;
 
-        uint256 deterrenceWeiBuyerPaid = escrow.buyerDisputeFee - courtCostWei;
+        // Buyer abandoned the dispute (retrial / tie-appeal window expired
+        // with no further action) → entire buyerDisputeFee flows to platform.
+        // listing.stakedWei untouched. See game-theory.md.
+        escrowState.feeStoreBalanceWei += uint256(escrow.buyerDisputeFee);
 
         _unlockStake(escrowId);
-        escrowState.pendingWithdrawals[seller] += deterrenceWeiBuyerPaid;
-
-        // Optionally slash non-participating jurors here... (Skipped for simplicity, fee goes to system)
-        escrowState.feeStoreBalanceWei += courtCostWei;
-
         emit Ruling(arbitratorContract, 0, 1);
     }
 
@@ -582,21 +602,22 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         Listing memory listing = listings[listingIdx];
         address publisher = listing.publisher;
 
-        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        uint256 courtCostWei = uint256(listing.snapshotCourtCostWei);
+        uint256 deterrenceWei = uint256(listing.snapshotDeterrenceWei);
 
-        uint256 priceCentsUSD = listing.priceCentsUSD;
-        uint256 courtCostWei = (5_00 + (priceCentsUSD * 3) / 100) * weiPerCent;
-        uint256 deterrenceWei = ((priceCentsUSD * 10) / 100) * weiPerCent;
+        // Per-listing stake (no publisher-wide pool).
+        uint256 stS = uint256(listing.stakedWei);
 
-        // Use available, un-engaged stake exclusively
-        uint256 stS = publisherStake[publisher] - publisherLockedStake[publisher];
+        uint256 stakeOnSuccess = escrowState.publisherStakeOnSuccess[publisher];
+        uint256 stakeOnLoss = escrowState.publisherStakeOnLoss[publisher];
 
-        uint256 feesPaid = escrowState.publisherFeesPaid[publisher];
-        uint256 feesLost = escrowState.publisherFeesLost[publisher];
-
+        // R_n is publisher-level: reputation built on settled deals (capped
+        // at per-listing perfect-trust on each contribution) and reduced by
+        // 10× the on-loss stake (game-theory.md §"On the workings of trust
+        // value").
         uint256 rn = 0;
-        if (feesPaid > 10 * feesLost) {
-            rn = feesPaid - 10 * feesLost;
+        if (stakeOnSuccess > 10 * stakeOnLoss) {
+            rn = stakeOnSuccess - 10 * stakeOnLoss;
         }
 
         uint256 liquidGuarantee;
