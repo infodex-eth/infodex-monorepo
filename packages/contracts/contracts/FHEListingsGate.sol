@@ -326,11 +326,15 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         uint64 pubIdx = publisherToIdx[wallet];
         publishers[pubIdx].listingsIdxs.push(listingIdx);
-        // SR1 always routes to the unsold sentinel. SR3 introduces a separate
-        // under-staked sentinel for listings where stakedWei < court +
-        // deterrence; until that lands, low-stake listings still appear in
-        // the main feed.
-        linkedListings.appendToUnsold(listingIdx);
+        // SR3 (STAKE_REDESIGN_SPEC.md §3.4): under-funded listings land in a
+        // dedicated sentinel so buyers paginating the default feed
+        // (`getListings(0, …)`) never see them. The contract surface is
+        // exposed but v1 frontend does not render the spam tier.
+        if (uint256(msg.value) >= uint256(courtCostWei) + uint256(deterrenceWei)) {
+            linkedListings.appendToUnsold(listingIdx);
+        } else {
+            linkedListings.appendToUnderStaked(listingIdx);
+        }
 
         emit ListingPosted(
             wallet,
@@ -377,11 +381,21 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         Callable by anyone — a top-up only raises the buyer-visible
     ///         guarantee (spec §3.2). Active-only per spec §7 Q1 (top-up on
     ///         Sold listings would muddle the sold-out refund accounting in
-    ///         `_unlockStake`).
+    ///         `_unlockStake`). SR3: a top-up that pushes an under-staked
+    ///         listing past `snapshotCourtCostWei + snapshotDeterrenceWei`
+    ///         promotes the node from sentinel 3 to sentinel 0.
     function topUpStake(uint64 listingIdx) external payable {
         Listing storage listing = listings[listingIdx];
         if (listing.status != ListingStatus.Active) revert ListingIsSoldOut();
-        listing.stakedWei += uint128(msg.value);
+        uint128 stakeBefore = listing.stakedWei;
+        uint128 stakeAfter = stakeBefore + uint128(msg.value);
+        listing.stakedWei = stakeAfter;
+
+        uint256 threshold = uint256(listing.snapshotCourtCostWei) +
+            uint256(listing.snapshotDeterrenceWei);
+        if (uint256(stakeBefore) < threshold && uint256(stakeAfter) >= threshold) {
+            linkedListings.moveToFullyStaked(listingIdx);
+        }
     }
 
     /// @notice Delist an Active listing owned by the caller's resolved wallet.
@@ -728,7 +742,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     /// @notice Fetches a page of listings via the doubly-linked list, paired with
     ///         their array indices so callers can feed `listingIdx` into `buyListing`.
-    /// @param nodeIdxStart The starting node index (typically a sentinel: 0 unsold, 1 sold, 2 delisted).
+    /// @param nodeIdxStart The starting node index (typically a sentinel: 0 unsold, 1 sold, 2 delisted, 3 under-staked active).
     /// @param cnt Maximum number of listings to return (capped at MAX_LISTINGS_IN_FETCH).
     /// @param isSearchDirectionPast If true, walks `prev` (newest-first when starting from a sentinel head);
     ///                              if false, walks `next` (oldest-first).
@@ -751,7 +765,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint16 actualCount = 0;
 
         if (isSearchDirectionPast) {
-            for (uint16 i = 0; i < cnt && currNode.prev > 2; ++i) {
+            for (uint16 i = 0; i < cnt && currNode.prev > 3; ++i) {
                 uint64 li = DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.prev);
                 tempRes[actualCount] = listings[li];
                 tempIdxs[actualCount] = li;
@@ -759,7 +773,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 actualCount++;
             }
         } else {
-            for (uint16 i = 0; i < cnt && currNode.next > 2; ++i) {
+            for (uint16 i = 0; i < cnt && currNode.next > 3; ++i) {
                 uint64 li = DoublyLinkedListingsLib.getListingIdxFromNodeIdx(currNode.next);
                 tempRes[actualCount] = listings[li];
                 tempIdxs[actualCount] = li;

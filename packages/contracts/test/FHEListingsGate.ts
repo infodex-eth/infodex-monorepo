@@ -69,6 +69,8 @@ const BASE_COURT_COST_WEI = 25n * 10n ** 14n; // 0.0025 ether
 const SENTINEL_UNSOLD_IDX = 0n;
 const SENTINEL_SOLD_IDX = 1n;
 const SENTINEL_DELISTED_IDX = 2n;
+// SR3 — STAKE_REDESIGN_SPEC.md §3.4.
+const SENTINEL_UNDERSTAKED_IDX = 3n;
 
 function courtCostWeiFor(priceCents: bigint): bigint {
   return BASE_COURT_COST_WEI + ((priceCents * 3n) / 100n) * WEI_PER_CENT;
@@ -954,6 +956,88 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       ).to.be.revertedWithCustomError(contract, "ListingIsSoldOut");
     });
 
+    // Spec §6 case 8: spam-tier routing. Under-staked listings land in
+    // sentinel 3 (STAKE_REDESIGN_SPEC.md §3.4); the main feed
+    // `getListings(0, …)` does not surface them. A `topUpStake` that crosses
+    // the perfect-trust threshold promotes the node out of sentinel 3.
+    it("§6.8 — under-staked routing + topUp promotion to sentinel 0", async () => {
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const threshold = cc + dt;
+
+      // Fully-staked listing — must land in sentinel 0.
+      const argsFull = await makeArgs({
+        title: ethers.encodeBytes32String("Full"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x81n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsFull, {
+        value: threshold,
+      });
+
+      // Zero-staked listing — must land in sentinel 3.
+      const argsSpam = await makeArgs({
+        title: ethers.encodeBytes32String("Spam"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x82n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsSpam);
+
+      // Default feed: only the fully-staked listing.
+      {
+        const [unsold, unsoldIdxs] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+        expect(unsold.length).to.eq(1);
+        expect(unsoldIdxs[0]).to.eq(0n);
+        const [underStaked, underStakedIdxs] = await contract.getListings(
+          SENTINEL_UNDERSTAKED_IDX,
+          5,
+          false,
+        );
+        expect(underStaked.length).to.eq(1);
+        expect(underStakedIdxs[0]).to.eq(1n);
+      }
+
+      // Partial top-up below the threshold leaves the listing in sentinel 3.
+      await contract.connect(signers.bob).topUpStake(1n, { value: cc });
+      {
+        const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+        expect(unsold.length).to.eq(1);
+        const [underStaked, underStakedIdxs] = await contract.getListings(
+          SENTINEL_UNDERSTAKED_IDX,
+          5,
+          false,
+        );
+        expect(underStaked.length).to.eq(1);
+        expect(underStakedIdxs[0]).to.eq(1n);
+        const listing = await contract.listings(1);
+        expect(listing.stakedWei).to.eq(cc);
+      }
+
+      // Second top-up crosses the threshold → promotion to sentinel 0.
+      await contract.connect(signers.charlie).topUpStake(1n, { value: dt });
+      {
+        const [unsold, unsoldIdxs] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+        expect(unsold.length).to.eq(2);
+        // Linked-list order: fully-staked listing (idx 0) was appended first;
+        // the promoted listing (idx 1) is now the unsold tail.
+        expect(unsoldIdxs[0]).to.eq(0n);
+        expect(unsoldIdxs[1]).to.eq(1n);
+        const [underStaked] = await contract.getListings(SENTINEL_UNDERSTAKED_IDX, 5, false);
+        expect(underStaked.length).to.eq(0);
+        const listing = await contract.listings(1);
+        expect(listing.stakedWei).to.eq(threshold);
+      }
+
+      // Subsequent top-ups on the already-promoted listing must not re-call
+      // moveToFullyStaked (would revert ListingNodeWrongList).
+      await expect(contract.connect(signers.bob).topUpStake(1n, { value: 1n })).to.not.be.reverted;
+    });
+
     // Spec §6 case 10 partial-sale sub-fixture: N-copy with unsold copies
     // remaining, all escrows settled, liveEscrowCount == 0 and status still
     // Active. delistListing succeeds and the gate is the liveEscrowCount,
@@ -1404,16 +1488,23 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
   // ==================== Fetching (Linked List) ====================
   describe("Fetching Listings", () => {
     beforeEach(async () => {
+      // Post-SR3 routing: under-funded listings land in sentinel 3, not 0.
+      // This suite asserts default-feed (sentinel 0) traversal, so the
+      // listings must be funded at or above the perfect-trust threshold.
+      const priceCents = 10_00n;
+      const fullStake = courtCostWeiFor(priceCents) + deterrenceWeiFor(priceCents);
       for (let i = 0; i < 3; i++) {
         const args = await makeArgs({
           title: ethers.encodeBytes32String(`Listing ${i}`),
-          priceCentsUSD: 10_00n,
+          priceCentsUSD: priceCents,
           copies: NumCopiesCategory.One,
           releaseStrategy: ReleaseStrategy.SoftFinality,
           numCopies: 1n,
           clearKey: 0x1n,
         });
-        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: fullStake,
+        });
       }
     });
 

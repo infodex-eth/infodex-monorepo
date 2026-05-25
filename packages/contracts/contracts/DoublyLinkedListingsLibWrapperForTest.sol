@@ -17,7 +17,19 @@ contract MockDoublyLinkedListings {
         list.appendToUnsold(listingIdx);
     }
 
+    function appendUnderStakedNode(uint64 listingIdx) external {
+        list.appendToUnderStaked(listingIdx);
+    }
+
     function removeNode(uint64 listingIdx) external {
         list.moveToSold(listingIdx);
+    }
+
+    function delistNode(uint64 listingIdx) external {
+        list.moveToDelisted(listingIdx);
+    }
+
+    function promoteNode(uint64 listingIdx) external {
+        list.moveToFullyStaked(listingIdx);
     }
 }
