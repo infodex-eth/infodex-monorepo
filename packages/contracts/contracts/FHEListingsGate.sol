@@ -163,6 +163,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         to `bytes32(0)`. The on-chain commitment to the off-chain
     ///         bundle is mandatory.
     error InvalidManifestId();
+    /// @notice Reverted by `delistListing` when the resolved wallet behind
+    ///         `msg.sender` does not match `listing.publisher`. Only the
+    ///         original publisher's burner proxy can delist.
+    error NotPublisher();
+    /// @notice Reverted by `delistListing` when the listing still has at least
+    ///         one in-flight escrow. Per spec §3.2 a buyer mid-purchase must
+    ///         not have the seller's stake yanked out from under them.
+    error HasLiveEscrows();
 
     modifier isOg() {
         if (publisherToIdx[msg.sender] != 1) revert NotOg();
@@ -363,6 +371,43 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             return listing.stakedWei;
         }
         return uint128(ceiling);
+    }
+
+    /// @notice Add `msg.value` to the per-listing stake on an Active listing.
+    ///         Callable by anyone — a top-up only raises the buyer-visible
+    ///         guarantee (spec §3.2). Active-only per spec §7 Q1 (top-up on
+    ///         Sold listings would muddle the sold-out refund accounting in
+    ///         `_unlockStake`).
+    function topUpStake(uint64 listingIdx) external payable {
+        Listing storage listing = listings[listingIdx];
+        if (listing.status != ListingStatus.Active) revert ListingIsSoldOut();
+        listing.stakedWei += uint128(msg.value);
+    }
+
+    /// @notice Delist an Active listing owned by the caller's resolved wallet.
+    ///         Reverts when `liveEscrowCount > 0` so buyers mid-purchase keep
+    ///         their guarantee. Refunds `stakedWei` directly to `msg.sender`
+    ///         via a low-level `.call` so the bundled
+    ///         `BurnerProxy.executeBatch([delistListing, createListing])` flow
+    ///         can fund the new listing from the proxy's intermediate balance
+    ///         (spec §3.2.1 — the single wallet-only-payout-invariant
+    ///         exception alongside the buyer-wins/sold-out paths that use
+    ///         pendingWithdrawals).
+    function delistListing(uint64 listingIdx) external nonReentrant {
+        Listing storage listing = listings[listingIdx];
+        address wallet = _resolveWallet();
+        if (wallet != listing.publisher) revert NotPublisher();
+        if (listing.liveEscrowCount > 0) revert HasLiveEscrows();
+
+        uint128 stake = listing.stakedWei;
+        listing.stakedWei = 0;
+        listing.status = ListingStatus.Delisted;
+        linkedListings.moveToDelisted(listingIdx);
+
+        if (stake > 0) {
+            (bool refunded, ) = msg.sender.call{value: stake}("");
+            if (!refunded) revert PaymentFailed();
+        }
     }
 
     function buyListing(uint64 listingIdx) external payable nonReentrant {

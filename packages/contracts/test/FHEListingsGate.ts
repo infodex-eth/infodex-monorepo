@@ -775,6 +775,244 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const residual = stake - (cc + dt);
       expect(pendingAlice).to.eq(costWei * 2n + residual);
     });
+
+    // Spec §6 case 3: delistListing access control + liveEscrowCount gate.
+    it("§6.3 — delistListing reverts NotPublisher / HasLiveEscrows; happy path refunds to proxy", async () => {
+      const ethSigners = await ethers.getSigners();
+      // Bob's burner — distinct from aliceBurner (ethSigners[15]); indices
+      // 16+ are unallocated by the other test fixtures.
+      const bobBurner = ethSigners[16];
+      const { proxy: bobProxy } = await setupBurnerProxy(
+        registry,
+        factory,
+        signers.bob,
+        bobBurner,
+      );
+
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const stake = cc + dt;
+
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("Delist"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0xd3n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+
+      // (a) Non-publisher proxy → NotPublisher.
+      const delistData = contract.interface.encodeFunctionData("delistListing", [0n]);
+      await expect(
+        bobProxy
+          .connect(bobBurner)
+          .executeBatch([{ to: contractAddress, value: 0n, data: delistData }]),
+      ).to.be.revertedWithCustomError(contract, "NotPublisher");
+
+      // (b) With one outstanding escrow, alice's proxy → HasLiveEscrows.
+      const costWei = priceCents * WEI_PER_CENT;
+      await contract.connect(signers.charlie).buyListing(0n, { value: costWei });
+      await expect(
+        aliceProxy
+          .connect(signers.aliceBurner)
+          .executeBatch([{ to: contractAddress, value: 0n, data: delistData }]),
+      ).to.be.revertedWithCustomError(contract, "HasLiveEscrows");
+
+      // Settle the escrow honestly so liveEscrowCount returns to 0.
+      await contract.connect(signers.charlie).approveDelivery(0, 10);
+      let listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(0n);
+
+      // (c) Happy path: refund lands on the proxy directly (the one
+      // wallet-only-payout-invariant exception that enables the bundled
+      // delist+create flow per spec §3.2.1).
+      const proxyBalBefore = await ethers.provider.getBalance(aliceProxyAddr);
+      await aliceProxy
+        .connect(signers.aliceBurner)
+        .executeBatch([{ to: contractAddress, value: 0n, data: delistData }]);
+      const proxyBalAfter = await ethers.provider.getBalance(aliceProxyAddr);
+      expect(proxyBalAfter - proxyBalBefore).to.eq(stake);
+
+      listing = await contract.listings(0);
+      expect(listing.status).to.eq(ListingStatus.Delisted);
+      expect(listing.stakedWei).to.eq(0n);
+
+      // Linked-list moved to the delisted sentinel.
+      const [delisted] = await contract.getListings(SENTINEL_DELISTED_IDX, 5, false);
+      expect(delisted.length).to.eq(1);
+      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      expect(unsold.length).to.eq(0);
+    });
+
+    // Spec §6 case 5: bundled delist + create via BurnerProxy.executeBatch.
+    it("§6.5 — bundled delist+relist atomically replaces stake; excess lands in proxy", async () => {
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const oldStake = cc;
+      const newStake = cc + dt;
+      const extraExcess = 12_345n;
+
+      // Original listing — single copy so the new listing's idx is 1.
+      const argsOld = await makeArgs({
+        title: ethers.encodeBytes32String("Old"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.One,
+        numCopies: 1n,
+        clearKey: 0x51n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsOld, {
+        value: oldStake,
+      });
+
+      // Bundle: delistListing(0) + createListing(new) with sub-call value =
+      // newStake. Outer msg.value = (newStake - oldStake) + extraExcess so
+      // the proxy retains exactly extraExcess after the create draws newStake.
+      const argsNew = await makeArgs({
+        title: ethers.encodeBytes32String("New"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.One,
+        numCopies: 1n,
+        clearKey: 0x52n,
+      });
+      const delistData = contract.interface.encodeFunctionData("delistListing", [0n]);
+      const createData = contract.interface.encodeFunctionData("createListing", argsNew);
+      const outerValue = newStake - oldStake + extraExcess;
+
+      const proxyBalBefore = await ethers.provider.getBalance(aliceProxyAddr);
+      await aliceProxy.connect(signers.aliceBurner).executeBatch(
+        [
+          { to: contractAddress, value: 0n, data: delistData },
+          { to: contractAddress, value: newStake, data: createData },
+        ],
+        { value: outerValue },
+      );
+      const proxyBalAfter = await ethers.provider.getBalance(aliceProxyAddr);
+
+      const oldListing = await contract.listings(0);
+      expect(oldListing.status).to.eq(ListingStatus.Delisted);
+      expect(oldListing.stakedWei).to.eq(0n);
+
+      const newListing = await contract.listings(1);
+      expect(newListing.status).to.eq(ListingStatus.Active);
+      expect(newListing.stakedWei).to.eq(newStake);
+
+      // Net proxy delta = extraExcess (refund of oldStake + outer msg.value -
+      // newStake consumed by create).
+      expect(proxyBalAfter - proxyBalBefore).to.eq(extraExcess);
+    });
+
+    // Spec §6 case 6 (SR2 scope — sentinel-promotion is SR3): anyone can
+    // topUpStake; Active-only gate.
+    it("§6.6 — topUpStake adds msg.value from any caller; Active-only", async () => {
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const initialStake = cc;
+
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("Top"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x60n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: initialStake,
+      });
+
+      // Arbitrary caller #1 (bob — not publisher) tops up.
+      await contract.connect(signers.bob).topUpStake(0n, { value: dt });
+      let listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(initialStake + dt);
+
+      // Arbitrary caller #2 (charlie) tops up again.
+      const extra = 10n ** 14n;
+      await contract.connect(signers.charlie).topUpStake(0n, { value: extra });
+      listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(initialStake + dt + extra);
+
+      // Active-only: sell out a One-copy listing and confirm topUp reverts.
+      const argsOne = await makeArgs({
+        title: ethers.encodeBytes32String("One"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.One,
+        numCopies: 1n,
+        clearKey: 0x61n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsOne, {
+        value: initialStake,
+      });
+      const costWei = priceCents * WEI_PER_CENT;
+      await contract.connect(signers.bob).buyListing(1n, { value: costWei });
+      await expect(
+        contract.connect(signers.charlie).topUpStake(1n, { value: 1n }),
+      ).to.be.revertedWithCustomError(contract, "ListingIsSoldOut");
+    });
+
+    // Spec §6 case 10 partial-sale sub-fixture: N-copy with unsold copies
+    // remaining, all escrows settled, liveEscrowCount == 0 and status still
+    // Active. delistListing succeeds and the gate is the liveEscrowCount,
+    // not the numCopies / status.
+    it("§6.10 (partial-sale sub-fixture) — delistListing on partially-sold Active listing refunds residual stake", async () => {
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const stake = cc + dt;
+
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("5"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.N,
+        numCopies: 5n,
+        clearKey: 0xa0n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+
+      const ethSigners = await ethers.getSigners();
+      const b1 = ethSigners[2];
+      const b2 = ethSigners[3];
+      const b3 = ethSigners[4];
+      const costWei = priceCents * WEI_PER_CENT;
+
+      await contract.connect(b1).buyListing(0n, { value: costWei });
+      await contract.connect(b2).buyListing(0n, { value: costWei });
+      await contract.connect(b3).buyListing(0n, { value: costWei });
+
+      await contract.connect(b1).approveDelivery(0, 10);
+      await contract.connect(b2).approveDelivery(1, 10);
+      await contract.connect(b3).approveDelivery(2, 10);
+
+      let listing = await contract.listings(0);
+      expect(listing.liveEscrowCount).to.eq(0n);
+      expect(listing.status).to.eq(ListingStatus.Active); // 2 copies left
+      expect(listing.numCopies).to.eq(2n);
+      expect(listing.stakedWei).to.eq(stake);
+
+      const delistData = contract.interface.encodeFunctionData("delistListing", [0n]);
+      const proxyBalBefore = await ethers.provider.getBalance(aliceProxyAddr);
+      await aliceProxy
+        .connect(signers.aliceBurner)
+        .executeBatch([{ to: contractAddress, value: 0n, data: delistData }]);
+      const proxyBalAfter = await ethers.provider.getBalance(aliceProxyAddr);
+      expect(proxyBalAfter - proxyBalBefore).to.eq(stake);
+
+      listing = await contract.listings(0);
+      expect(listing.status).to.eq(ListingStatus.Delisted);
+      expect(listing.stakedWei).to.eq(0n);
+
+      // Subsequent buyListing reverts ListingIsSoldOut.
+      const newBuyer = ethSigners[5];
+      await expect(
+        contract.connect(newBuyer).buyListing(0n, { value: costWei }),
+      ).to.be.revertedWithCustomError(contract, "ListingIsSoldOut");
+    });
   });
 
   // ==================== Listing Creation & Fees ====================
