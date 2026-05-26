@@ -1,20 +1,21 @@
-// Publish-page burner-gate placeholder for M2.
+// Publish-page burner gate (M13).
 //
-// In M2 this gate is intentionally non-blocking: it surfaces the same
-// `DeriveBurnerButton` rendered in the connect-wallet modal so users on
-// the publish page can derive without backtracking. M13 promotes it
-// into an overlay that disables the form until a burner is cached.
+// Form-disabling overlay rendered as a sibling to the publish form. The
+// page wraps the form in a `<div class="relative">` and renders this
+// component absolutely-positioned on top — when the gate is "blocking"
+// the user cannot interact with the form. When the burner is cached on
+// a chain that supports FHE writes the gate renders a small persistent
+// success strip instead of unmounting (so the user can see at a glance
+// which burner the publish will be attributed to, per spec
+// "Pseudonymity caveat" — never advertise pseudonymity here).
 //
-// Visibility:
-//   - Renders nothing when no wallet is connected (publish page already
-//     shows its own connect prompt in that case).
-//   - Renders nothing when a burner is already cached AND we are on a
-//     chain that supports FHE writes — the gate is purely a prompt, and
-//     showing the burner address belongs to the connect modal until M13.
-//   - On unsupported chains the inline button renders disabled with a
-//     small explanation; the publish page itself already shows the
-//     "FHE writes only on Sepolia" banner so we don't repeat it here.
+// useBurner now subscribes to a module-level cache via
+// `useSyncExternalStore` (see `lib/burner/use-burner.ts`) — deriving in
+// the connect-wallet modal immediately re-renders this gate. Without
+// that broadcast the overlay would never auto-dismiss after a
+// modal-side derive.
 
+import type { ComponentChildren } from "preact";
 import { useChain } from "../providers/chain-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { useBurner } from "@/lib/burner";
@@ -22,28 +23,69 @@ import { featuresFor } from "@/lib/chain-config";
 import { DeriveBurnerButton } from "../wallet/derive-burner-button";
 
 export function BurnerGate() {
-  const { isConnected } = useWallet();
+  const { isConnected, address } = useWallet();
   const { chain } = useChain();
-  const { isCached } = useBurner();
-
-  if (!isConnected) return null;
-
+  const { burner, isCached } = useBurner();
   const fheEnabled = featuresFor(chain.id).fheWritesEnabled;
 
-  // Once a burner is cached on a supported chain, hide the placeholder
-  // entirely — M13 will replace this with a real overlay state.
-  if (isCached && fheEnabled) return null;
+  if (!isConnected) {
+    return (
+      <OverlayShell>
+        <h6 class="m-0">Connect a wallet to publish</h6>
+      </OverlayShell>
+    );
+  }
 
-  return (
-    <div className="alert alert-info mt-2 mb-4 flex flex-col items-start gap-3">
-      <div>
-        <h6 className="m-0">Burner not derived</h6>
-        <small className="text-base-content/70">
-          You need a derived burner to publish on Sepolia. M2 placeholder — the form below is
-          intentionally still active; the gate becomes a real overlay in M13.
+  if (!fheEnabled) {
+    return (
+      <OverlayShell>
+        <h6 class="m-0">FHE writes are disabled on {chain.name}</h6>
+        <small class="text-base-content/80">
+          Browser-side encryption requires Zama's hosted relayer. Switch to <strong>Sepolia
+          (Testnet)</strong> in the chain selector.
         </small>
-      </div>
-      <DeriveBurnerButton variant="inline" ctaLabel="Derive burner to publish" />
+      </OverlayShell>
+    );
+  }
+
+  if (!isCached) {
+    return (
+      <OverlayShell>
+        <h6 class="m-0">Derive a burner to publish</h6>
+        <small class="text-base-content/80">
+          You'll be asked to sign one EIP-712 typed-data message. This produces the burner key
+          that signs every publish-side transaction on your behalf — your wallet only signs once
+          to fund the listing.
+        </small>
+        <DeriveBurnerButton variant="inline" ctaLabel="Derive burner" />
+      </OverlayShell>
+    );
+  }
+
+  // Cached + FHE-enabled chain → render the persistent strip instead of an
+  // overlay. The publish form below stays interactive.
+  return (
+    <div class="alert alert-success mt-2 mb-4 text-sm flex items-center gap-3">
+      <span class="grow">
+        Burner ready: <code class="font-mono text-xs break-all">{burner?.address}</code>
+        {address && (
+          <span class="block text-xs text-base-content/70 mt-1">
+            authorised by wallet <code class="font-mono">{address}</code>
+          </span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function OverlayShell({ children }: { children: ComponentChildren }) {
+  return (
+    <div
+      class="absolute inset-0 z-10 bg-base-100/85 backdrop-blur-sm rounded-box flex items-center justify-center p-6"
+      role="dialog"
+      aria-label="Publish prerequisites"
+    >
+      <div class="max-w-md flex flex-col items-start gap-3 text-left">{children}</div>
     </div>
   );
 }

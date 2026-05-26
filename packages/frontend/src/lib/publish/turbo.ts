@@ -15,12 +15,12 @@
 // Bundle handling — `@ardrive/turbo-sdk` plus its transitive `@dha-team/arbundles`
 // is multi-MB. M7 mirrors M6's chunk-splitting precedent: `vite.config.ts`
 // adds a `turbo-sdk` manualChunks entry covering both, and this module
-// accesses the SDK via a dynamic `import("@ardrive/turbo-sdk")` so non-publish
+// accesses the SDK via a dynamic `import("@ardrive/turbo-sdk/web")` so non-publish
 // pages don't pay the cost.
 
 import { featuresFor } from "@/lib/chain-config";
 
-type SdkModule = typeof import("@ardrive/turbo-sdk");
+type SdkModule = typeof import("@ardrive/turbo-sdk/web");
 type TurboAuthenticatedClient = ReturnType<SdkModule["TurboFactory"]["authenticated"]>;
 
 const TURBO_TOKEN = "ethereum" as const;
@@ -30,7 +30,7 @@ const TURBO_TOKEN = "ethereum" as const;
  *  for-byte determinism test pins this verbatim. */
 export const TURBO_DESTINATION_MEMO_PREFIX = "turboCreditDestinationAddress=";
 
-let _sdkLoader: () => Promise<SdkModule> = () => import("@ardrive/turbo-sdk");
+let _sdkLoader: () => Promise<SdkModule> = () => import("@ardrive/turbo-sdk/web");
 
 /** Test seam — replaces the SDK loader and clears the auth-client +
  *  payment-wallet caches. Production code never calls this. */

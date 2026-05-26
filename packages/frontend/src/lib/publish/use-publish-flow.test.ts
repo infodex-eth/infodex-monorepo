@@ -132,7 +132,7 @@ function pinTurbo({
             uploadSignedDataItem: async () => ({ id: "data-item-id", winc: "42" }),
           }),
         },
-      }) as unknown as typeof import("@ardrive/turbo-sdk")
+      }) as unknown as typeof import("@ardrive/turbo-sdk/web")
   );
 }
 
@@ -214,6 +214,9 @@ describe("runPreflight", () => {
     expect(out.formArgs.manifestId).toBe(out.manifestId);
     expect(out.formArgs.title).toBe(stringToHex("Test listing", { size: 32 }));
     expect(out.formArgs.metaEvidenceURI).toBe(`https://arweave.net/${out.dataItems.manifest.id}`);
+    // M13 stakedWei extension — non-ABI value but travels with formArgs so the
+    // publish page can pass it to commitListing without re-reading form state.
+    expect(out.formArgs.stakedWei).toBe(12345n);
   });
 
   it("is byte-deterministic for fixed inputs (two clean runs collide)", async () => {

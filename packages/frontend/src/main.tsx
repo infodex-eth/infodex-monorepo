@@ -4,7 +4,6 @@ import { ViemProvider } from "./components/providers/viem-provider.tsx";
 import { OnlineStatusProvider } from "./components/providers/network-status-provider.tsx";
 import { WalletProvider } from "./components/providers/viem-wallet-provider.tsx";
 import "./index.css";
-import { TurboProvider } from "./components/providers/turbo-provider.tsx";
 import { ChainProvider } from "./components/providers/chain-provider.tsx";
 
 render(
@@ -12,9 +11,7 @@ render(
     <ChainProvider>
       <ViemProvider>
         <WalletProvider>
-          <TurboProvider>
-            <App />
-          </TurboProvider>
+          <App />
         </WalletProvider>
       </ViemProvider>
     </ChainProvider>

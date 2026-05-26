@@ -57,7 +57,33 @@ export default defineConfig({
       "vite-plugin-node-polyfills/shims/buffer",
       "vite-plugin-node-polyfills/shims/global",
       "vite-plugin-node-polyfills/shims/process",
+      // arbundles' web ESM does `import base64url from "base64url"` (and
+      // same-shape default imports against `secp256k1`, `keccak`, `bs58`).
+      // Those leaves are CJS-only — `module.exports = X; module.exports.default
+      // = X;`. Vite's on-demand transform of a CJS file reached via a raw
+      // importer does not synthesize an ESM `default` export, so the browser
+      // rejects the import with `does not provide an export named 'default'`.
+      // Pre-bundling the arbundles web entry forces esbuild to inline the
+      // leaves with proper CJS→ESM default interop. Defensive — Turbo's
+      // pre-bundle (below) already transitively reaches arbundles via the bare
+      // `@dha-team/arbundles` specifier and Turbo's `lib/esm/web/signer.js`
+      // import; this entry guarantees `arweave-bundle.ts`'s own dynamic
+      // `import("@dha-team/arbundles/web")` resolves to a pre-bundled chunk
+      // even if Turbo is never touched first.
+      "@dha-team/arbundles/web",
     ],
+    // The Zama relayer SDK loads `tfhe_bg.wasm` / `kms_lib_bg.wasm` via
+    // `new URL(..., import.meta.url)`. Vite pre-bundles ESM deps into
+    // `node_modules/.vite/deps/`, stripping sibling assets — pre-bundling
+    // makes the wasm URLs resolve into `.vite/deps/` where they don't exist,
+    // the dev server SPA-falls-back to index.html, and `WebAssembly.instantiate`
+    // dies on the HTML bytes (`<!do…` magic-word mismatch). Excluding keeps
+    // `import.meta.url` pointed at the original package dir where the wasm
+    // siblings live. Turbo SDK does **not** use `new URL(..., import.meta.url)`
+    // and ships no wasm — leave it pre-bundled so esbuild can apply CJS→ESM
+    // default interop to its arbundles transitive (see include comment above).
+    // Production is unaffected — Rollup handles `new URL` correctly.
+    exclude: ["@zama-fhe/relayer-sdk", "@zama-fhe/relayer-sdk/web"],
   },
 
   resolve: {
@@ -68,7 +94,12 @@ export default defineConfig({
     target: "esnext",
     minify: true, // Let's turn minification on for production size testing
     cssCodeSplit: false,
-    modulePreload: { polyfill: false },
+    // Disable modulepreload entirely. Vite's default emits
+    // `<link rel="modulepreload">` for every dynamically-imported chunk so
+    // the browser fetches them in parallel with the entry; this defeats the
+    // M13 "no turbo-sdk-*.js request on home" acceptance by hot-loading the
+    // ~6 MB FHE + Turbo bundles before the user ever clicks Publish.
+    modulePreload: false,
     sourcemap: false, // Turn off sourcemap for actual size measurement
     rollupOptions: {
       output: {

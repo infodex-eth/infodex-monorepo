@@ -1,0 +1,96 @@
+// Per-listing stake input (M13, post-SR1+SR3).
+//
+// Publisher enters the wei amount their listing carries — the contract
+// reads it from `msg.value` on `createListing` (via the burner proxy)
+// and snapshots `snapshotCourtCostWei + snapshotDeterrenceWei` into the
+// listing. SR3 routes anything below that snapshot into the under-staked
+// sentinel (`getListings(3, …)`); we tell the publisher that's where
+// their listing lands but do NOT block the form — the under-staked feed
+// exists by design.
+
+import { useMemo } from "preact/hooks";
+import { formatEther, parseEther } from "viem";
+import { suggestedStakeWei } from "@/lib/publish";
+
+interface Props {
+  /** ETH-formatted string the publisher types into the input. */
+  value: string;
+  onInput: (next: string) => void;
+  /** Listing price in cents — drives the suggested-stake default. */
+  priceCentsUSD: bigint;
+  /** True once the user has accepted the suggested default; used so we
+   *  don't trample manual edits on every keystroke. */
+  onUseSuggestion: () => void;
+  error?: string;
+}
+
+function tryParseWei(s: string): bigint | null {
+  const t = s.trim();
+  if (t.length === 0) return null;
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  try {
+    return parseEther(t as `${number}`);
+  } catch {
+    return null;
+  }
+}
+
+export function StakeInput({
+  value,
+  onInput,
+  priceCentsUSD,
+  onUseSuggestion,
+  error,
+}: Props) {
+  const recommendedWei = useMemo(
+    () => suggestedStakeWei(priceCentsUSD),
+    [priceCentsUSD],
+  );
+  const recommendedEth = useMemo(() => formatEther(recommendedWei), [recommendedWei]);
+
+  const parsedWei = useMemo(() => tryParseWei(value), [value]);
+  const underStaked = parsedWei !== null && parsedWei < recommendedWei;
+
+  return (
+    <div class="form-control w-full">
+      <div class="label">
+        <span class="label-text">Stake (ETH)</span>
+        <span class="label-text-alt text-base-content/60">
+          recommended {recommendedEth} ETH (covers snapshot court cost + deterrence)
+        </span>
+      </div>
+      <label class={`input input-bordered flex items-center gap-2${error ? " input-error" : ""}`}>
+        <input
+          type="text"
+          inputmode="decimal"
+          class="grow"
+          value={value}
+          onInput={(e) => onInput((e.target as HTMLInputElement).value)}
+          placeholder={recommendedEth}
+        />
+        <span class="text-base-content/60">ETH</span>
+        <button
+          type="button"
+          class="btn btn-xs btn-ghost"
+          onClick={onUseSuggestion}
+        >
+          Use suggested
+        </button>
+      </label>
+      {error && (
+        <div class="label">
+          <span class="label-text-alt text-error">{error}</span>
+        </div>
+      )}
+      {!error && underStaked && (
+        <div class="alert alert-warning mt-2 text-sm">
+          <span>
+            This listing is under-staked — it will be posted to the low-trust feed and may not be
+            shown to buyers paginating the default feed. Click <em>Use suggested</em> to fully
+            cover the snapshot court cost + deterrence.
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}

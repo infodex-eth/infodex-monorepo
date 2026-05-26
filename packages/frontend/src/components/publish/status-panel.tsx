@@ -1,0 +1,179 @@
+// Single publish-flow status surface for M13. Renders the phase-state
+// machine emitted by `usePublishFlow` plus the single global error
+// channel (collapses `DeriveBurnerButton`'s prior local `pressed`
+// retention, per M2 carry-forward). M14 will extend the phase set
+// with `"uploading"`; for M13 the flow ends at `"committed"`.
+
+import type { Hex } from "viem";
+
+export type PublishPhase =
+  | { kind: "idle" }
+  | { kind: "preflighting"; substep?: string }
+  | { kind: "awaitingWallet" }
+  | {
+      kind: "broadcasting";
+      sub: "topup" | "deploy" | "executeBatch";
+      walletTxHash?: Hex;
+      topUpTxHash?: Hex;
+      deployProxyTxHash?: Hex;
+    }
+  | {
+      kind: "crediting";
+      expectedBalanceWinc: bigint;
+      currentBalanceWinc?: bigint;
+    }
+  | {
+      kind: "committed";
+      walletTxHash: Hex;
+      topUpTxHash?: Hex;
+      deployProxyTxHash?: Hex;
+      executeBatchTxHash: Hex;
+    }
+  | { kind: "error"; message: string };
+
+interface Props {
+  phase: PublishPhase;
+}
+
+const STEPS: { kind: PublishPhase["kind"]; label: string }[] = [
+  { kind: "preflighting", label: "Encrypting & signing (pre-flight)" },
+  { kind: "awaitingWallet", label: "Pay-from-wallet popup" },
+  { kind: "broadcasting", label: "Broadcasting commit batch" },
+  { kind: "crediting", label: "Crediting Turbo balance" },
+  { kind: "committed", label: "Committed — ready to upload" },
+];
+
+const STEP_ORDER = STEPS.map((s) => s.kind);
+
+function indexOf(phase: PublishPhase): number {
+  if (phase.kind === "idle") return -1;
+  if (phase.kind === "error") return -1;
+  return STEP_ORDER.indexOf(phase.kind);
+}
+
+function ShortHash({ hash }: { hash: Hex }) {
+  return (
+    <code class="font-mono text-xs break-all">
+      {hash.slice(0, 10)}…{hash.slice(-8)}
+    </code>
+  );
+}
+
+export function StatusPanel({ phase }: Props) {
+  if (phase.kind === "idle") return null;
+
+  const activeIdx = indexOf(phase);
+  const isError = phase.kind === "error";
+
+  return (
+    <div class="border border-base-300 rounded-box p-4 bg-base-200/40 flex flex-col gap-3">
+      <ul class="flex flex-col gap-1 text-sm">
+        {STEPS.map((step, i) => {
+          const isActive = i === activeIdx;
+          const isDone = activeIdx > i || phase.kind === "committed";
+          return (
+            <li class="flex items-center gap-2" key={step.kind}>
+              {isDone ? (
+                <span aria-hidden="true" class="text-success">
+                  ✓
+                </span>
+              ) : isActive ? (
+                <span class="loading loading-spinner loading-xs" />
+              ) : (
+                <span aria-hidden="true" class="text-base-content/30">
+                  ○
+                </span>
+              )}
+              <span class={isActive ? "font-semibold" : ""}>{step.label}</span>
+            </li>
+          );
+        })}
+      </ul>
+
+      {phase.kind === "preflighting" && (
+        <div class="text-sm">
+          <p class="m-0">
+            Loading FHE & Turbo SDKs (≈ 6 MB on first publish, then cached) and signing the four
+            ANS-104 data items. This takes a few seconds.
+          </p>
+          {phase.substep && <p class="m-0 text-base-content/70 text-xs mt-1">{phase.substep}</p>}
+        </div>
+      )}
+
+      {phase.kind === "awaitingWallet" && (
+        <p class="text-sm m-0">
+          Approve the single pay-from-wallet transaction in your wallet. This funds the burner's
+          gas, the Turbo top-up (if needed), and the listing stake in one go.
+        </p>
+      )}
+
+      {phase.kind === "broadcasting" && (
+        <div class="text-sm flex flex-col gap-1">
+          <p class="m-0">
+            Burner is broadcasting on-chain transactions silently. No further wallet prompts.
+          </p>
+          {phase.walletTxHash && (
+            <div>
+              Wallet tx <ShortHash hash={phase.walletTxHash} />
+            </div>
+          )}
+          {phase.topUpTxHash && (
+            <div>
+              Turbo top-up <ShortHash hash={phase.topUpTxHash} />
+            </div>
+          )}
+          {phase.deployProxyTxHash && (
+            <div>
+              Deploy proxy <ShortHash hash={phase.deployProxyTxHash} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {phase.kind === "crediting" && (
+        <div class="text-sm">
+          <p class="m-0">
+            Crediting Turbo balance. Turbo's Payment Service waits for ≥ 5 confirmations (Sepolia ≈
+            60–90 s) and then a few seconds to update the balance.
+          </p>
+          <p class="m-0 text-xs text-base-content/70 mt-1">
+            Target balance: {phase.expectedBalanceWinc.toString()} winc
+            {phase.currentBalanceWinc !== undefined &&
+              ` · current: ${phase.currentBalanceWinc.toString()} winc`}
+          </p>
+        </div>
+      )}
+
+      {phase.kind === "committed" && (
+        <div class="alert alert-success text-sm flex flex-col items-start gap-1">
+          <strong>Listing committed on-chain.</strong>
+          <div>
+            Wallet tx <ShortHash hash={phase.walletTxHash} />
+          </div>
+          {phase.topUpTxHash && (
+            <div>
+              Turbo top-up <ShortHash hash={phase.topUpTxHash} />
+            </div>
+          )}
+          {phase.deployProxyTxHash && (
+            <div>
+              Deploy proxy <ShortHash hash={phase.deployProxyTxHash} />
+            </div>
+          )}
+          <div>
+            createListing <ShortHash hash={phase.executeBatchTxHash} />
+          </div>
+          <small class="text-base-content/70">
+            Uploads (M14) start automatically once Turbo credits land.
+          </small>
+        </div>
+      )}
+
+      {isError && (
+        <div class="alert alert-error">
+          <span class="break-words text-sm">{phase.message}</span>
+        </div>
+      )}
+    </div>
+  );
+}

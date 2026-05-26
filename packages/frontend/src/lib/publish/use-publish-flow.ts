@@ -128,8 +128,14 @@ export interface PreflightDeps {
   readonly registry?: RegistryStateReader;
 }
 
-/** ABI-shaped `createListing` input. M12 turns this into calldata via the
- *  existing `formatCreateListingArgs` helper in `publish.tsx`. */
+/** ABI-shaped `createListing` input. M12's `commitListing` encodes this
+ *  directly via `viem.encodeFunctionData` — no positional-tuple helper.
+ *
+ *  `stakedWei` is NOT an ABI input — `createListing` reads it from
+ *  `msg.value` — but it travels with the rest of the form payload so M13's
+ *  publish page can pass it through to `commitListing({ stakedWei })`
+ *  without re-reading form state. M13 is the owner of the field; M12 still
+ *  accepts it as an explicit `CommitListingInput.stakedWei` parameter. */
 export interface PreflightCreateListingArgs {
   readonly title: Hex;
   readonly priceCentsUSD: bigint;
@@ -141,6 +147,7 @@ export interface PreflightCreateListingArgs {
   readonly iv: Hex;
   readonly manifestId: Hex;
   readonly metaEvidenceURI: string;
+  readonly stakedWei: bigint;
 }
 
 /** Standalone Turbo top-up tx the burner broadcasts before `executeBatch`. */
@@ -385,6 +392,7 @@ export async function runPreflight(
     iv: ivHex,
     manifestId,
     metaEvidenceURI,
+    stakedWei: extraStakeWei,
   };
 
   // Step 11 — persist BEFORE returning. M12 picks up exactly this row by
@@ -486,6 +494,11 @@ export interface CommitListingDeps {
   readonly chainId: number;
 }
 
+/** Coarse-grained commit progress reported to M13's status panel. */
+export type CommitPhase =
+  | { kind: "awaitingWallet" }
+  | { kind: "broadcasting"; sub: "topup" | "deploy" | "executeBatch"; walletTxHash: Hex; topUpTxHash?: Hex; deployProxyTxHash?: Hex };
+
 export interface CommitListingInput {
   readonly preflight: PreflightOutput;
   /** Forwarded as `msg.value` on the inner `createListing` call (SR1's
@@ -495,6 +508,10 @@ export interface CommitListingInput {
   /** Extra ETH the wallet sends beyond gas + stake + topUp. Defaults to
    *  `DEFAULT_COMMIT_GAS_BUFFER_WEI`. */
   readonly gasBufferWei?: bigint;
+  /** Optional progress callback. Fired once for each meaningful phase
+   *  transition (wallet popup open, then each burner-signed broadcast).
+   *  M13's status panel consumes this; tests can pin a spy. */
+  readonly onPhase?: (phase: CommitPhase) => void;
 }
 
 export interface CommitListingOutput {
@@ -540,6 +557,7 @@ export async function commitListing(
   } = preflight;
   const { burner, walletClient, walletAddr, walletChain, publicClient, chainId } = deps;
   const gasBufferWei = input.gasBufferWei ?? DEFAULT_COMMIT_GAS_BUFFER_WEI;
+  const onPhase = input.onPhase ?? (() => undefined);
 
   if (isFirstListing && !registerSig) {
     throw new Error(
@@ -589,6 +607,7 @@ export async function commitListing(
     walletTxData = undefined;
   }
 
+  onPhase({ kind: "awaitingWallet" });
   const walletTxHash = await walletClient.sendTransaction({
     account: walletAddr,
     chain: walletChain,
@@ -633,6 +652,7 @@ export async function commitListing(
   //    the raw bytes can land in IDB for M14 resume rebroadcast.
   let topUpTxHash: Hex | undefined;
   if (topUpNeeded) {
+    onPhase({ kind: "broadcasting", sub: "topup", walletTxHash });
     const { hash, serialized } = await signAndBroadcast({
       to: topUp.to,
       value: topUp.value,
@@ -665,6 +685,7 @@ export async function commitListing(
   //    naturally funds the gas (see M3 carry-forward).
   let deployProxyTxHash: Hex | undefined;
   if (isFirstListing) {
+    onPhase({ kind: "broadcasting", sub: "deploy", walletTxHash, topUpTxHash });
     const { hash } = await signAndBroadcast({
       to: BurnerProxyFactory.address as Address,
       value: 0n,
@@ -701,6 +722,13 @@ export async function commitListing(
         data: createListingCalldata,
       },
     ],
+  });
+  onPhase({
+    kind: "broadcasting",
+    sub: "executeBatch",
+    walletTxHash,
+    topUpTxHash,
+    deployProxyTxHash,
   });
   const { hash: executeBatchTxHash } = await signAndBroadcast({
     to: proxyAddr,

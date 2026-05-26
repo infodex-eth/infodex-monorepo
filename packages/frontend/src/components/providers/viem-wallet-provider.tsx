@@ -67,6 +67,69 @@ export function WalletProvider({
       .finally(() => setInitializing(false));
   }, [chain]);
 
+  // M13: react to wallet-side account switches. The user can change the
+  // active account inside MetaMask without disconnecting from the dApp,
+  // and the cached burner is keyed by `{wallet, chainId}` — if we keep
+  // the old address state, every subsequent on-chain action would
+  // either go through the wrong burner or be authorized by the wrong
+  // wallet. Flush both caches and re-key the wallet client so the
+  // publish gate goes back to "Derive burner" until the user re-signs.
+  useEffect(() => {
+    const provider = window.ethereum;
+    const on = provider?.on;
+    const removeListener = provider?.removeListener;
+    if (!provider || !on || !removeListener) return;
+
+    const handleAccountsChanged = (accounts: unknown) => {
+      const list = Array.isArray(accounts) ? (accounts as string[]) : [];
+      const next = list[0]?.toLowerCase() ?? null;
+      if (!next) {
+        // Wallet was disconnected at the provider level.
+        setWallet(null);
+        setAddress(null);
+        localStorage.removeItem("connectedAddress");
+        clearBurnerCaches();
+        return;
+      }
+      // Same account — nothing to do; provider sometimes re-emits.
+      if (address && next === address.toLowerCase()) return;
+
+      // Different account: drop all derived material and re-bind the
+      // wallet client to the new account. We deliberately clear ALL
+      // entries (not just the previous `{wallet, chainId}` slot)
+      // because the previous wallet may have other per-chain caches
+      // sitting around from earlier sessions.
+      clearBurnerCaches();
+      const nextAddr = next as Address;
+      const client = createWalletClient({
+        chain: chain,
+        transport: custom(provider),
+      });
+      setWallet(client);
+      setAddress(nextAddr);
+      localStorage.setItem("connectedAddress", nextAddr);
+    };
+
+    const handleChainChanged = () => {
+      // The provider has switched chains under us. The chain-config
+      // selector is the source of truth for the dApp's chain context;
+      // burner caches are keyed by chainId so a real chain mismatch
+      // surfaces via the existing `{wallet, chainId}` key change.
+      // We still clear here as a belt-and-suspenders measure for the
+      // case where the user accepts a wallet-side switch before the
+      // chain selector catches up.
+      clearBurnerCaches();
+    };
+
+    on.call(provider, "accountsChanged", handleAccountsChanged);
+    on.call(provider, "chainChanged", handleChainChanged);
+
+    return () => {
+      removeListener.call(provider, "accountsChanged", handleAccountsChanged);
+      removeListener.call(provider, "chainChanged", handleChainChanged);
+    };
+  }, [address, chain]);
+
   const connect = async () => {
     if (!window.ethereum) {
       alert(

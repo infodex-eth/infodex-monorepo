@@ -7,10 +7,20 @@
 // keyed on `${wallet}-${chainId}`, so flipping the chain dropdown reveals
 // the previously cached burner if any (and re-prompts if not).
 //
-// Disconnecting the wallet is handled by M2: the wallet provider will
-// call `clearBurnerCaches()` to scrub both caches.
+// Cross-component sync: the module-level `burnerCache` is the single
+// source of truth. Mutations broadcast via a `subscribe()` API consumed
+// through `useSyncExternalStore`, so a derive triggered in the connect
+// modal immediately re-renders the publish-page gate (and vice versa).
+// Without this broadcast, each `useBurner()` instance kept its own
+// `useState` snapshot and stayed "Burner not derived" until the wallet
+// or chain key changed — fine under M2's non-blocking strip alert,
+// fatal under M13's form-disabling overlay.
+//
+// Disconnecting the wallet is handled by M2: the wallet provider calls
+// `clearBurnerCaches()` to scrub both caches.
 
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useState } from "preact/hooks";
+import { useSyncExternalStore } from "preact/compat";
 import { type Address } from "viem";
 import { useChain } from "@/components/providers/chain-provider";
 import { useWallet } from "@/components/providers/viem-wallet-provider";
@@ -24,8 +34,20 @@ import {
 import { deriveBurner, type Burner } from "./burner-signer";
 
 const burnerCache = new Map<string, Burner>();
+const listeners = new Set<() => void>();
 
 const cacheKeyOf = (wallet: Address, chainId: number) => `${wallet.toLowerCase()}-${chainId}`;
+
+function notify(): void {
+  listeners.forEach((l) => l());
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 export function getCachedBurner(wallet: Address, chainId: number): Burner | null {
   return burnerCache.get(cacheKeyOf(wallet, chainId)) ?? null;
@@ -36,10 +58,11 @@ export function clearBurnerCaches(wallet?: Address, chainId?: number): void {
   if (wallet === undefined || chainId === undefined) {
     burnerCache.clear();
     clearMasterCache();
-    return;
+  } else {
+    burnerCache.delete(cacheKeyOf(wallet, chainId));
+    clearMasterCache(wallet, chainId);
   }
-  burnerCache.delete(cacheKeyOf(wallet, chainId));
-  clearMasterCache(wallet, chainId);
+  notify();
 }
 
 export interface UseBurner {
@@ -62,21 +85,21 @@ export function useBurner(): UseBurner {
   const { chain } = useChain();
 
   const isSupportedChain = featuresFor(chain.id).fheWritesEnabled;
+  const key = address ? cacheKeyOf(address, chain.id) : null;
 
-  const key = useMemo(() => (address ? cacheKeyOf(address, chain.id) : null), [address, chain.id]);
-
-  const [burner, setBurner] = useState<Burner | null>(() =>
-    key ? (burnerCache.get(key) ?? null) : null
+  // Single source of truth: the module-level cache. Reading through
+  // useSyncExternalStore means every mounted `useBurner` instance sees
+  // the same Burner reference after any derive/clear, regardless of
+  // which component triggered the mutation.
+  const burner = useSyncExternalStore(
+    subscribe,
+    () => (key ? (burnerCache.get(key) ?? null) : null),
   );
+
+  // Per-hook UI state. Only the component that calls derive() sees its
+  // own spinner / error; the resulting burner broadcasts to everyone.
   const [isDeriving, setIsDeriving] = useState(false);
   const [error, setError] = useState<Error | null>(null);
-
-  // Re-sync displayed burner when wallet or chain changes. We never
-  // auto-derive here — only the user-initiated `derive()` triggers a prompt.
-  useEffect(() => {
-    setError(null);
-    setBurner(key ? (burnerCache.get(key) ?? null) : null);
-  }, [key]);
 
   const derive = useCallback(async (): Promise<Burner> => {
     if (!wallet || !address) {
@@ -87,10 +110,7 @@ export function useBurner(): UseBurner {
     }
     const cacheKey = cacheKeyOf(address, chain.id);
     const cached = burnerCache.get(cacheKey);
-    if (cached) {
-      setBurner(cached);
-      return cached;
-    }
+    if (cached) return cached;
 
     setIsDeriving(true);
     setError(null);
@@ -106,7 +126,7 @@ export function useBurner(): UseBurner {
       });
       const next = deriveBurner(master);
       burnerCache.set(cacheKey, next);
-      setBurner(next);
+      notify();
       return next;
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));

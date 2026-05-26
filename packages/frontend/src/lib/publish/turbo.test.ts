@@ -73,7 +73,7 @@ function installMockSdk(mocks: Mocks) {
     async () =>
       ({
         TurboFactory: { authenticated: mocks.authenticated as unknown },
-      }) as unknown as typeof import("@ardrive/turbo-sdk"),
+      }) as unknown as typeof import("@ardrive/turbo-sdk/web"),
   );
 }
 
