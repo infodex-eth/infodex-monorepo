@@ -33,6 +33,13 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         uint256 numJurors;
         uint256 votesCast;
         CourtTier tier;
+        // SR5: 0 = original verdict, 1 = first appeal, 2 = second appeal.
+        // A third appeal attempt reverts `AppealRoundsExhausted`.
+        uint8 appealRound;
+        // SR5: snapshot of the wei-denominated court cost decoded out of the
+        // create-time extraData. `appealCost` uses this to compute the
+        // round-doubled stake without re-passing the cost in the appeal call.
+        uint128 snapshotCourtCostWei;
     }
 
     mapping(uint256 => Dispute) public disputes;
@@ -47,10 +54,11 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     address public ai1;
     address public ai2;
 
-    /// @notice One vote per voter per dispute. `castVote` flips the entry the
-    ///         first time a v1 voter participates; subsequent calls revert
-    ///         `AlreadyVoted`.
-    mapping(uint256 disputeId => mapping(address voter => bool)) public hasVoted;
+    /// @notice One vote per voter per dispute per round. SR5 makes the
+    ///         mapping round-aware so appeals reuse the disputeId and
+    ///         `castVote` resets organically when `appealRound` increments.
+    mapping(uint256 disputeId => mapping(uint8 round => mapping(address voter => bool)))
+        public hasVoted;
 
     /// @notice Registry resolving a burner EOA to the wallet that authorised
     ///         it. M4: `castVote` consults this to identify the underlying
@@ -69,7 +77,15 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     error NotInVotingPhase();
     error AlreadyResolved();
     error VotingNotEnded();
-    error AppealsNotImplemented();
+    /// @notice Reverted when `appeal` is called by anything other than the
+    ///         arbitrable contract that owns the dispute. The arbitrable
+    ///         (FHEListingsGate) is the only caller authorised to bump
+    ///         `appealRound`; direct calls from EOAs / other contracts
+    ///         could otherwise reset the voter state mid-window.
+    error OnlyArbitrable();
+    /// @notice Reverted when a 3rd appeal attempt is made on a dispute.
+    ///         Game-theory.md §"Appeals" caps appeals at 2 rounds.
+    error AppealRoundsExhausted();
     /// @notice Reverted when `castVote` cannot resolve a wallet for the
     ///         calling `BurnerProxy` — either no registry is wired up, the
     ///         caller is not a `BurnerProxy`, or its burner was never
@@ -159,8 +175,9 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ) external payable override returns (uint256 disputeID) {
         // SR4: decode the (courtCostWei, tier) bundle and reject non-Small
         // tiers at the door so a downstream `executeRuling` never operates on
-        // a tier the v1 quorum can't service.
-        (, CourtTier tier) = abi.decode(_extraData, (uint256, CourtTier));
+        // a tier the v1 quorum can't service. SR5: also seal courtCostWei
+        // onto the Dispute so `appealCost` is self-contained.
+        (uint256 courtCostWei, CourtTier tier) = abi.decode(_extraData, (uint256, CourtTier));
         if (tier != CourtTier.Small) revert UnsupportedTierInV1();
 
         disputeID = nextDisputeId++;
@@ -172,6 +189,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         // game-theory.md §"Court tiers": v1 voteWindow = 24h.
         d.voteDeadline = block.timestamp + 24 hours;
         d.tier = tier;
+        d.snapshotCourtCostWei = uint128(courtCostWei);
 
         // Initialize encrypted vote counters to 0
         d.sellerVotesEnc = FHE.asEuint128(0);
@@ -188,17 +206,18 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         // M4: resolve the underlying juror wallet behind the calling
         // `BurnerProxy`. SR4: the v1 fast-lane voter set is
         // `{admin, ai1, ai2}` — `castVote` accepts any of the three (one
-        // vote each per dispute). The token-based juror pool replaces this
-        // gate in M19+.
+        // vote each per dispute, per round). The token-based juror pool
+        // replaces this gate in M19+. SR5: the per-voter ledger is round-
+        // indexed so appeals reuse the disputeId without manual clearing.
         address wallet = _resolveWallet();
         if (wallet != admin && wallet != ai1 && wallet != ai2) revert NotAuthorizedVoter();
-        if (hasVoted[disputeID][wallet]) revert AlreadyVoted();
 
         Dispute storage d = disputes[disputeID];
+        if (hasVoted[disputeID][d.appealRound][wallet]) revert AlreadyVoted();
         if (block.timestamp > d.voteDeadline) revert VotingEnded();
         if (d.status != DisputeStatus.Waiting) revert NotInVotingPhase();
 
-        hasVoted[disputeID][wallet] = true;
+        hasVoted[disputeID][d.appealRound][wallet] = true;
 
         // FHE Vote Casting
         // Vote = 1 (Seller Wins), Vote = 2 (Buyer Wins)
@@ -276,36 +295,41 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
         d.finalRuling = winningRuling;
 
-        // Store juror payout data
+        // SR5: store juror payout data round-indexed so `getJurorPayoutData`
+        // returns the final round's majority/minority after appeals (earlier
+        // rounds' voters don't leak into the appealed-round payout).
+        uint8 round = d.appealRound;
         for (uint i = 0; i < _votedSeller.length; i++) {
-            disputeJurors[disputeID][_votedSeller[i]] = 1;
-            disputeVoters[disputeID].push(_votedSeller[i]);
+            disputeJurors[disputeID][round][_votedSeller[i]] = 1;
+            disputeVoters[disputeID][round].push(_votedSeller[i]);
         }
         for (uint i = 0; i < _votedBuyer.length; i++) {
-            disputeJurors[disputeID][_votedBuyer[i]] = 2;
-            disputeVoters[disputeID].push(_votedBuyer[i]);
+            disputeJurors[disputeID][round][_votedBuyer[i]] = 2;
+            disputeVoters[disputeID][round].push(_votedBuyer[i]);
         }
 
         // Callback to Escrow
         d.arbitrable.rule(disputeID, winningRuling);
     }
 
-    mapping(uint256 => mapping(address => uint256)) public disputeJurors;
-    mapping(uint256 => address[]) public disputeVoters;
+    mapping(uint256 disputeId => mapping(uint8 round => mapping(address voter => uint256 side)))
+        public disputeJurors;
+    mapping(uint256 disputeId => mapping(uint8 round => address[])) public disputeVoters;
 
     function getJurorPayoutData(
         uint256 disputeID
     ) external view returns (address[] memory majority, address[] memory minority) {
         Dispute storage d = disputes[disputeID];
         uint256 winningRuling = d.finalRuling;
+        uint8 round = d.appealRound;
 
-        address[] memory voters = disputeVoters[disputeID];
+        address[] memory voters = disputeVoters[disputeID][round];
 
         uint256 majorityCount;
         uint256 minorityCount;
         for (uint i = 0; i < voters.length; i++) {
-            if (disputeJurors[disputeID][voters[i]] == winningRuling) majorityCount++;
-            else if (disputeJurors[disputeID][voters[i]] != 0) minorityCount++;
+            if (disputeJurors[disputeID][round][voters[i]] == winningRuling) majorityCount++;
+            else if (disputeJurors[disputeID][round][voters[i]] != 0) minorityCount++;
         }
 
         majority = new address[](majorityCount);
@@ -314,23 +338,77 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         uint256 majIdx;
         uint256 minIdx;
         for (uint i = 0; i < voters.length; i++) {
-            uint256 vote = disputeJurors[disputeID][voters[i]];
+            uint256 vote = disputeJurors[disputeID][round][voters[i]];
             if (vote == winningRuling) majority[majIdx++] = voters[i];
             else if (vote != 0) minority[minIdx++] = voters[i];
         }
     }
 
-    // ---- ERC-792 Compliance stubs ----
+    // ---- ERC-792 Appeal ----
 
+    /// @notice Bump `appealRound` and reset vote state so the v1 fast-lane
+    ///         voter set can re-vote within a fresh 24h window. Only the
+    ///         arbitrable contract that owns the dispute (the gate) may
+    ///         call this — the gate is the bookkeeper for appellant
+    ///         eligibility (loser-only for majority, buyer-only for tie),
+    ///         contingent contribution accounting, and the per-round
+    ///         `appealCost`. The 2-round cap is enforced here as a
+    ///         defense-in-depth backstop. SR5: extraData carries the
+    ///         appellant-chosen tier; v1 only accepts `Small` (cross-tier
+    ///         escalation is M19+).
+    /// @param _disputeID The dispute being appealed.
     function appeal(uint256 _disputeID, bytes calldata _extraData) external payable override {
-        revert AppealsNotImplemented();
+        Dispute storage d = disputes[_disputeID];
+        if (msg.sender != address(d.arbitrable)) revert OnlyArbitrable();
+        if (d.appealRound >= 2) revert AppealRoundsExhausted();
+        CourtTier newTier = abi.decode(_extraData, (CourtTier));
+        if (newTier != CourtTier.Small) revert UnsupportedTierInV1();
+
+        d.appealRound += 1;
+        d.status = DisputeStatus.Waiting;
+        d.finalRuling = 0;
+        d.voteDeadline = block.timestamp + 24 hours;
+        d.votesCast = 0;
+        d.sellerVotesEnc = FHE.asEuint128(0);
+        d.buyerVotesEnc = FHE.asEuint128(0);
+
+        emit AppealDecision(_disputeID, d.arbitrable);
     }
 
+    /// @notice Returns the wei-denominated stake the next appellant must
+    ///         attach. `2 × snapshotCourtCostWei` for round-1 majority,
+    ///         `4 × snapshotCourtCostWei` for round-2 majority, 0 for the
+    ///         buyer-only tie path. Caller (the gate) layers the appellant
+    ///         eligibility check on top — this view is shape-only.
     function appealCost(
         uint256 _disputeID,
-        bytes calldata _extraData
+        bytes calldata
     ) external view override returns (uint256 cost) {
-        return 0; // Appeals not yet implemented
+        Dispute storage d = disputes[_disputeID];
+        if (d.finalRuling == 0) return 0;
+        // appealRound is currently the round just decided; the next appeal
+        // bumps it to `appealRound + 1` and the spec scales the stake as
+        // `2 ** (next_round) × C`, so for "current = 0" next-cost = 2C, etc.
+        return uint256(d.snapshotCourtCostWei) << (uint256(d.appealRound) + 1);
+    }
+
+    /// @notice Helper accessor for the appeal-round counter. The default
+    ///         public-mapping getter on `disputes` returns the full tuple,
+    ///         which the gate would otherwise need to destructure across
+    ///         13 fields including FHE-typed slots — this view keeps the
+    ///         gate's appeal path readable.
+    function getAppealRound(uint256 _disputeID) external view returns (uint8) {
+        return disputes[_disputeID].appealRound;
+    }
+
+    /// @notice View companion to `currentRuling` that also returns the
+    ///         snapshot court cost. Saves the gate a second SLOAD on the
+    ///         appeal hot path.
+    function getRulingAndCourtCost(
+        uint256 _disputeID
+    ) external view returns (uint256 ruling, uint128 snapshotCourtCostWei) {
+        Dispute storage d = disputes[_disputeID];
+        return (d.finalRuling, d.snapshotCourtCostWei);
     }
 
     function disputeStatus(

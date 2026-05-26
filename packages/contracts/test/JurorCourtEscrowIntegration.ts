@@ -329,6 +329,11 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
         .connect(signers.deployer)
         .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
+      // SR5: majority verdict holds in `AwaitingFinalization` for 24h. The
+      // appeal window must close before settlement applies.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
+
       // Fully-staked buyer-wins: full dispute refund (cc + dt) + escrow refund.
       const pendingBuyer = await contract.getPendingBalance(signers.bob.address);
       expect(pendingBuyer).to.eq(costWei + courtCostWei + deterrenceWei);
@@ -358,6 +363,10 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       await courtContract
         .connect(signers.deployer)
         .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+
+      // SR5 appeal window.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
 
       // Under-staked (stake=0): buyer absorbs the entire courtCost gap;
       // refund = deterrenceWei only (plus escrow.amount).
@@ -390,6 +399,10 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       await courtContract
         .connect(signers.deployer)
         .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+
+      // SR5 appeal window.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
 
       // Seller wins: escrow.amount credited to publisher (no fee deduction
       // under SR1). Buyer's dispute fee is forfeit (cc to jurors, dt to
@@ -453,6 +466,10 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       await courtContract
         .connect(signers.deployer)
         .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+
+      // SR5 appeal window.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(10);
 
       // After buyer-wins on listing 10, listing 10's stake is fully drained.
       // R_n damage: stakeOnLoss += capWei = cc + dt. Reputation formula:

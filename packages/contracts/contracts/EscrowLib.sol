@@ -10,7 +10,12 @@ library EscrowLib {
         InDispute,
         AwaitingRetrial,
         DisputeEndedBuyerWon,
-        DisputeEndedPublisherWon
+        DisputeEndedPublisherWon,
+        // SR5: majority verdict received, holding `escrow.amount` during the
+        // 24h appeal window. `finalizeIfAppealWindowClosed` settles the
+        // ruling after the window; `appeal` (loser-only) flips the escrow
+        // back to InDispute and bumps `Dispute.appealRound`.
+        AwaitingFinalization
     }
 
     // prettier-ignore
@@ -153,15 +158,19 @@ library EscrowLib {
         emit FundsQueued(escrow.seller, escrow.amount);
     }
 
-    // Arbitrator resolves a disputed escrow. `_capWei` mirrors the
-    // explanation above; on the AwaitingRetrial branch (_ruling == 0)
-    // neither side has won, so the reputation mappings are NOT touched.
+    // SR5: arbitrator callback transitions status into a holding state for the
+    // 24h appeal window. No funds move and no reputation flips here —
+    // `_ruling == 0` lands the escrow in `AwaitingRetrial` (buyer can tie-
+    // appeal at 0, otherwise `triggerDefaultFinalization` after the window);
+    // `_ruling == 1 / 2` lands in `AwaitingFinalization` (the losing party
+    // may file a majority appeal during the window; otherwise
+    // `finalizeIfAppealWindowClosed` settles the ruling). Both timers align
+    // to `appealWindow = 24h` per game-theory.md §"Appeals".
     function resolveDispute(
         State storage self,
         uint256 _escrowId,
         address _caller,
-        uint256 _ruling,
-        uint128 _capWei
+        uint256 _ruling
     ) internal returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(_caller == escrow.arbitrator, OnlyArbitrator());
@@ -171,30 +180,59 @@ library EscrowLib {
         );
         require(_ruling == 0 || _ruling == 1 || _ruling == 2, InvalidWinner());
 
-        if (_ruling == 0) {
-            escrow.status = Status.AwaitingRetrial;
-            escrow.retrialDeadline = uint48(block.timestamp + 3 days);
-            return (escrow.buyer, escrow.seller);
-        }
+        escrow.retrialDeadline = uint48(block.timestamp + 24 hours);
+        escrow.status = _ruling == 0 ? Status.AwaitingRetrial : Status.AwaitingFinalization;
+
+        return (escrow.buyer, escrow.seller);
+    }
+
+    // SR5: invoked by the gate's `finalizeIfAppealWindowClosed` once the 24h
+    // appeal window on a `AwaitingFinalization` escrow closes without an
+    // appeal. Routes `escrow.amount` to the winner and flips the reputation
+    // counter for the publisher (stake-on-success on seller-wins, stake-on-
+    // loss on buyer-wins). `_capWei` is the per-listing perfect-trust cap
+    // (`min(listing.stakedWei, snapshot total)`) so reputation contributions
+    // remain bounded per game-theory.md §"On the workings of trust value".
+    function settleAtRuling(
+        State storage self,
+        uint256 _escrowId,
+        uint256 _ruling,
+        uint128 _capWei
+    ) internal returns (address buyer, address seller) {
+        Escrow storage escrow = self.escrows[_escrowId];
+        require(escrow.status == Status.AwaitingFinalization, InvalidState());
+        require(_ruling == 1 || _ruling == 2, InvalidWinner());
 
         bool buyerWon = _ruling == 2;
         address _winner = buyerWon ? escrow.buyer : escrow.seller;
 
         escrow.status = buyerWon ? Status.DisputeEndedBuyerWon : Status.DisputeEndedPublisherWon;
 
+        self.pendingWithdrawals[_winner] += escrow.amount;
         if (buyerWon) {
-            self.pendingWithdrawals[_winner] += escrow.amount;
             self.publisherStakeOnLoss[escrow.seller] += _capWei;
-            emit FundsQueued(_winner, escrow.amount);
         } else {
-            self.pendingWithdrawals[_winner] += escrow.amount;
             self.publisherStakeOnSuccess[escrow.seller] += _capWei;
-            emit FundsQueued(_winner, escrow.amount);
         }
-
+        emit FundsQueued(_winner, escrow.amount);
         emit EscrowResolved(_escrowId, _winner);
 
         return (escrow.buyer, escrow.seller);
+    }
+
+    // SR5: reopen a holding escrow back into InDispute when an appeal is
+    // filed. Both `AwaitingRetrial` (tie / no-majority) and
+    // `AwaitingFinalization` (majority) are valid sources — the appellant
+    // eligibility check lives on the gate. The retrialDeadline is left as
+    // the prior 24h timer; the JurorCourt side resets its own vote window.
+    function reopenForAppeal(State storage self, uint256 _escrowId) internal {
+        Escrow storage escrow = self.escrows[_escrowId];
+        require(
+            escrow.status == Status.AwaitingRetrial ||
+                escrow.status == Status.AwaitingFinalization,
+            InvalidState()
+        );
+        escrow.status = Status.InDispute;
     }
 
     function forceFinalize(

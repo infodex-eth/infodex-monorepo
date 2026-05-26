@@ -45,6 +45,7 @@ enum EscrowStatus {
   AwaitingRetrial = 4,
   DisputeEndedBuyerWon = 5,
   DisputeEndedPublisherWon = 6,
+  AwaitingFinalization = 7,
 }
 
 const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
@@ -409,7 +410,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
         0,
         2n,
       );
-      expect(await courtContract.hasVoted(0, signers.deployer.address)).to.eq(true);
+      expect(await courtContract.hasVoted(0, 0, signers.deployer.address)).to.eq(true);
     });
 
     it("ai1 succeeds", async () => {
@@ -422,7 +423,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
         0,
         2n,
       );
-      expect(await courtContract.hasVoted(0, signers.ai1.address)).to.eq(true);
+      expect(await courtContract.hasVoted(0, 0, signers.ai1.address)).to.eq(true);
     });
 
     it("ai2 succeeds", async () => {
@@ -435,7 +436,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
         0,
         1n,
       );
-      expect(await courtContract.hasVoted(0, signers.ai2.address)).to.eq(true);
+      expect(await courtContract.hasVoted(0, 0, signers.ai2.address)).to.eq(true);
     });
 
     it("wallet outside {admin, ai1, ai2} reverts NotAuthorizedVoter", async () => {
@@ -495,7 +496,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
         0,
         2n,
       );
-      expect(await courtContract.hasVoted(0, signers.ai1.address)).to.eq(true);
+      expect(await courtContract.hasVoted(0, 0, signers.ai1.address)).to.eq(true);
     });
 
     it("castVote after voteDeadline reverts VotingEnded", async () => {
@@ -523,15 +524,18 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       await time.increase(24 * 60 * 60 + 10);
     });
 
-    it("≥2 same-side (buyer 2, seller 0) → buyer wins", async () => {
+    it("≥2 same-side (buyer 2, seller 0) → buyer wins (escrow → AwaitingFinalization for SR5 appeal window)", async () => {
       await courtContract
         .connect(signers.deployer)
         .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
       const escrow = await contract.getEscrow(0);
-      expect(escrow.status).to.eq(EscrowStatus.DisputeEndedBuyerWon);
+      // SR5: majority verdicts land in AwaitingFinalization during the 24h
+      // appeal window. The final escrow status (DisputeEndedBuyerWon) only
+      // appears after `finalizeIfAppealWindowClosed` runs.
+      expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
     });
 
-    it("≥2 same-side over a single dissenter (buyer 2, seller 1) → buyer wins", async () => {
+    it("≥2 same-side over a single dissenter (buyer 2, seller 1) → buyer wins (AwaitingFinalization)", async () => {
       await courtContract
         .connect(signers.deployer)
         .executeRuling(
@@ -542,15 +546,15 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
           [signers.deployer.address, signers.ai1.address],
         );
       const escrow = await contract.getEscrow(0);
-      expect(escrow.status).to.eq(EscrowStatus.DisputeEndedBuyerWon);
+      expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
     });
 
-    it("≥2 same-side (seller 2, buyer 0) → seller wins", async () => {
+    it("≥2 same-side (seller 2, buyer 0) → seller wins (AwaitingFinalization)", async () => {
       await courtContract
         .connect(signers.deployer)
         .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
       const escrow = await contract.getEscrow(0);
-      expect(escrow.status).to.eq(EscrowStatus.DisputeEndedPublisherWon);
+      expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
     });
 
     it("1 buyer + 1 seller + 1 abstention → no-majority (escrow → AwaitingRetrial)", async () => {

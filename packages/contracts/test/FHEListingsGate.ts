@@ -43,6 +43,7 @@ enum EscrowStatus {
   AwaitingRetrial = 4,
   DisputeEndedBuyerWon = 5,
   DisputeEndedPublisherWon = 6,
+  AwaitingFinalization = 7,
 }
 enum ListingStatus {
   Active = 0,
@@ -629,6 +630,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         .connect(signers.deployer)
         .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
+      // SR5: 24h appeal window precedes settlement.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
+
       // Buyer-wins fully-staked: jurors split cc evenly (2 majority voters
       // → cc/2 each), platform gets dt, buyer refund = cc + dt. Listing
       // stake drained exactly to {fromStakeJurors=cc, fromStakePlatform=dt}.
@@ -671,6 +676,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         await courtContract
           .connect(signers.deployer)
           .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+        // SR5: defer settlement by 24h appeal window, then finalize.
+        await time.increase(24 * 60 * 60 + 10);
+        await contract.finalizeIfAppealWindowClosed(0);
         return { feeBefore };
       }
 
@@ -775,18 +783,24 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       // Advance past the 24h vote deadline (SR4).
       await time.increase(24 * 60 * 60 + 10);
 
-      // b1 buyer-wins → drains (cc + dt) from stake. 2-of-3 quorum.
+      // b1 buyer-wins: SR5 verdict held in AwaitingFinalization. Drain
+      // happens at finalizeIfAppealWindowClosed after the 24h window.
       await courtContract
         .connect(signers.deployer)
         .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      // b2 seller-wins: same deferred-settlement contract.
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(1, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+
+      // 24h appeal window for both verdicts, then finalize both escrows.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
       listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(stake - (cc + dt));
       expect(listing.liveEscrowCount).to.eq(2n);
 
-      // b2 seller-wins → no stake change. 2-of-3 quorum.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(1, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+      await contract.finalizeIfAppealWindowClosed(1);
       listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(stake - (cc + dt));
       expect(listing.liveEscrowCount).to.eq(1n);
@@ -1268,6 +1282,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         .connect(signers.deployer)
         .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
 
+      // SR5: 24h appeal window precedes settlement.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
+
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.DisputeEndedBuyerWon);
 
@@ -1320,6 +1338,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await courtContract
         .connect(signers.deployer)
         .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+
+      // SR5: 24h appeal window precedes settlement.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(1);
 
       const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
       const tx = await contract.connect(signers.deployer).ogWithdraw();

@@ -1,0 +1,921 @@
+import {
+  BurnerProxy,
+  BurnerProxyFactory,
+  BurnerRegistry,
+  FHEListingsGate,
+  FHEListingsGate__factory,
+  JurorCourt,
+  JurorCourt__factory,
+} from "../types";
+import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
+import { expect } from "chai";
+import { ethers, fhevm } from "hardhat";
+import { time } from "@nomicfoundation/hardhat-network-helpers";
+import {
+  CreateListingArgs,
+  TEST_IV,
+  TEST_MANIFEST_ID,
+  createListingViaProxy,
+  deployBurnerStack,
+  setupBurnerProxy,
+  wireBurnerRegistry,
+} from "./helpers";
+
+enum NumCopiesCategory {
+  One = 0,
+  N = 1,
+  Infinite = 2,
+}
+enum ReleaseStrategy {
+  SoftFinality = 0,
+}
+enum CourtTier {
+  Small = 0,
+  Medium = 1,
+  Large = 2,
+}
+enum EscrowStatus {
+  AwaitingBuyerDecision = 0,
+  Reviewed = 1,
+  ChallengePeriodEnded = 2,
+  InDispute = 3,
+  AwaitingRetrial = 4,
+  DisputeEndedBuyerWon = 5,
+  DisputeEndedPublisherWon = 6,
+  AwaitingFinalization = 7,
+}
+
+const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
+const WEI_PER_CENT = (1n * 10n ** 24n) / ETH_PRICE_IN_USD_8_DECIMALS;
+const BASE_COURT_COST_WEI = 25n * 10n ** 14n;
+
+function courtCostWeiFor(priceCents: bigint): bigint {
+  return BASE_COURT_COST_WEI + ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+}
+function deterrenceWeiFor(priceCents: bigint): bigint {
+  return ((priceCents * 10n) / 100n) * WEI_PER_CENT;
+}
+
+type Signers = {
+  deployer: HardhatEthersSigner; // admin / arbitrator / OG
+  alice: HardhatEthersSigner; // publisher
+  bob: HardhatEthersSigner; // buyer
+  ai1: HardhatEthersSigner;
+  ai2: HardhatEthersSigner;
+  aliceBurner: HardhatEthersSigner;
+  bobBurner: HardhatEthersSigner;
+};
+
+async function deployGate(deployer: HardhatEthersSigner) {
+  const factory = (await ethers.getContractFactory(
+    "FHEListingsGate",
+    deployer,
+  )) as FHEListingsGate__factory;
+  const contract = (await factory.deploy()) as FHEListingsGate;
+
+  const courtFactory = (await ethers.getContractFactory(
+    "JurorCourt",
+    deployer,
+  )) as JurorCourt__factory;
+  const courtContract = (await courtFactory.deploy()) as JurorCourt;
+
+  await contract.setArbitrator(await courtContract.getAddress());
+
+  return {
+    contract,
+    address: await contract.getAddress(),
+    courtContract,
+    courtAddress: await courtContract.getAddress(),
+  };
+}
+
+async function encryptKey(contractAddress: string, signerAddress: string, clearKey: bigint) {
+  return fhevm.createEncryptedInput(contractAddress, signerAddress).add128(clearKey).encrypt();
+}
+
+/// Route an `appeal(escrowId, tier)` call through a buyer/publisher's
+/// burner proxy. SR5 `appeal` calls `_resolveWallet()` to derive the
+/// appellant, mirroring the create/buy/raise wiring.
+async function appealViaProxy(
+  gate: FHEListingsGate,
+  gateAddr: string,
+  proxy: BurnerProxy,
+  burner: HardhatEthersSigner,
+  escrowId: bigint | number,
+  tier: number,
+  valueWei: bigint,
+) {
+  const data = gate.interface.encodeFunctionData("appeal", [escrowId, tier]);
+  return proxy.connect(burner).executeBatch([{ to: gateAddr, value: valueWei, data }], {
+    value: valueWei,
+  });
+}
+
+describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
+  let signers: Signers;
+  let contract: FHEListingsGate;
+  let contractAddress: string;
+  let courtContract: JurorCourt;
+  let courtAddress: string;
+
+  let registry: BurnerRegistry;
+  let factory: BurnerProxyFactory;
+  let aliceProxy: BurnerProxy;
+  let aliceProxyAddr: string;
+  let bobProxy: BurnerProxy;
+  let bobProxyAddr: string;
+
+  let priceCents: bigint;
+  let cc: bigint;
+  let dt: bigint;
+  let stake: bigint;
+  let costWei: bigint;
+
+  before(async () => {
+    const ethSigners = await ethers.getSigners();
+    signers = {
+      deployer: ethSigners[0],
+      alice: ethSigners[1],
+      bob: ethSigners[2],
+      ai1: ethSigners[3],
+      ai2: ethSigners[4],
+      aliceBurner: ethSigners[15],
+      bobBurner: ethSigners[16],
+    };
+  });
+
+  beforeEach(async () => {
+    ({ contract, address: contractAddress, courtContract } = await deployGate(signers.deployer));
+    courtAddress = await courtContract.getAddress();
+    ({ registry, factory } = await deployBurnerStack(signers.deployer));
+    await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    await courtContract
+      .connect(signers.deployer)
+      .setAIVoters(signers.ai1.address, signers.ai2.address);
+    ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
+      registry,
+      factory,
+      signers.alice,
+      signers.aliceBurner,
+    ));
+    ({ proxy: bobProxy, proxyAddr: bobProxyAddr } = await setupBurnerProxy(
+      registry,
+      factory,
+      signers.bob,
+      signers.bobBurner,
+    ));
+    void courtAddress;
+    void bobProxyAddr;
+
+    priceCents = 100_00n;
+    cc = courtCostWeiFor(priceCents);
+    dt = deterrenceWeiFor(priceCents);
+    stake = cc + dt;
+    costWei = priceCents * WEI_PER_CENT;
+  });
+
+  /// Create a listing → bob buys → bob raises dispute. Returns the
+  /// `escrowId` (always 0 since one listing per test).
+  async function openDispute(): Promise<bigint> {
+    const enc = await encryptKey(contractAddress, aliceProxyAddr, 0xdeadn);
+    const args: CreateListingArgs = [
+      ethers.encodeBytes32String("SR5"),
+      priceCents,
+      NumCopiesCategory.Infinite,
+      ReleaseStrategy.SoftFinality,
+      0n,
+      enc.handles[0] as unknown as string,
+      enc.inputProof as unknown as string,
+      TEST_IV,
+      TEST_MANIFEST_ID,
+      "ipfs://dummy",
+    ];
+    await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+      value: stake,
+    });
+    await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+    await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+    return 0n;
+  }
+
+  /// Drive a majority verdict on dispute 0 (admin + ai1 vote `ruling`).
+  /// `ruling` = 1 (seller) or 2 (buyer).
+  async function ruleMajority(disputeId: bigint | number, ruling: 1 | 2) {
+    await time.increase(24 * 60 * 60 + 10);
+    if (ruling === 2) {
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(disputeId, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+    } else {
+      await courtContract
+        .connect(signers.deployer)
+        .executeRuling(disputeId, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+    }
+  }
+
+  /// Drive a no-majority verdict (1 buyer + 1 seller + 1 abstention).
+  async function ruleNoMajority(disputeId: bigint | number) {
+    await time.increase(24 * 60 * 60 + 10);
+    await courtContract
+      .connect(signers.deployer)
+      .executeRuling(disputeId, 1, 1, [signers.deployer.address], [signers.ai1.address]);
+  }
+
+  describe("Eligibility & cost (game-theory.md §Appeals)", () => {
+    it("Winner cannot appeal a majority verdict (OnlyLosingPartyMayAppeal)", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // seller wins → publisher is winner
+
+      // publisher (winner) attempts to appeal — must revert.
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          aliceProxy,
+          signers.aliceBurner,
+          0,
+          CourtTier.Small,
+          2n * cc,
+        ),
+      ).to.be.revertedWithCustomError(contract, "OnlyLosingPartyMayAppeal");
+    });
+
+    it("Cross-tier ABI prep: appeal(_, Medium) reverts UnsupportedTierInV1", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // seller wins, bob (buyer) is loser
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          bobProxy,
+          signers.bobBurner,
+          0,
+          CourtTier.Medium,
+          2n * cc,
+        ),
+      ).to.be.revertedWithCustomError(courtContract, "UnsupportedTierInV1");
+    });
+
+    it("Cross-tier ABI prep: appeal(_, Large) reverts UnsupportedTierInV1", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // seller wins, bob (buyer) is loser
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          bobProxy,
+          signers.bobBurner,
+          0,
+          CourtTier.Large,
+          2n * cc,
+        ),
+      ).to.be.revertedWithCustomError(courtContract, "UnsupportedTierInV1");
+    });
+
+    it("Appeal-window enforcement: 24h after verdict reverts AppealWindowClosed", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // seller wins → bob = loser
+      // 24h + 1s past verdict.
+      await time.increase(24 * 60 * 60 + 5);
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          bobProxy,
+          signers.bobBurner,
+          0,
+          CourtTier.Small,
+          2n * cc,
+        ),
+      ).to.be.revertedWithCustomError(contract, "AppealWindowClosed");
+    });
+
+    it("Majority appeal requires exactly msg.value = appealCost (InvalidAppealStake)", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // seller wins → bob = loser
+
+      // Under-pay.
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          bobProxy,
+          signers.bobBurner,
+          0,
+          CourtTier.Small,
+          2n * cc - 1n,
+        ),
+      ).to.be.revertedWithCustomError(contract, "InvalidAppealStake");
+      // Over-pay.
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          bobProxy,
+          signers.bobBurner,
+          0,
+          CourtTier.Small,
+          2n * cc + 1n,
+        ),
+      ).to.be.revertedWithCustomError(contract, "InvalidAppealStake");
+    });
+
+    it("appealCost returns 2C for round-1 majority, 4C for round-2 majority, 0 for tie", async () => {
+      await openDispute();
+      // Round 0 majority verdict (seller wins).
+      await ruleMajority(0, 1);
+      expect(await courtContract.appealCost(0, "0x")).to.eq(2n * cc);
+
+      // Bump round → 1. Bob (= round-0 loser) appeals.
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      // After round-1 appeal, vote has reset. Run round-1 verdict.
+      await ruleMajority(0, 1); // seller wins again, bob still loser
+      expect(await courtContract.appealCost(0, "0x")).to.eq(4n * cc);
+
+      // After 2-round no-majority, appealCost == 0 (tie path)…
+      // Test the tie path on a fresh dispute.
+    });
+
+    it("appealCost returns 0 on a no-majority verdict (tie/buyer-only path)", async () => {
+      await openDispute();
+      await ruleNoMajority(0);
+      expect(await courtContract.appealCost(0, "0x")).to.eq(0n);
+    });
+  });
+
+  describe("Round-1 majority appeals — own/contingent split", () => {
+    it("Buyer appeals round-0 seller-win: ownTopUp=1C to buyer side, contingent=1C to publisher side", async () => {
+      await openDispute();
+      // publisherCourtStakeWei and buyerCourtStakeWei start at C.
+      const pcsBefore = await contract.publisherCourtStakeWei(0);
+      const bcsBefore = await contract.buyerCourtStakeWei(0);
+      const listingBefore = await contract.listings(0);
+      expect(pcsBefore).to.eq(cc);
+      expect(bcsBefore).to.eq(cc);
+      expect(listingBefore.stakedWei).to.eq(stake);
+
+      await ruleMajority(0, 1); // seller wins → bob = loser
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+
+      // After buyer appeal at 2C:
+      //   - buyer-side += 1C own → 2C.
+      //   - publisher-side += 1C contingent → 2C, also in listing.stakedWei.
+      expect(await contract.buyerCourtStakeWei(0)).to.eq(2n * cc);
+      expect(await contract.publisherCourtStakeWei(0)).to.eq(2n * cc);
+      const listingAfter = await contract.listings(0);
+      expect(listingAfter.stakedWei).to.eq(stake + cc);
+
+      const rc = await contract.appealContributions(0, 1);
+      expect(rc.appellant).to.eq(signers.bob.address);
+      expect(rc.ownTopUpWei).to.eq(cc);
+      expect(rc.contingentToOpponentWei).to.eq(cc);
+
+      // Vote state reset — dispute back in Waiting; escrow back to InDispute.
+      const dispute = await courtContract.disputes(0);
+      expect(dispute.appealRound).to.eq(1);
+      expect(dispute.votesCast).to.eq(0);
+      const escrow = await contract.getEscrow(0);
+      expect(escrow.status).to.eq(EscrowStatus.InDispute);
+    });
+
+    it("Publisher appeals round-0 buyer-win: ownTopUp=1C to publisher side, contingent=1C to buyer side", async () => {
+      await openDispute();
+      await ruleMajority(0, 2); // buyer wins → alice = loser
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        aliceProxy,
+        signers.aliceBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+
+      expect(await contract.publisherCourtStakeWei(0)).to.eq(2n * cc);
+      expect(await contract.buyerCourtStakeWei(0)).to.eq(2n * cc);
+      const listingAfter = await contract.listings(0);
+      expect(listingAfter.stakedWei).to.eq(stake + cc);
+
+      const rc = await contract.appealContributions(0, 1);
+      expect(rc.appellant).to.eq(signers.alice.address);
+      expect(rc.ownTopUpWei).to.eq(cc);
+      expect(rc.contingentToOpponentWei).to.eq(cc);
+    });
+
+    it("Round-2 majority appeal at 4C: ownTopUp=2C, contingent=2C", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // seller wins, bob = loser
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      await ruleMajority(0, 2); // round 1: buyer wins, alice = loser
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        aliceProxy,
+        signers.aliceBurner,
+        0,
+        CourtTier.Small,
+        4n * cc,
+      );
+
+      const rc = await contract.appealContributions(0, 2);
+      expect(rc.appellant).to.eq(signers.alice.address);
+      expect(rc.ownTopUpWei).to.eq(2n * cc);
+      expect(rc.contingentToOpponentWei).to.eq(2n * cc);
+
+      // After round 2: both sides = 4C, listing.stakedWei = stake + 1C + 2C = stake + 3C.
+      expect(await contract.buyerCourtStakeWei(0)).to.eq(4n * cc);
+      expect(await contract.publisherCourtStakeWei(0)).to.eq(4n * cc);
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(stake + 3n * cc);
+    });
+
+    it("Cap: 3rd appeal attempt reverts AppealRoundsExhausted", async () => {
+      await openDispute();
+      // Round 0 → 1 → 2 via majority verdicts.
+      await ruleMajority(0, 1);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      await ruleMajority(0, 1);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        4n * cc,
+      );
+      await ruleMajority(0, 1);
+      // 3rd appeal attempt — cap hit.
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          bobProxy,
+          signers.bobBurner,
+          0,
+          CourtTier.Small,
+          8n * cc,
+        ),
+      ).to.be.revertedWithCustomError(courtContract, "AppealRoundsExhausted");
+    });
+  });
+
+  describe("Tie / no-majority buyer-only appeals", () => {
+    it("Buyer appeals tie at msg.value = 0; no RoundContribution; sides unchanged", async () => {
+      await openDispute();
+      await ruleNoMajority(0);
+      // Status snapshot before tie-appeal.
+      const escrowPre = await contract.getEscrow(0);
+      expect(escrowPre.status).to.eq(EscrowStatus.AwaitingRetrial);
+
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        0n,
+      );
+
+      // No contribution written.
+      const rc = await contract.appealContributions(0, 1);
+      expect(rc.appellant).to.eq(ethers.ZeroAddress);
+      expect(rc.ownTopUpWei).to.eq(0n);
+      expect(rc.contingentToOpponentWei).to.eq(0n);
+
+      // Sides unchanged from initial.
+      expect(await contract.publisherCourtStakeWei(0)).to.eq(cc);
+      expect(await contract.buyerCourtStakeWei(0)).to.eq(cc);
+
+      // Escrow back to InDispute, dispute round bumped, votes reset.
+      const escrow = await contract.getEscrow(0);
+      expect(escrow.status).to.eq(EscrowStatus.InDispute);
+      const dispute = await courtContract.disputes(0);
+      expect(dispute.appealRound).to.eq(1);
+      expect(dispute.votesCast).to.eq(0);
+    });
+
+    it("Publisher attempting a tie appeal reverts OnlyBuyerCanAppealTie", async () => {
+      await openDispute();
+      await ruleNoMajority(0);
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          aliceProxy,
+          signers.aliceBurner,
+          0,
+          CourtTier.Small,
+          0n,
+        ),
+      ).to.be.revertedWithCustomError(contract, "OnlyBuyerCanAppealTie");
+    });
+
+    it("Buyer attempting tie appeal with msg.value > 0 reverts InvalidAppealStake", async () => {
+      await openDispute();
+      await ruleNoMajority(0);
+      await expect(
+        appealViaProxy(
+          contract,
+          contractAddress,
+          bobProxy,
+          signers.bobBurner,
+          0,
+          CourtTier.Small,
+          1n,
+        ),
+      ).to.be.revertedWithCustomError(contract, "InvalidAppealStake");
+    });
+  });
+
+  describe("End-to-end verdict-flip 2-round traces (game-theory.md worked example)", () => {
+    it("Final = seller (publisher) after buyer-then-publisher appeals — buyer net −(2C + D), publisher net −2C", async () => {
+      await openDispute();
+      const platformBefore = await contract.getPendingBalance(signers.deployer.address); // sanity reference
+      void platformBefore;
+
+      // Round 0: seller wins → bob (buyer) is loser.
+      await ruleMajority(0, 1);
+      // Bob appeals at 2C (own = 1C, contingent = 1C to publisher's side).
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      // Round 1: buyer wins → alice (publisher) is loser.
+      await ruleMajority(0, 2);
+      // Alice appeals at 4C (own = 2C, contingent = 2C to buyer's side).
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        aliceProxy,
+        signers.aliceBurner,
+        0,
+        CourtTier.Small,
+        4n * cc,
+      );
+      // Round 2: seller wins (final). Bob = final loser.
+      await ruleMajority(0, 1);
+
+      // 24h appeal window → finalize.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
+
+      // Conservation check from game-theory.md:
+      //   buyer net: −(2C + D), publisher net: −2C, jurors: +4C, platform: +D.
+      // Buyer's contingent (1C in publisher's stake) refunds to buyer (loser);
+      // publisher's contingent (2C in buyer's stake) stays as forfeit.
+
+      // Jurors paid out of loser=buyer's court stake = 4C. Each majority voter
+      // gets 4C/2 = 2C.
+      const adminPending = await contract.getPendingBalance(signers.deployer.address);
+      const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+      expect(adminPending).to.eq(2n * cc);
+      expect(ai1Pending).to.eq(2n * cc);
+
+      // Publisher (winner) recovers their initial cc portion (still in listing
+      // .stakedWei) + appeal own_top_ups (2C from round 2) — minus buyer's
+      // contingent (1C from round 1) which refunds to buyer.
+      //
+      // Net to publisher's pending: escrow.amount (costWei) + 2C (appeal own)
+      //   = costWei + 2C.
+      // Listing.stakedWei post-finalize = initial stake (cc + dt) =
+      //   game-theory.md "publisher recovers 3C + D returned" — the 1C
+      //   refund to buyer is taken from publisher-side ETH.
+      const alicePending = await contract.getPendingBalance(signers.alice.address);
+      expect(alicePending).to.eq(costWei + 2n * cc);
+
+      // Buyer (loser) gets only the contingent refund (1C); no escrow.amount,
+      // no deterrence (D goes to platform on buyer-loss).
+      const bobPending = await contract.getPendingBalance(signers.bob.address);
+      expect(bobPending).to.eq(cc);
+
+      // Platform gets buyer's deterrence (D) only.
+      // Verify via ogWithdraw round-trip.
+      const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const receipt = await tx.wait();
+      const gas = receipt!.gasUsed * receipt!.gasPrice;
+      const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+      expect(ogBalAfter).to.eq(ogBalBefore + dt - gas);
+
+      // listing.stakedWei post-finalize: initial cc portion stays in stake;
+      // 1C refund to buyer was deducted from the listing.stakedWei. Stake
+      // grew from (cc+dt) to (cc+dt) + cc (bob R1 contingent in listing
+      // .stakedWei) + 2C (alice R2 own in listing.stakedWei) = (cc+dt) + 3C.
+      // Finalize deducts:
+      //   - publisher's own appeal own = 2C → refunded to alice.
+      //   - loser (bob)'s contingent = 1C → refunded to bob.
+      // listing.stakedWei post-finalize = (cc+dt) + 3C − 2C − 1C = cc + dt.
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(cc + dt);
+    });
+
+    it("Final = buyer after buyer-then-publisher appeals — buyer net −1C, publisher net −(3C + D)", async () => {
+      await openDispute();
+      // Round 0: seller wins → bob loser.
+      await ruleMajority(0, 1);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      // Round 1: buyer wins → alice loser.
+      await ruleMajority(0, 2);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        aliceProxy,
+        signers.aliceBurner,
+        0,
+        CourtTier.Small,
+        4n * cc,
+      );
+      // Round 2: buyer wins (final). Alice = final loser.
+      await ruleMajority(0, 2);
+
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
+
+      // Jurors get loser=publisher's court stake = 4C → 2C each.
+      const adminPending = await contract.getPendingBalance(signers.deployer.address);
+      const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+      expect(adminPending).to.eq(2n * cc);
+      expect(ai1Pending).to.eq(2n * cc);
+
+      // Buyer (winner) gets: escrow.amount + (buyerCourtStakeWei - publisher's
+      // contingent in buyer's side) + buyer's deterrence (D).
+      //   buyerCourtStakeWei = 4C.
+      //   publisher's contingent in buyer's side = 2C (R2).
+      //   buyer refund from buyer's court side = 4C - 2C = 2C.
+      //   plus D (deterrence refunds on buyer-wins).
+      //   plus escrow.amount.
+      // Total bob pending = costWei + 2C + D.
+      const bobPending = await contract.getPendingBalance(signers.bob.address);
+      expect(bobPending).to.eq(costWei + 2n * cc + dt);
+
+      // Publisher (loser) gets only contingent refund (2C from R2 in buyer's
+      // side refunds to alice).
+      const alicePending = await contract.getPendingBalance(signers.alice.address);
+      expect(alicePending).to.eq(2n * cc);
+
+      // Platform = publisher's deterrence = D.
+      const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const receipt = await tx.wait();
+      const gas = receipt!.gasUsed * receipt!.gasPrice;
+      const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+      expect(ogBalAfter).to.eq(ogBalBefore + dt - gas);
+
+      // listing.stakedWei post-finalize: publisher loses everything in their
+      // court-stake side (4C) + their deterrence (D). The 2C refund to alice
+      // (contingent in buyer's side) is sourced from buyerCourtStakeWei, NOT
+      // listing.stakedWei. So listing.stakedWei drains by (4C + D) = the
+      // pre-finalize listing.stakedWei. Should reach 0.
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(0n);
+    });
+
+    it("Same-side back-to-back trace (buyer appeals both rounds, seller wins final) — buyer net loss = 4C + D", async () => {
+      await openDispute();
+      // Round 0: seller wins → bob loser.
+      await ruleMajority(0, 1);
+      // Bob R1 appeal at 2C.
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      // Round 1: seller wins → bob still loser.
+      await ruleMajority(0, 1);
+      // Bob R2 appeal at 4C.
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        4n * cc,
+      );
+      // Round 2: seller wins (final). Bob = final loser.
+      await ruleMajority(0, 1);
+
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
+
+      // Per game-theory.md: buyer's contingent contribs across both rounds
+      // refund to buyer (1C from R1 + 2C from R2 = 3C); publisher net loss
+      // = 0; jurors +4C; platform +D.
+      // Buyer net loss: paid (cc + dt) initial + 2C R1 + 4C R2 = 7C + D.
+      // Received: 3C contingent refund. Net loss = 4C + D.
+
+      // Jurors = 4C → 2C each.
+      const adminPending = await contract.getPendingBalance(signers.deployer.address);
+      const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+      expect(adminPending).to.eq(2n * cc);
+      expect(ai1Pending).to.eq(2n * cc);
+
+      // Publisher (winner) net = 0. publisher's appeal own_top_ups = 0
+      // (alice never appealed). Publisher recovers escrow.amount.
+      const alicePending = await contract.getPendingBalance(signers.alice.address);
+      expect(alicePending).to.eq(costWei);
+
+      // Bob: 3C contingent refund.
+      const bobPending = await contract.getPendingBalance(signers.bob.address);
+      expect(bobPending).to.eq(3n * cc);
+
+      // Platform = D.
+      const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const receipt = await tx.wait();
+      const gas = receipt!.gasUsed * receipt!.gasPrice;
+      const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+      expect(ogBalAfter).to.eq(ogBalBefore + dt - gas);
+
+      // listing.stakedWei pre-finalize: initial (cc + dt) + 1C (R1 buyer
+      // contingent in publisher side) + 2C (R2 buyer contingent in publisher
+      // side) = (cc+dt) + 3C.
+      // Finalize (seller-wins): publisherAppealOwn = 0; loserContingentRefund
+      // = 3C (bob's contingent stayed on publisher side, refunds to bob).
+      // listing.stakedWei -= 0 + 3C = 3C. Post = (cc+dt).
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(cc + dt);
+    });
+  });
+
+  describe("Final 50/50 fallback (executeAppealFallback)", () => {
+    it("2 rounds of no-majority + 24h → splits price 50/50, refunds all stakes, platform unchanged", async () => {
+      await openDispute();
+      // Round 0: no-majority.
+      await ruleNoMajority(0);
+      // Bob tie-appeals (free).
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        0n,
+      );
+      // Round 1: no-majority again.
+      await ruleNoMajority(0);
+      // Bob tie-appeals (free).
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        0n,
+      );
+      // Round 2: no-majority a third time.
+      await ruleNoMajority(0);
+
+      // 24h appeal window then fallback.
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.executeAppealFallback(0);
+
+      // Bob's refunds: costWei/2 (split) + cc (buyer court stake, never
+      // grew because all appeals were tie at 0) + dt (deterrence).
+      const bobPending = await contract.getPendingBalance(signers.bob.address);
+      expect(bobPending).to.eq(costWei / 2n + cc + dt);
+
+      // Alice's refunds: costWei/2 (split) + stakedWei (= cc + dt).
+      const alicePending = await contract.getPendingBalance(signers.alice.address);
+      expect(alicePending).to.eq(costWei - costWei / 2n + cc + dt);
+
+      // Platform untouched.
+      await expect(
+        contract.connect(signers.deployer).ogWithdraw(),
+      ).to.be.revertedWithCustomError(contract, "FeeBalanceIs0");
+
+      // Listing.stakedWei zeroed.
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(0n);
+    });
+
+    it("executeAppealFallback before 2 rounds reach AwaitingRetrial reverts NotInAppealableState", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // majority verdict → AwaitingFinalization
+      await time.increase(24 * 60 * 60 + 10);
+      await expect(contract.executeAppealFallback(0)).to.be.revertedWithCustomError(
+        contract,
+        "NotInAppealableState",
+      );
+    });
+
+    it("executeAppealFallback before 24h appeal window expires reverts AppealWindowStillOpen", async () => {
+      await openDispute();
+      // Bring dispute to round-2 no-majority via tie-appeals.
+      await ruleNoMajority(0);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        0n,
+      );
+      await ruleNoMajority(0);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        0n,
+      );
+      await ruleNoMajority(0);
+      // Window NOT yet closed.
+      await expect(contract.executeAppealFallback(0)).to.be.revertedWithCustomError(
+        contract,
+        "AppealWindowStillOpen",
+      );
+    });
+
+    it("executeAppealFallback before reaching 2 rounds reverts NotAtFallbackTrigger", async () => {
+      await openDispute();
+      await ruleNoMajority(0);
+      // round 1 not entered — escrow still AwaitingRetrial post-round-0.
+      await time.increase(24 * 60 * 60 + 10);
+      // appealRound = 0; should revert NotAtFallbackTrigger (round-0 path
+      // is owned by triggerDefaultFinalization).
+      await expect(contract.executeAppealFallback(0)).to.be.revertedWithCustomError(
+        contract,
+        "NotAtFallbackTrigger",
+      );
+    });
+  });
+
+  describe("Finalize-after-window guards", () => {
+    it("finalizeIfAppealWindowClosed before 24h reverts AppealWindowStillOpen", async () => {
+      await openDispute();
+      await ruleMajority(0, 1);
+      // No time advance.
+      await expect(contract.finalizeIfAppealWindowClosed(0)).to.be.revertedWithCustomError(
+        contract,
+        "AppealWindowStillOpen",
+      );
+    });
+
+    it("finalizeIfAppealWindowClosed on AwaitingRetrial reverts NotInAppealableState", async () => {
+      await openDispute();
+      await ruleNoMajority(0);
+      await time.increase(24 * 60 * 60 + 10);
+      await expect(contract.finalizeIfAppealWindowClosed(0)).to.be.revertedWithCustomError(
+        contract,
+        "NotInAppealableState",
+      );
+    });
+  });
+});

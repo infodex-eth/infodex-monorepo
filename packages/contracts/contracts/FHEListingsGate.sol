@@ -16,6 +16,7 @@ interface IJurorCourt is IArbitrator {
     function getJurorPayoutData(
         uint256 disputeID
     ) external view returns (address[] memory majority, address[] memory minority);
+    function getAppealRound(uint256 disputeID) external view returns (uint8);
 }
 
 /// @title FHE gate for listings
@@ -111,6 +112,35 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     IArbitrator public arbitratorContract;
     mapping(uint256 disputeId => uint256 escrowId) public disputeToEscrow;
+    /// @notice Reverse lookup, stored as `disputeId + 1` so the default 0
+    ///         disambiguates "no dispute" from "disputeId 0". Set at
+    ///         `raiseDispute` time; consumed by SR5 appeal/finalize paths.
+    mapping(uint256 escrowId => uint256 disputeIdPlusOne) private escrowDispute;
+
+    /// @notice SR5 court-stake bookkeeping. The publisher's and buyer's
+    ///         courtCost-side balances are tracked per-escrow because
+    ///         `listing.stakedWei` is shared across concurrent escrows on
+    ///         N/Infinite-copy listings — each escrow needs its own
+    ///         per-dispute slot that grows on every appeal regardless of
+    ///         which side filed it. `capAtRaiseWei` snapshots the per-listing
+    ///         perfect-trust cap at raise time so reputation contributions
+    ///         in `settleAtRuling` are stable across appeals.
+    mapping(uint256 escrowId => uint128) public publisherCourtStakeWei;
+    mapping(uint256 escrowId => uint128) public buyerCourtStakeWei;
+    mapping(uint256 escrowId => uint128) public capAtRaiseWei;
+
+    /// @notice Per-round appeal contributions. `ownTopUpWei` flows with the
+    ///         appellant's stake (refunds with their side); `contingentTo-
+    ///         OpponentWei` sits in the opposing side and refunds to the
+    ///         appellant only if they are the final loser (game-theory.md
+    ///         §"Appeals" contingent-contribution rule).
+    struct RoundContribution {
+        address appellant;
+        uint128 ownTopUpWei;
+        uint128 contingentToOpponentWei;
+    }
+    mapping(uint256 disputeId => mapping(uint8 round => RoundContribution))
+        public appealContributions;
 
     /// @notice Registry resolving a burner EOA to the wallet that authorised it.
     ///         Consulted by `createListing` to scope the FHE ACL grant (and
@@ -172,6 +202,31 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         one in-flight escrow. Per spec §3.2 a buyer mid-purchase must
     ///         not have the seller's stake yanked out from under them.
     error HasLiveEscrows();
+    /// @notice Reverted by `appeal` when the calling wallet is not the loser
+    ///         of the prior majority verdict. Only the losing party can
+    ///         extend a majority verdict by appealing (game-theory.md
+    ///         §"Appeals").
+    error OnlyLosingPartyMayAppeal();
+    /// @notice Reverted by `appeal` when the buyer-only tie path is invoked
+    ///         by a wallet that is not the buyer (publisher cannot tie-
+    ///         appeal — game-theory.md §"Appeals" buyer-only tie rule).
+    error OnlyBuyerCanAppealTie();
+    /// @notice Reverted by `appeal` when `msg.value` does not equal the
+    ///         round-specific stake returned by `appealCost`.
+    error InvalidAppealStake();
+    /// @notice Reverted by `appeal` when the 24h appeal window has closed.
+    error AppealWindowClosed();
+    /// @notice Reverted by `appeal` when the escrow is not in a state that
+    ///         accepts appeals (`AwaitingRetrial` for tie, `AwaitingFinaliz-
+    ///         ation` for majority).
+    error NotInAppealableState();
+    /// @notice Reverted by `finalizeIfAppealWindowClosed` /
+    ///         `executeAppealFallback` when the 24h appeal window has not
+    ///         expired yet.
+    error AppealWindowStillOpen();
+    /// @notice Reverted by `executeAppealFallback` when the dispute did not
+    ///         reach the 2-round no-majority precondition.
+    error NotAtFallbackTrigger();
 
     modifier isOg() {
         if (publisherToIdx[msg.sender] != 1) revert NotOg();
@@ -481,7 +536,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     function raiseDispute(uint256 escrowId, JurorCourt.CourtTier tier) external payable {
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
-        Listing memory listing = listings[escrow.itemIdx];
+        Listing storage listing = listings[escrow.itemIdx];
 
         // SR1: buyer pays exactly what the publisher staked at create time.
         // game-theory.md §"Court tiers" v1: the buyer picks the tier; v1
@@ -501,8 +556,20 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         escrowState.raiseDispute(escrowId, msg.sender, uint96(totalCost));
 
+        // SR5: seed the court-stake bookkeeping with the snapshot. Both
+        // sides start at `snapshotCourtCostWei` (publisher's portion came
+        // from `listing.stakedWei` at create time; buyer's portion from the
+        // `msg.value` above). `capAtRaiseWei` freezes the per-listing
+        // perfect-trust cap so `settleAtRuling` reputation deltas survive
+        // any post-raise `topUpStake` or appeal-driven growth of
+        // `listing.stakedWei`.
+        publisherCourtStakeWei[escrowId] = listing.snapshotCourtCostWei;
+        buyerCourtStakeWei[escrowId] = listing.snapshotCourtCostWei;
+        capAtRaiseWei[escrowId] = _capWei(listing);
+
         uint256 disputeID = arbitratorContract.createDispute(2, extraData);
         disputeToEscrow[disputeID] = escrowId;
+        escrowDispute[escrowId] = disputeID + 1;
 
         emit Dispute(arbitratorContract, disputeID, escrow.itemIdx, escrowId);
 
@@ -559,89 +626,350 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
     }
 
+    /// @notice ERC-792 ruling callback. SR5 defers settlement: the escrow
+    ///         lands in a holding status (`AwaitingRetrial` on no-majority,
+    ///         `AwaitingFinalization` on majority) with a 24h appeal window.
+    ///         Funds and reputation flips happen in
+    ///         `finalizeIfAppealWindowClosed`, `triggerDefaultFinalization`,
+    ///         or `executeAppealFallback` once the window closes.
     function rule(uint256 _disputeID, uint256 _ruling) external override {
         if (msg.sender != address(arbitratorContract)) revert CallerNotArbitrator();
         uint256 escrowId = disputeToEscrow[_disputeID];
 
-        // Snapshot the listing fields up front; resolveDispute may flip the
-        // escrow to AwaitingRetrial in which case we short-circuit before
-        // touching stake / payouts.
-        EscrowLib.Escrow memory escrowPre = escrowState.escrows[escrowId];
-        Listing storage listing = listings[escrowPre.itemIdx];
-        uint128 cap = _capWei(listing);
+        escrowState.resolveDispute(escrowId, msg.sender, _ruling);
 
-        (address buyer, ) = escrowState.resolveDispute(escrowId, msg.sender, _ruling, cap);
+        emit Ruling(arbitratorContract, _disputeID, _ruling);
+    }
 
+    /// @notice File an appeal on a dispute in its 24h appeal window.
+    ///         Majority-verdict path (loser-only): caller's resolved wallet
+    ///         must equal the prior-round loser; `msg.value` must equal the
+    ///         round-specific cost (`2× / 4× snapshotCourtCostWei`). Half
+    ///         tops up the appellant's own court-stake side; the other half
+    ///         is a contingent contribution to the opposing side that
+    ///         refunds only if the appellant is the final loser.
+    ///         Tie / no-majority path (buyer-only): `msg.value` must be 0;
+    ///         stakes carry over and no `RoundContribution` is written.
+    /// @param escrowId The disputed escrow.
+    /// @param newTier  v1 ABI-prep only — cross-tier escalation is degenerate
+    ///                 in v1; the JurorCourt reverts non-Small at the
+    ///                 surfaced extraData decode.
+    function appeal(uint256 escrowId, JurorCourt.CourtTier newTier) external payable nonReentrant {
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
-        if (escrow.status == EscrowLib.Status.AwaitingRetrial) {
-            emit Ruling(arbitratorContract, _disputeID, _ruling);
-            return;
+        Listing storage listing = listings[escrow.itemIdx];
+
+        EscrowLib.Status status = escrow.status;
+        bool isMajority = status == EscrowLib.Status.AwaitingFinalization;
+        bool isTie = status == EscrowLib.Status.AwaitingRetrial;
+        if (!isMajority && !isTie) revert NotInAppealableState();
+        if (block.timestamp > escrow.retrialDeadline) revert AppealWindowClosed();
+
+        // We re-derive the disputeId from the round-0 mapping: each dispute
+        // ID is unique per escrow because `createDispute` increments
+        // `nextDisputeId` and we never reuse it. We index via the JurorCourt
+        // side: `IArbitrator.currentRuling(disputeId)` doesn't give us a
+        // reverse lookup, but we stored the disputeId in `disputeToEscrow`
+        // — walk it via the dispute snapshot below.
+        uint256 disputeID = _disputeIdForEscrow(escrowId);
+        address wallet = _resolveWallet();
+
+        if (isMajority) {
+            uint256 finalRuling = arbitratorContract.currentRuling(disputeID);
+            // ruling 1 = seller wins → loser is buyer; ruling 2 = buyer wins
+            // → loser is publisher (= seller).
+            address loser = finalRuling == 1 ? escrow.buyer : listing.publisher;
+            if (wallet != loser) revert OnlyLosingPartyMayAppeal();
+
+            uint256 cost = arbitratorContract.appealCost(disputeID, "");
+            if (msg.value != cost) revert InvalidAppealStake();
+
+            uint128 ownTopUp = uint128(cost / 2);
+            uint128 contingent = uint128(cost - cost / 2);
+
+            // Symmetric per-round top-up. The own-top-up flows with the
+            // appellant's stake; the contingent goes to the opposing side
+            // and refunds at settle only if the appellant is final loser.
+            if (wallet == listing.publisher) {
+                listing.stakedWei += ownTopUp;
+                publisherCourtStakeWei[escrowId] += ownTopUp;
+                buyerCourtStakeWei[escrowId] += contingent;
+            } else {
+                // Buyer appellant: own goes to buyer-side, contingent flows
+                // to publisher-side which is co-located with listing.stakedWei.
+                buyerCourtStakeWei[escrowId] += ownTopUp;
+                listing.stakedWei += contingent;
+                publisherCourtStakeWei[escrowId] += contingent;
+            }
+
+            // Read appealRound BEFORE the JurorCourt bumps it so we write
+            // into the correct (newly-current) round-slot.
+            uint8 nextRound = _disputeAppealRound(disputeID) + 1;
+            appealContributions[disputeID][nextRound] = RoundContribution({
+                appellant: wallet,
+                ownTopUpWei: ownTopUp,
+                contingentToOpponentWei: contingent
+            });
+        } else {
+            // Tie / no-majority appeal: buyer-only, msg.value must be 0.
+            if (wallet != escrow.buyer) revert OnlyBuyerCanAppealTie();
+            if (msg.value != 0) revert InvalidAppealStake();
+            // No `RoundContribution` written (struct defaults to zero) — the
+            // contingent walk in finalize naturally treats it as no-op.
         }
 
-        uint256 courtCostWei = uint256(listing.snapshotCourtCostWei);
-        uint256 deterrenceWei = uint256(listing.snapshotDeterrenceWei);
+        escrowState.reopenForAppeal(escrowId);
+        // `newTier` is ABI-prepped only; v1 still reverts non-Small at the
+        // JurorCourt's extraData decode (cross-tier escalation = M19+).
+        arbitratorContract.appeal(disputeID, abi.encode(newTier));
+    }
+
+    /// @notice Settle a majority verdict whose 24h appeal window has closed
+    ///         without an appeal. Callable by anyone (no gating —
+    ///         identical to `triggerDefaultFinalization`'s caller policy).
+    ///         Applies the contingent-refund walk to the final ruling.
+    function finalizeIfAppealWindowClosed(uint256 escrowId) external nonReentrant {
+        EscrowLib.Escrow memory escrowPre = escrowState.escrows[escrowId];
+        Listing storage listing = listings[escrowPre.itemIdx];
+
+        if (escrowPre.status != EscrowLib.Status.AwaitingFinalization)
+            revert NotInAppealableState();
+        if (block.timestamp <= escrowPre.retrialDeadline) revert AppealWindowStillOpen();
+
+        uint256 disputeID = _disputeIdForEscrow(escrowId);
+        uint256 ruling = arbitratorContract.currentRuling(disputeID);
+
+        // Transition status + route escrow.amount to the winner. Reputation
+        // delta uses the raise-time perfect-trust cap so appeal-driven
+        // growth of `listing.stakedWei` doesn't inflate the publisher's
+        // stakeOnLoss / stakeOnSuccess counter.
+        escrowState.settleAtRuling(escrowId, ruling, capAtRaiseWei[escrowId]);
 
         (address[] memory majority, ) = IJurorCourt(address(arbitratorContract)).getJurorPayoutData(
-            _disputeID
+            disputeID
         );
 
-        if (_ruling == 2) {
-            // BUYER WINS (publisher loses) — game-theory.md §"Payouts".
-            // Jurors receive snapshotCourtCostWei IN FULL regardless of
-            // publisher stake. When the publisher is under-staked, the
-            // buyer's pre-paid courtCost portion of buyerDisputeFee plugs the
-            // gap — that gap is what the buyer "loses" on an under-staked
-            // win per game-theory.md.
-            uint256 fromStakeJurors = courtCostWei > uint256(listing.stakedWei)
+        _applyContingentSettlement(
+            escrowId,
+            disputeID,
+            listing,
+            escrowPre.buyer,
+            ruling,
+            majority
+        );
+
+        _unlockStake(escrowId);
+    }
+
+    /// @notice Final 50/50 fallback when two consecutive rounds produced no
+    ///         majority and the 24h appeal window on the second has closed.
+    ///         Splits `escrow.amount` evenly between buyer and publisher;
+    ///         refunds every court-cost stake to whoever paid it (including
+    ///         contingent contributions, which are 0 on the tie path);
+    ///         platform balance is intentionally untouched per game-theory.md
+    ///         §"Appeals" closing paragraph — this is the equilibrium that
+    ///         disincentivises griefing the appeal path.
+    function executeAppealFallback(uint256 escrowId) external nonReentrant {
+        EscrowLib.Escrow storage escrow = escrowState.escrows[escrowId];
+        Listing storage listing = listings[escrow.itemIdx];
+
+        if (escrow.status != EscrowLib.Status.AwaitingRetrial) revert NotInAppealableState();
+        uint256 disputeID = _disputeIdForEscrow(escrowId);
+        if (_disputeAppealRound(disputeID) != 2) revert NotAtFallbackTrigger();
+        if (block.timestamp <= escrow.retrialDeadline) revert AppealWindowStillOpen();
+
+        // Walk contingent contributions: refund each appellant's contingent
+        // contribution from the opposing side back to them. The all-tie path
+        // (no majority verdicts across rounds) has no contributions and the
+        // walk is a no-op — the simple "refund each side's accumulated
+        // balance" rule then holds. On a mixed path (majority verdict
+        // followed by tie rounds), contingent refunds redistribute so that
+        // every contributor recovers what they paid (game-theory.md
+        // §"Appeals" closing paragraph).
+        uint8 finalRound = _disputeAppealRound(disputeID);
+        for (uint8 r = 1; r <= finalRound; r++) {
+            RoundContribution storage rc = appealContributions[disputeID][r];
+            uint128 contingent = rc.contingentToOpponentWei;
+            if (contingent == 0) continue;
+            address appellant = rc.appellant;
+            escrowState.pendingWithdrawals[appellant] += uint256(contingent);
+            if (appellant == listing.publisher) {
+                // publisher's contingent landed on buyer's side
+                buyerCourtStakeWei[escrowId] -= contingent;
+            } else {
+                // buyer's contingent landed on publisher's side (=
+                // listing.stakedWei) — drain it from there.
+                listing.stakedWei -= contingent;
+                publisherCourtStakeWei[escrowId] -= contingent;
+            }
+        }
+
+        // Refund the remaining balances. Buyer gets their side + their
+        // initial deterrence; publisher gets whatever survives in
+        // listing.stakedWei (= initial stake + publisher's appeal own-top-
+        // ups, post contingent refunds).
+        escrowState.pendingWithdrawals[escrow.buyer] +=
+            uint256(buyerCourtStakeWei[escrowId]) +
+            uint256(listing.snapshotDeterrenceWei);
+        uint128 stake = listing.stakedWei;
+        listing.stakedWei = 0;
+        escrowState.pendingWithdrawals[escrow.seller] += uint256(stake);
+
+        // 50/50 split of the listing price.
+        uint256 half = uint256(escrow.amount) / 2;
+        uint256 buyerHalf = uint256(escrow.amount) - half;
+        escrowState.pendingWithdrawals[escrow.buyer] += buyerHalf;
+        escrowState.pendingWithdrawals[escrow.seller] += half;
+
+        buyerCourtStakeWei[escrowId] = 0;
+        publisherCourtStakeWei[escrowId] = 0;
+
+        // Terminal marker for the escrow + liveEscrowCount decrement.
+        // The status name is shared with the seller-wins path; we already
+        // moved funds and zeroed `listing.stakedWei`, so `_unlockStake`'s
+        // sold-out branch is a no-op. game-theory.md §"Appeals" closing:
+        // "Nothing goes to the platform" — `feeStoreBalanceWei` untouched.
+        escrow.status = EscrowLib.Status.DisputeEndedPublisherWon;
+        _unlockStake(escrowId);
+
+        emit Ruling(arbitratorContract, disputeID, 0);
+    }
+
+    /// @notice Settle helper: the contingent-refund walk + juror/platform
+    ///         routing for `finalizeIfAppealWindowClosed`. Kept separate so
+    ///         the body of finalize fits inside the stack-depth budget after
+    ///         the local snapshots.
+    function _applyContingentSettlement(
+        uint256 escrowId,
+        uint256 disputeID,
+        Listing storage listing,
+        address buyer,
+        uint256 ruling,
+        address[] memory majority
+    ) internal {
+        uint256 deterrenceWei = uint256(listing.snapshotDeterrenceWei);
+
+        // Walk per-round contributions to compute the loser's contingent
+        // refund — sum of contingents whose appellant is the final loser.
+        address loser = ruling == 2 ? listing.publisher : buyer;
+        uint256 loserContingentRefund;
+        uint8 finalRound = _disputeAppealRound(disputeID);
+        for (uint8 r = 1; r <= finalRound; r++) {
+            RoundContribution storage rc = appealContributions[disputeID][r];
+            if (rc.appellant == loser) {
+                loserContingentRefund += uint256(rc.contingentToOpponentWei);
+            }
+        }
+
+        if (ruling == 2) {
+            // BUYER WINS (publisher loses). Jurors paid from publisher's
+            // court-stake side (= publisherCourtStakeWei). Platform paid
+            // from publisher's deterrence (= snapshotDeterrenceWei). Under-
+            // staked listings: the gap to publisherCourtStakeWei is funded
+            // by buyer's pre-paid courtCost portion — the SR1 invariant.
+            uint256 jurorPool = uint256(publisherCourtStakeWei[escrowId]);
+            uint256 fromStakeJurors = jurorPool > uint256(listing.stakedWei)
                 ? uint256(listing.stakedWei)
-                : courtCostWei;
-            uint256 buyerCourtCostGap = courtCostWei - fromStakeJurors;
+                : jurorPool;
             uint256 stakeLeftAfterJurors = uint256(listing.stakedWei) - fromStakeJurors;
             uint256 fromStakePlatform = stakeLeftAfterJurors > deterrenceWei
                 ? deterrenceWei
                 : stakeLeftAfterJurors;
             listing.stakedWei -= uint128(fromStakeJurors + fromStakePlatform);
 
-            // Jurors paid the full courtCostWei (stake-funded + buyer-funded
-            // gap). Per-juror split is computed from courtCostWei, not from
-            // the stake-funded portion.
+            // Jurors paid the full publisherCourtStakeWei. The gap (= jurorPool
+            // - fromStakeJurors) is funded out of buyer's prepaid courtCost.
+            uint256 buyerCourtCostGap = jurorPool - fromStakeJurors;
             if (majority.length > 0) {
-                uint256 payoutPerJuror = courtCostWei / majority.length;
+                uint256 payoutPerJuror = jurorPool / majority.length;
                 for (uint i = 0; i < majority.length; i++) {
                     escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
                 }
             } else {
-                escrowState.feeStoreBalanceWei += courtCostWei;
+                escrowState.feeStoreBalanceWei += jurorPool;
             }
-            // Platform takes only what the publisher's stake covered beyond
-            // jurors' make-whole. The buyer's deterrenceWei never routes to
-            // the platform on buyer-wins (symmetry invariant in
-            // game-theory.md).
             escrowState.feeStoreBalanceWei += fromStakePlatform;
 
-            // Buyer refund = full deterrenceWei + (courtCostWei - gap).
-            // Under-staked publishers shrink this refund by buyerCourtCostGap.
-            uint256 buyerRefund = deterrenceWei + (courtCostWei - buyerCourtCostGap);
-            escrowState.pendingWithdrawals[buyer] += buyerRefund;
+            // Buyer's refund:
+            //   (a) buyer's deterrence (D) refunds in full;
+            //   (b) buyer's court-stake side returns to buyer LESS the
+            //       publisher's contingent that stayed on buyer's side
+            //       (loserContingentRefund — publisher = loser);
+            //   (c) the under-staked gap (buyerCourtCostGap) is what the
+            //       buyer "loses" funding jurors directly per SR1.
+            uint256 buyerCourtRefund = uint256(buyerCourtStakeWei[escrowId]) -
+                loserContingentRefund -
+                buyerCourtCostGap;
+            escrowState.pendingWithdrawals[buyer] += deterrenceWei + buyerCourtRefund;
+
+            // Loser contingent refund (publisher) — their contributions to
+            // buyer's side return to them.
+            if (loserContingentRefund > 0) {
+                escrowState.pendingWithdrawals[listing.publisher] += loserContingentRefund;
+            }
+            // Drain bookkeeping.
+            publisherCourtStakeWei[escrowId] = 0;
+            buyerCourtStakeWei[escrowId] = 0;
         } else {
-            // SELLER WINS (buyer loses) — game-theory.md §"Payouts".
-            // listing.stakedWei untouched. Buyer's buyerDisputeFee is
-            // forfeit, split: courtCostWei to jurors, deterrenceWei to
-            // platform. No party-to-party transfer.
+            // SELLER WINS (buyer loses). Jurors paid from buyer's court-
+            // stake side; platform paid buyer's deterrence. Publisher keeps
+            // their initial-snapshot court-stake in `listing.stakedWei`
+            // (SR1: untouched on seller-wins — `_unlockStake` returns it on
+            // the sold-out branch). Only appeal-driven additions to
+            // publisher's side resolve here: publisher's own appeal top-ups
+            // refund to publisher; buyer's contingent contribs in publisher's
+            // side refund to buyer = loser. Both come out of
+            // `listing.stakedWei` because that's where they were deposited.
+            uint256 jurorPool = uint256(buyerCourtStakeWei[escrowId]);
             if (majority.length > 0) {
-                uint256 payoutPerJuror = courtCostWei / majority.length;
+                uint256 payoutPerJuror = jurorPool / majority.length;
                 for (uint i = 0; i < majority.length; i++) {
                     escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
                 }
             } else {
-                escrowState.feeStoreBalanceWei += courtCostWei;
+                escrowState.feeStoreBalanceWei += jurorPool;
             }
             escrowState.feeStoreBalanceWei += deterrenceWei;
+
+            // Refund publisher's own appeal top-ups (the portion of
+            // publisher-side growth that the publisher actually paid in,
+            // separate from buyer's contingent contribs which refund to
+            // buyer below). Initial snapshotCourtCostWei stays in
+            // `listing.stakedWei` so the SR1 invariant (stake untouched on
+            // seller-wins) holds at round 0.
+            //
+            //   publisherCourtStakeWei = snapshot + publisher own + buyer contingent
+            //   publisherAppealOwn     = publisher own = publisherCourtStakeWei
+            //                            - snapshot - loserContingentRefund.
+            //
+            // (loserContingentRefund is the buyer-as-loser's contingent
+            // contribs that went to publisher's side.)
+            uint256 publisherAppealOwn = uint256(publisherCourtStakeWei[escrowId]) -
+                uint256(listing.snapshotCourtCostWei) -
+                loserContingentRefund;
+            uint256 stakeDeduction = publisherAppealOwn + loserContingentRefund;
+            if (stakeDeduction > uint256(listing.stakedWei))
+                stakeDeduction = uint256(listing.stakedWei);
+            listing.stakedWei -= uint128(stakeDeduction);
+
+            if (publisherAppealOwn > 0) {
+                escrowState.pendingWithdrawals[listing.publisher] += publisherAppealOwn;
+            }
+            if (loserContingentRefund > 0) {
+                escrowState.pendingWithdrawals[buyer] += loserContingentRefund;
+            }
+            publisherCourtStakeWei[escrowId] = 0;
+            buyerCourtStakeWei[escrowId] = 0;
         }
+    }
 
-        _unlockStake(escrowId);
+    function _disputeIdForEscrow(uint256 escrowId) internal view returns (uint256) {
+        uint256 disputeIdPlusOne = escrowDispute[escrowId];
+        if (disputeIdPlusOne == 0) revert NotInAppealableState();
+        return disputeIdPlusOne - 1;
+    }
 
-        emit Ruling(arbitratorContract, _disputeID, _ruling);
+    function _disputeAppealRound(uint256 disputeID) internal view returns (uint8) {
+        return IJurorCourt(address(arbitratorContract)).getAppealRound(disputeID);
     }
 
     function triggerDefaultFinalization(uint256 escrowId) external {
