@@ -29,7 +29,7 @@ const MNEMONIC: string = vars.get(
 // Retrieve private keys from the .env file
 const SEPOLIA_PRIVATE_KEY = process.env.SEPOLIA_PRIVATE_KEY;
 const ETHERSCAN_API_KEY = process.env.ETHERSCAN_API_KEY;
-if (!ETHERSCAN_API_KEY) {
+if (!ETHERSCAN_API_KEY || !SEPOLIA_PRIVATE_KEY) {
   console.error("No ETHERSCAN_API_KEY found in the process.env; make sure it's set in .env file.");
   process.exit(1);
 }

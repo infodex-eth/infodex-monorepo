@@ -47,3 +47,10 @@ export {
   burnerProxySalt,
   BURNER_PROXY_CREATION_CODE,
 } from "./predict-proxy-address";
+
+export {
+  encodeExecuteBatch,
+  encodeFactoryDeployProxy,
+  encodeFundAndRegister,
+  type ProxyCall,
+} from "./registry";

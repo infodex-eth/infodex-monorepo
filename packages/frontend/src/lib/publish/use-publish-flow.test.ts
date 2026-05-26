@@ -12,10 +12,22 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { Blob as NodeBlob } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stringToHex, type Address, type Hex } from "viem";
+import {
+  decodeFunctionData,
+  parseTransaction,
+  stringToHex,
+  type Address,
+  type Hex,
+} from "viem";
 import { sepolia } from "viem/chains";
 
-import { deriveBurner } from "@/lib/burner";
+import {
+  BurnerProxy,
+  BurnerProxyFactory,
+  BurnerRegistry,
+  FHEListingsGate,
+} from "@/contracts";
+import { deriveBurner, encodeFundAndRegister } from "@/lib/burner";
 
 // happy-dom's `Blob` is not structured-cloneable by Node's `structuredClone`
 // (fake-indexeddb uses it). Node's native Blob round-trips correctly.
@@ -25,9 +37,16 @@ import { _resetFhevmInstanceForTesting, _setSdkLoaderForTesting as setFheLoader 
 import { _resetTurboCachesForTesting, _setSdkLoaderForTesting as setTurboLoader } from "./turbo";
 import { _resetStoreForTesting } from "./pending-uploads";
 import {
+  BURNER_DEPLOY_PROXY_GAS_LIMIT,
+  BURNER_EXECUTE_BATCH_GAS_LIMIT,
+  BURNER_TOPUP_GAS_LIMIT,
+  DEFAULT_COMMIT_GAS_BUFFER_WEI,
+  commitListing,
   runPreflight,
+  type CommitListingDeps,
   type PublishFormInputs,
   type PreflightDeps,
+  type PreflightOutput,
   type RegistryStateReader,
 } from "./use-publish-flow";
 
@@ -322,6 +341,304 @@ describe("barrel surface", () => {
     const mod = await import("./index");
     expect(typeof mod.runPreflight).toBe("function");
     expect(typeof mod.makeRegistryStateReader).toBe("function");
+    expect(typeof mod.commitListing).toBe("function");
+  });
+});
+
+// -----------------------------------------------------------------------------
+// M12 — commitListing
+// -----------------------------------------------------------------------------
+
+const WALLET_TX_HASH: Hex = `0x${"e1".repeat(32)}` as Hex;
+const RECEIPT: { status: "success" } = { status: "success" };
+
+interface BurnerTxRecord {
+  serialized: Hex;
+  hash: Hex;
+}
+
+function makeMockPublicClient({
+  burnerNonce = 7,
+  maxFeePerGas = 30n * 10n ** 9n,
+  maxPriorityFeePerGas = 2n * 10n ** 9n,
+  onSendRaw,
+}: {
+  burnerNonce?: number;
+  maxFeePerGas?: bigint;
+  maxPriorityFeePerGas?: bigint;
+  onSendRaw?: (serialized: Hex) => void;
+} = {}) {
+  const broadcast: BurnerTxRecord[] = [];
+  let nextHashByte = 0xb0;
+  const client = {
+    getTransactionCount: vi.fn(async () => burnerNonce),
+    estimateFeesPerGas: vi.fn(async () => ({ maxFeePerGas, maxPriorityFeePerGas })),
+    waitForTransactionReceipt: vi.fn(async () => RECEIPT),
+    sendRawTransaction: vi.fn(async ({ serializedTransaction }: { serializedTransaction: Hex }) => {
+      onSendRaw?.(serializedTransaction);
+      const hash = `0x${nextHashByte.toString(16).padStart(2, "0").repeat(32)}` as Hex;
+      nextHashByte++;
+      broadcast.push({ serialized: serializedTransaction, hash });
+      return hash;
+    }),
+  };
+  return { client, broadcast };
+}
+
+function makeMockWalletClient() {
+  const calls: Array<{ to: Address; value: bigint; data?: Hex }> = [];
+  const client = {
+    sendTransaction: vi.fn(async (args: { to: Address; value: bigint; data?: Hex }) => {
+      calls.push({ to: args.to, value: args.value, data: args.data });
+      return WALLET_TX_HASH;
+    }),
+  };
+  return { client, calls };
+}
+
+async function preflightFor({
+  burner,
+  registry,
+  costWincPerByte,
+  balanceWinc,
+}: {
+  burner: ReturnType<typeof deriveBurner>;
+  registry?: RegistryStateReader;
+  costWincPerByte?: bigint;
+  balanceWinc?: string;
+}): Promise<PreflightOutput> {
+  if (costWincPerByte !== undefined || balanceWinc !== undefined) {
+    pinTurbo({ costWincPerByte, balanceWinc });
+  }
+  return runPreflight(
+    makeForm(),
+    makeDeps({ burner, registry: registry ?? makeRegistry() }),
+  );
+}
+
+describe("commitListing", () => {
+  it("first-listing path: fires exactly 1 wallet tx + 3 burner txs in nonce order", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({ burner });
+    expect(preflight.isFirstListing).toBe(true);
+    expect(preflight.turboTopUpWei).toBeGreaterThan(0n);
+
+    const { client: publicClient, broadcast } = makeMockPublicClient();
+    const { client: walletClient, calls: walletCalls } = makeMockWalletClient();
+
+    const out = await commitListing(
+      { preflight, stakedWei: 42_000n },
+      {
+        burner,
+        walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+        walletAddr: WALLET_ADDR,
+        walletChain: sepolia,
+        publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+        chainId: sepolia.id,
+      },
+    );
+
+    // Single wallet popup — the load-bearing invariant.
+    expect(walletCalls).toHaveLength(1);
+    // Three burner-signed broadcasts: top-up, deployProxy, executeBatch.
+    expect(broadcast).toHaveLength(3);
+    expect(out.walletTxHash).toBe(WALLET_TX_HASH);
+    expect(out.topUpTxHash).toBe(broadcast[0].hash);
+    expect(out.deployProxyTxHash).toBe(broadcast[1].hash);
+    expect(out.executeBatchTxHash).toBe(broadcast[2].hash);
+
+    // Wallet pop targets the registry and carries fundAndRegister calldata.
+    const walletCall = walletCalls[0];
+    expect(walletCall.to.toLowerCase()).toBe(BurnerRegistry.address.toLowerCase());
+    expect(walletCall.data).toBe(
+      encodeFundAndRegister({ burnerEOA: preflight.burnerAddr, sig: preflight.registerSig as Hex }),
+    );
+
+    // Wallet value = deployGas + listingGas + topUpGas + turboTopUp + stake + buffer
+    // (all gas ceilings priced at the mocked maxFeePerGas of 30 gwei).
+    const maxFeePerGas = 30n * 10n ** 9n;
+    const expectedValue =
+      maxFeePerGas * BURNER_DEPLOY_PROXY_GAS_LIMIT +
+      maxFeePerGas * BURNER_EXECUTE_BATCH_GAS_LIMIT +
+      maxFeePerGas * BURNER_TOPUP_GAS_LIMIT +
+      preflight.turboTopUpWei +
+      42_000n +
+      DEFAULT_COMMIT_GAS_BUFFER_WEI;
+    expect(walletCall.value).toBe(expectedValue);
+
+    // Nonces increment monotonically from the pending-nonce read (7, 8, 9).
+    const nonces = broadcast.map((b) => parseTransaction(b.serialized).nonce);
+    expect(nonces).toEqual([7, 8, 9]);
+
+    // Top-up tx hits the Payment Service hosted wallet with the destination
+    // memo data field; deployProxy hits the factory with deployProxy calldata;
+    // executeBatch hits the predicted proxy with executeBatch([createListing]).
+    const topUp = parseTransaction(broadcast[0].serialized);
+    expect(topUp.to?.toLowerCase()).toBe(TURBO_HOSTED.toLowerCase());
+    expect(topUp.value).toBe(preflight.turboTopUpWei);
+    expect(topUp.data).toBe(preflight.topUp.data);
+
+    const deploy = parseTransaction(broadcast[1].serialized);
+    expect(deploy.to?.toLowerCase()).toBe(BurnerProxyFactory.address.toLowerCase());
+    const decodedDeploy = decodeFunctionData({
+      abi: BurnerProxyFactory.abi,
+      data: deploy.data as Hex,
+    });
+    expect(decodedDeploy.functionName).toBe("deployProxy");
+    expect(decodedDeploy.args).toEqual([preflight.burnerAddr]);
+
+    const batch = parseTransaction(broadcast[2].serialized);
+    expect(batch.to?.toLowerCase()).toBe(preflight.proxyAddr.toLowerCase());
+    expect(batch.value).toBe(42_000n);
+    const decodedBatch = decodeFunctionData({
+      abi: BurnerProxy.abi,
+      data: batch.data as Hex,
+    });
+    expect(decodedBatch.functionName).toBe("executeBatch");
+    const innerCalls = decodedBatch.args[0] as ReadonlyArray<{
+      to: Address;
+      value: bigint;
+      data: Hex;
+    }>;
+    expect(innerCalls).toHaveLength(1);
+    expect(innerCalls[0].to.toLowerCase()).toBe(FHEListingsGate.address.toLowerCase());
+    expect(innerCalls[0].value).toBe(42_000n);
+    const inner = decodeFunctionData({
+      abi: FHEListingsGate.abi,
+      data: innerCalls[0].data,
+    });
+    expect(inner.functionName).toBe("createListing");
+    expect(inner.args[8]).toBe(preflight.manifestId);
+    expect(inner.args[7]).toBe(preflight.ivHex);
+  });
+
+  it("subsequent-listing path: skips deployProxy + uses raw value transfer", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({
+      burner,
+      registry: makeRegistry({
+        burnerOwner: async () => WALLET_ADDR,
+        proxyCodeSize: async () => 100n,
+      }),
+    });
+    expect(preflight.isFirstListing).toBe(false);
+    expect(preflight.registerSig).toBeUndefined();
+
+    const { client: publicClient, broadcast } = makeMockPublicClient();
+    const { client: walletClient, calls: walletCalls } = makeMockWalletClient();
+
+    const out = await commitListing(
+      { preflight, stakedWei: 0n },
+      {
+        burner,
+        walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+        walletAddr: WALLET_ADDR,
+        walletChain: sepolia,
+        publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+        chainId: sepolia.id,
+      },
+    );
+
+    // One wallet popup, two burner txs (top-up + executeBatch). No deployProxy.
+    expect(walletCalls).toHaveLength(1);
+    expect(broadcast).toHaveLength(2);
+    expect(out.deployProxyTxHash).toBeUndefined();
+
+    // Wallet pop is a raw value transfer to the burner EOA — no calldata.
+    expect(walletCalls[0].to.toLowerCase()).toBe(preflight.burnerAddr.toLowerCase());
+    expect(walletCalls[0].data).toBeUndefined();
+
+    // Wallet value excludes deployGas on the subsequent path.
+    const maxFeePerGas = 30n * 10n ** 9n;
+    const expectedValue =
+      maxFeePerGas * BURNER_EXECUTE_BATCH_GAS_LIMIT +
+      maxFeePerGas * BURNER_TOPUP_GAS_LIMIT +
+      preflight.turboTopUpWei +
+      0n +
+      DEFAULT_COMMIT_GAS_BUFFER_WEI;
+    expect(walletCalls[0].value).toBe(expectedValue);
+  });
+
+  it("skips the top-up tx when the burner already has enough Turbo credit", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({
+      burner,
+      costWincPerByte: 1n,
+      balanceWinc: "10000000000000000000",
+    });
+    expect(preflight.turboTopUpWei).toBe(0n);
+
+    const { client: publicClient, broadcast } = makeMockPublicClient();
+    const { client: walletClient } = makeMockWalletClient();
+
+    const out = await commitListing(
+      { preflight, stakedWei: 1n },
+      {
+        burner,
+        walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+        walletAddr: WALLET_ADDR,
+        walletChain: sepolia,
+        publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+        chainId: sepolia.id,
+      },
+    );
+
+    // First listing path with no top-up → 2 burner txs (deployProxy + executeBatch).
+    expect(broadcast).toHaveLength(2);
+    expect(out.topUpTxHash).toBeUndefined();
+    expect(out.deployProxyTxHash).toBe(broadcast[0].hash);
+    expect(out.executeBatchTxHash).toBe(broadcast[1].hash);
+  });
+
+  it("persists topUpTxId + raw signed bytes into the IDB row for M14 resume", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({ burner });
+
+    const { client: publicClient, broadcast } = makeMockPublicClient();
+    const { client: walletClient } = makeMockWalletClient();
+
+    await commitListing(
+      { preflight, stakedWei: 0n },
+      {
+        burner,
+        walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+        walletAddr: WALLET_ADDR,
+        walletChain: sepolia,
+        publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+        chainId: sepolia.id,
+      },
+    );
+
+    const { getByWalletChain } = await import("./pending-uploads");
+    const rows = await getByWalletChain({ walletAddr: WALLET_ADDR, chainId: sepolia.id });
+    expect(rows).toHaveLength(1);
+    const fa = rows[0].formArgs as Record<string, unknown>;
+    expect(fa.topUpTxId).toBe(broadcast[0].hash);
+    expect(fa.topUpSignedTxBytes).toBe(broadcast[0].serialized);
+    expect(rows[0].status).toBe("committed");
+  });
+
+  it("rejects first-listing commit when registerSig was stripped from preflight output", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({ burner });
+    const broken: PreflightOutput = { ...preflight, registerSig: undefined };
+
+    const { client: publicClient } = makeMockPublicClient();
+    const { client: walletClient } = makeMockWalletClient();
+
+    await expect(
+      commitListing(
+        { preflight: broken, stakedWei: 0n },
+        {
+          burner,
+          walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+          walletAddr: WALLET_ADDR,
+          walletChain: sepolia,
+          publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+          chainId: sepolia.id,
+        },
+      ),
+    ).rejects.toThrow(/registerSig is missing/);
   });
 });
 

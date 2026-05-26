@@ -35,18 +35,50 @@
 // orchestrator in a Preact hook that exposes a phase-state machine to
 // the publish-page status panel. M11 only ships the pure async core.
 
-import { bytesToHex, createPublicClient, http, stringToHex } from "viem";
-import type { Address, Hex, PublicClient } from "viem";
+import {
+  bytesToHex,
+  createPublicClient,
+  encodeFunctionData,
+  http,
+  stringToHex,
+} from "viem";
+import type {
+  Address,
+  Chain,
+  Hex,
+  PublicClient,
+  TransactionSerializableEIP1559,
+  WalletClient,
+} from "viem";
 
 import { BurnerProxyFactory, BurnerRegistry, FHEListingsGate } from "@/contracts";
-import { type Burner, predictProxyAddress, signRegisterBurner } from "@/lib/burner";
+import {
+  type Burner,
+  encodeExecuteBatch,
+  encodeFactoryDeployProxy,
+  encodeFundAndRegister,
+  predictProxyAddress,
+  signRegisterBurner,
+} from "@/lib/burner";
 import { rpcUrlsFor } from "@/lib/chain-config";
 
 import { encryptPrivate, generateIv, generateKey } from "./aes";
 import { buildSignedBundle, type SignedBundle } from "./arweave-bundle";
 import { encryptAesKey, type FheNetwork } from "./fhe";
-import { put as putPendingUpload, type PendingUpload } from "./pending-uploads";
-import { buildTopUpTx, getBalance, getCost, getTurboPaymentWallet, wincToWei } from "./turbo";
+import {
+  markStatus as markPendingUploadStatus,
+  put as putPendingUpload,
+  update as updatePendingUpload,
+  type PendingUpload,
+} from "./pending-uploads";
+import {
+  buildTopUpTx,
+  getBalance,
+  getCost,
+  getTurboPaymentWallet,
+  submitFundTransaction,
+  wincToWei,
+} from "./turbo";
 
 const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
@@ -400,5 +432,289 @@ export async function runPreflight(
     topUp,
     isFirstListing,
     registerSig: isFirstListing ? registerSig : undefined,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// M12 — on-chain commit phase
+// ----------------------------------------------------------------------------
+//
+// Drives the four-tx (first-listing) / three-tx (subsequent) shape from the
+// roadmap. The wallet popup is the only user-facing prompt during commit —
+// every burner-signed tx after that is silent, nonce-ordered, broadcast in
+// quick succession.
+//
+// Wallet-popup invariant: the wallet signs EXACTLY two things across the
+// publish lifecycle — the M1 master-derivation envelope (cached forever) and
+// the pay-from-wallet tx below. The burner absorbs every other signature
+// (proxy deploy, Turbo top-up, `createListing`, ANS-104 data items). Any
+// change here that resurfaces a wallet prompt regresses the architecture's
+// whole point — the test suite pins the count.
+
+/** Conservative gas-limit upper bounds for the three burner-signed txs.
+ *
+ *  These are fronted by the wallet in step 1 (multiplied by `maxFeePerGas`)
+ *  so the burner can pay its own gas later without an additional wallet
+ *  prompt. Unused gas refunds to the burner; residual stays on the burner
+ *  across sessions and is consumed by future listings or `revokeBurner`
+ *  withdrawals.
+ *
+ *  Loose enough to absorb a couple of opcode adds without re-tuning, tight
+ *  enough that a malformed call (e.g. infinite loop in a downstream
+ *  contract) doesn't drain the wallet's pay-from-wallet `value`. */
+export const BURNER_TOPUP_GAS_LIMIT = 60_000n;
+export const BURNER_DEPLOY_PROXY_GAS_LIMIT = 300_000n;
+export const BURNER_EXECUTE_BATCH_GAS_LIMIT = 1_500_000n;
+
+/** Default safety buffer the wallet adds beyond the computed gas + topUp +
+ *  stake total. 0.001 ETH. Residual stays on the burner — recoverable
+ *  across sessions. */
+export const DEFAULT_COMMIT_GAS_BUFFER_WEI = 1_000_000_000_000_000n;
+
+export interface CommitListingDeps {
+  readonly burner: Burner;
+  /** Connected wallet's viem WalletClient. Used for the single wallet popup
+   *  in step 1. The internal nonce/fee/broadcast path uses `publicClient`. */
+  readonly walletClient: WalletClient;
+  /** Wallet address. Passed explicitly because some WalletClient
+   *  configurations resolve `.account` lazily. */
+  readonly walletAddr: Address;
+  /** Chain definition the wallet popup uses. Burner-signed txs use the same
+   *  `chainId` for EIP-1559 chain binding. */
+  readonly walletChain: Chain;
+  readonly publicClient: PublicClient;
+  readonly chainId: number;
+}
+
+export interface CommitListingInput {
+  readonly preflight: PreflightOutput;
+  /** Forwarded as `msg.value` on the inner `createListing` call (SR1's
+   *  per-listing stake binding). Reads from the IDB row's
+   *  `formArgs.extraStakeWei` by callers; M13 owns the form-side input. */
+  readonly stakedWei: bigint;
+  /** Extra ETH the wallet sends beyond gas + stake + topUp. Defaults to
+   *  `DEFAULT_COMMIT_GAS_BUFFER_WEI`. */
+  readonly gasBufferWei?: bigint;
+}
+
+export interface CommitListingOutput {
+  readonly walletTxHash: Hex;
+  /** Present only when `preflight.turboTopUpWei > 0`. */
+  readonly topUpTxHash?: Hex;
+  /** Present only on the first-listing shape. */
+  readonly deployProxyTxHash?: Hex;
+  readonly executeBatchTxHash: Hex;
+}
+
+/** Drive the four-tx (first listing) / three-tx (subsequent) commit shape.
+ *
+ *  Caller responsibilities:
+ *   - Run `runPreflight` first; pass its output here verbatim.
+ *   - Provide `stakedWei` separately (it lives on the IDB row as
+ *     `formArgs.extraStakeWei`; not duplicated on `PreflightOutput` because
+ *     it's a publish-form input, not a pre-flight derivation).
+ *   - Provide both viem clients. The wallet client triggers the popup; the
+ *     public client drives nonce / fees / broadcast for the burner-signed
+ *     steps.
+ *
+ *  Side effects on the IDB row keyed by `preflight.manifestId`:
+ *   - After broadcasting the top-up tx: write `topUpTxId` +
+ *     `topUpSignedTxBytes` so M14 resume can re-broadcast deterministically
+ *     without re-signing.
+ *   - After `executeBatch` broadcast: flip `status` to `"committed"`.
+ */
+export async function commitListing(
+  input: CommitListingInput,
+  deps: CommitListingDeps,
+): Promise<CommitListingOutput> {
+  const { preflight, stakedWei } = input;
+  const {
+    burnerAddr,
+    proxyAddr,
+    manifestId,
+    formArgs,
+    turboTopUpWei,
+    topUp,
+    isFirstListing,
+    registerSig,
+  } = preflight;
+  const { burner, walletClient, walletAddr, walletChain, publicClient, chainId } = deps;
+  const gasBufferWei = input.gasBufferWei ?? DEFAULT_COMMIT_GAS_BUFFER_WEI;
+
+  if (isFirstListing && !registerSig) {
+    throw new Error(
+      "commitListing: isFirstListing=true but registerSig is missing — re-run preflight",
+    );
+  }
+
+  // Query EIP-1559 fees once so the wallet's pay-from-wallet `value` and the
+  // burner-signed broadcasts use the same upper-bound per gas unit. Any
+  // unused gas refunds to the burner.
+  const fees = await publicClient.estimateFeesPerGas();
+  const { maxFeePerGas, maxPriorityFeePerGas } = fees;
+  if (typeof maxFeePerGas !== "bigint" || typeof maxPriorityFeePerGas !== "bigint") {
+    throw new Error("commitListing: publicClient.estimateFeesPerGas did not return EIP-1559 fees");
+  }
+
+  const topUpGasCeilingWei = maxFeePerGas * BURNER_TOPUP_GAS_LIMIT;
+  const deployGasCeilingWei = maxFeePerGas * BURNER_DEPLOY_PROXY_GAS_LIMIT;
+  const listingGasCeilingWei = maxFeePerGas * BURNER_EXECUTE_BATCH_GAS_LIMIT;
+
+  const topUpNeeded = turboTopUpWei > 0n;
+
+  // 1. Wallet popup — fundAndRegister on the first listing, raw value
+  //    transfer to the burner EOA on subsequent listings. Single tx,
+  //    single popup. Anything more regresses the burner invariant.
+  let walletTxValue: bigint;
+  let walletTxTo: Address;
+  let walletTxData: Hex | undefined;
+  if (isFirstListing) {
+    walletTxValue =
+      deployGasCeilingWei +
+      listingGasCeilingWei +
+      (topUpNeeded ? topUpGasCeilingWei : 0n) +
+      turboTopUpWei +
+      stakedWei +
+      gasBufferWei;
+    walletTxTo = BurnerRegistry.address as Address;
+    walletTxData = encodeFundAndRegister({ burnerEOA: burnerAddr, sig: registerSig as Hex });
+  } else {
+    walletTxValue =
+      listingGasCeilingWei +
+      (topUpNeeded ? topUpGasCeilingWei : 0n) +
+      turboTopUpWei +
+      stakedWei +
+      gasBufferWei;
+    walletTxTo = burnerAddr;
+    walletTxData = undefined;
+  }
+
+  const walletTxHash = await walletClient.sendTransaction({
+    account: walletAddr,
+    chain: walletChain,
+    to: walletTxTo,
+    value: walletTxValue,
+    data: walletTxData,
+  });
+  await publicClient.waitForTransactionReceipt({ hash: walletTxHash });
+
+  // Lock the burner's nonce ONCE — viem's auto-nonce path would re-read
+  // between sendTransaction calls and hand back the same value if the
+  // previous tx is still in the mempool.
+  let nonce = await publicClient.getTransactionCount({
+    address: burnerAddr,
+    blockTag: "pending",
+  });
+
+  async function signAndBroadcast(args: {
+    to: Address;
+    value: bigint;
+    data: Hex;
+    gas: bigint;
+  }): Promise<{ hash: Hex; serialized: Hex }> {
+    const tx: TransactionSerializableEIP1559 = {
+      type: "eip1559",
+      chainId,
+      to: args.to,
+      value: args.value,
+      data: args.data,
+      gas: args.gas,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      nonce,
+    };
+    const serialized = await burner.account.signTransaction(tx);
+    const hash = await publicClient.sendRawTransaction({ serializedTransaction: serialized });
+    nonce++;
+    return { hash, serialized };
+  }
+
+  // 2. (Conditional.) Standalone Turbo top-up. Signed before broadcast so
+  //    the raw bytes can land in IDB for M14 resume rebroadcast.
+  let topUpTxHash: Hex | undefined;
+  if (topUpNeeded) {
+    const { hash, serialized } = await signAndBroadcast({
+      to: topUp.to,
+      value: topUp.value,
+      data: topUp.data,
+      gas: BURNER_TOPUP_GAS_LIMIT,
+    });
+    topUpTxHash = hash;
+
+    await updatePendingUpload(manifestId, (row) => ({
+      ...row,
+      formArgs: {
+        ...row.formArgs,
+        topUpTxId: hash,
+        topUpSignedTxBytes: serialized,
+      },
+    }));
+
+    // Notify Turbo Payment Service. Fire-and-forget: the SDK is idempotent
+    // (server dedupes by txId) and M14 retries on resume, so a transient
+    // failure here doesn't block the commit batch.
+    void submitFundTransaction({
+      txId: hash,
+      burnerPrivateKeyHex: burner.privateKeyHex,
+      chainId,
+    }).catch(() => undefined);
+  }
+
+  // 3. (First listing only.) Deploy the burner's proxy. Permissionless
+  //    factory; the burner broadcasts so `fundAndRegister`'s value forward
+  //    naturally funds the gas (see M3 carry-forward).
+  let deployProxyTxHash: Hex | undefined;
+  if (isFirstListing) {
+    const { hash } = await signAndBroadcast({
+      to: BurnerProxyFactory.address as Address,
+      value: 0n,
+      data: encodeFactoryDeployProxy({ burnerEOA: burnerAddr }),
+      gas: BURNER_DEPLOY_PROXY_GAS_LIMIT,
+    });
+    deployProxyTxHash = hash;
+  }
+
+  // 4. proxy.executeBatch([createListing(args, iv, manifestId)]). `stakedWei`
+  //    threads from the wallet pop -> burner -> proxy -> createListing per
+  //    SR1's per-listing binding.
+  const createListingCalldata = encodeFunctionData({
+    abi: FHEListingsGate.abi,
+    functionName: "createListing",
+    args: [
+      formArgs.title,
+      formArgs.priceCentsUSD,
+      formArgs.copies,
+      formArgs.releaseStrategy,
+      formArgs.numCopies,
+      formArgs.inputKeyCt,
+      formArgs.inputProof,
+      formArgs.iv,
+      formArgs.manifestId,
+      formArgs.metaEvidenceURI,
+    ],
+  });
+  const executeBatchCalldata = encodeExecuteBatch({
+    calls: [
+      {
+        to: FHEListingsGate.address as Address,
+        value: stakedWei,
+        data: createListingCalldata,
+      },
+    ],
+  });
+  const { hash: executeBatchTxHash } = await signAndBroadcast({
+    to: proxyAddr,
+    value: stakedWei,
+    data: executeBatchCalldata,
+    gas: BURNER_EXECUTE_BATCH_GAS_LIMIT,
+  });
+
+  await markPendingUploadStatus(manifestId, "committed");
+
+  return {
+    walletTxHash,
+    topUpTxHash,
+    deployProxyTxHash,
+    executeBatchTxHash,
   };
 }

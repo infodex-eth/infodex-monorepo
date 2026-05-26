@@ -96,3 +96,19 @@ export async function markStatus(
   }
   await set(id, { ...existing, status }, store());
 }
+
+/** Read-modify-write a row by id. The patcher receives the current row and
+ *  must return its replacement; throws if the row does not exist. Used by
+ *  M12 to write `formArgs.topUpTxId` / `formArgs.topUpSignedTxBytes` into the
+ *  existing IDB entry after broadcasting the standalone Turbo top-up tx,
+ *  without having to re-implement the read-merge-write dance at every site. */
+export async function update(
+  id: string,
+  patcher: (existing: PendingUpload) => PendingUpload,
+): Promise<void> {
+  const existing = await get<PendingUpload>(id, store());
+  if (!existing) {
+    throw new Error(`pending-uploads: no row with id ${JSON.stringify(id)}`);
+  }
+  await set(id, patcher(existing), store());
+}

@@ -4,26 +4,31 @@ import type { TaskArguments } from "hardhat/types";
 /**
  * Seeds the local (or remote) node with sample FHEListingsGate listings.
  *
- * As of M4, `FHEListingsGate.createListing` rejects direct EOA calls — it
- * requires `msg.sender` to be a `BurnerProxy` whose `burner()` is registered
- * in `BurnerRegistry`. This task therefore:
+ * SR3 (`STAKE_REDESIGN_SPEC.md` §3.1.1): stake is per-listing —
+ * `createListing` is `payable` and `msg.value` becomes `listing.stakedWei`.
+ * Listings whose stake meets `snapshotCourtCostWei + snapshotDeterrenceWei`
+ * land in sentinel 0 (default feed); under-staked listings land in sentinel
+ * 3 and v1's frontend does not render them. This task always stakes above
+ * the threshold so every seeded listing appears in the default feed.
+ *
+ * `createListing` rejects direct EOA calls — `msg.sender` must be a
+ * `BurnerProxy` whose `burner()` is registered in `BurnerRegistry`. The
+ * task therefore:
  *   1. Reuses the existing `BurnerRegistry` + `BurnerProxyFactory` from the
  *      `hardhat-deploy` records.
  *   2. Derives an in-memory burner EOA (via `ethers.Wallet.createRandom()`)
- *      bound to the publisher signer for the duration of the task. The
- *      burner is funded with enough ETH from `signers[0]` to pay gas for
- *      proxy deployment and `executeBatch` calls. Crucially, the publisher
- *      registers the burner under its own wallet address — the resolved
- *      wallet inside `createListing` will therefore equal `signers[0]`, so
- *      `publisherStake[signers[0]]` continues to be a meaningful counterpart
- *      to the seeded listings.
- *   3. Routes each `createListing` through `proxy.executeBatch`.
+ *      and has it sign the EIP-712 `RegisterBurner({wallet})` payload that
+ *      `signers[0]` forwards via `fundAndRegister` — funding the burner
+ *      with `count * STAKE_PER_LISTING + gas headroom` in one shot. The
+ *      resolved wallet inside `createListing` is `signers[0]`.
+ *   3. Routes each `createListing` through `proxy.executeBatch`, attaching
+ *      `STAKE_PER_LISTING` to both the outer batch (so the burner forwards
+ *      ETH into the proxy) and the inner `Call.value` (so the proxy
+ *      forwards into the payable `createListing`).
  *
- * Because `BurnerRegistry.burnerOwner` is append-only, re-running the task
- * after a fresh node restart works; re-running it without restarting will
- * reuse the existing registration if the same burner address is supplied
- * (it isn't here — a new random burner per invocation, which is acceptable
- * because the registry is keyed by burner not wallet).
+ * `BurnerRegistry.burnerOwner` is append-only, but each invocation derives
+ * a fresh burner so re-running across or within node lifetimes always
+ * succeeds (the registry is keyed by burner, not wallet).
  *
  * Usage:
  *   npx hardhat --network localhost task:seed-listings
@@ -64,19 +69,13 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
       BurnerProxyFactoryDeployment.address,
     );
 
-    // 1. Stake on behalf of the publisher if not already done
-    const currentStake = await listingsGate.publisherStake(publisher.address);
-    if (currentStake === 0n) {
-      const STAKE_AMOUNT = ethers.parseEther("0.001");
-      console.log("Staking ETH for publisher...");
-      const stakeTx = await listingsGate.connect(publisher).depositStake({ value: STAKE_AMOUNT });
-      await stakeTx.wait();
-      console.log("Stake deposited!");
-    } else {
-      console.log("Publisher already staked, skipping stake deposit.");
-    }
+    // SR3 per-listing stake. At the contract's pinned ETH/USD the
+    // courtCost + deterrence threshold for a $10–$12 listing is ~0.0033 ETH;
+    // STAKE_PER_LISTING comfortably clears it so every seeded listing lands
+    // in sentinel 0 (default feed) rather than sentinel 3 (under-staked).
+    const STAKE_PER_LISTING = ethers.parseEther("0.01");
 
-    // 2. Set up an ephemeral burner + proxy for the publisher (M4 requirement).
+    // 1. Set up an ephemeral burner + proxy for the publisher (M4 requirement).
     const ephemeralBurner = ethers.Wallet.createRandom().connect(ethers.provider);
     console.log("Ephemeral burner EOA:", ephemeralBurner.address);
 
@@ -96,14 +95,15 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
       { wallet: publisher.address },
     );
 
-    // Fund the burner with enough to cover proxy deployment + N x executeBatch
-    // calls. Generous overcount — the publisher signer typically has 10000
-    // ETH on localhost / hardhat, so cost is negligible.
-    const BURNER_FUNDING = ethers.parseEther("0.05");
-    console.log("Registering burner (sig-gated) and forwarding gas funds...");
+    // Fund the burner with N x STAKE_PER_LISTING (forwarded to createListing
+    // through the proxy) plus generous gas headroom for proxy deployment +
+    // executeBatch calls. The publisher signer holds 10000 ETH on localhost
+    // / hardhat, so the overcount is negligible.
+    const burnerFunding = STAKE_PER_LISTING * BigInt(count) + ethers.parseEther("0.05");
+    console.log("Registering burner (sig-gated) and forwarding gas + stake funds...");
     const registerTx = await burnerRegistry
       .connect(publisher)
-      .fundAndRegister(ephemeralBurner.address, registerSig, { value: BURNER_FUNDING });
+      .fundAndRegister(ephemeralBurner.address, registerSig, { value: burnerFunding });
     await registerTx.wait();
 
     console.log("Deploying BurnerProxy via factory...");
@@ -116,15 +116,15 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
     console.log("BurnerProxy at:", proxyAddr);
     const burnerProxy = await ethers.getContractAt("BurnerProxy", proxyAddr, ephemeralBurner);
 
-    // 3. Create listings via proxy.executeBatch
+    // 2. Create listings via proxy.executeBatch
     console.log(`Creating ${count} listing(s) via BurnerProxy...`);
     for (let i = 0; i < count; i++) {
       const uniqueSuffix = Date.now().toString().slice(-4) + "-" + i;
       const titleStr = `Seed Title ${uniqueSuffix}`;
       const title = "0x" + Buffer.from(titleStr.padEnd(32, "\0")).toString("hex");
       const priceCentsUSD = 1000 + i * 100;
-      const copiesCategory = 1; // FINITE
-      const releaseStrategy = 0; // ON_PAYMENT
+      const copiesCategory = 1; // NumCopiesCategory.N
+      const releaseStrategy = 0; // ReleaseStrategy.SoftFinality
       const numCopies = 10;
       const iv = "0x000000000000000000000001"; // M4 placeholder IV (12 bytes)
       // Phase 1: `createListing` rejects bytes32(0). A deterministic
@@ -154,11 +154,16 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
         `ipfs://mock-uri-${i}-${uniqueSuffix}`,
       ]);
 
-      const tx = await burnerProxy.executeBatch([
-        { to: FHEListingsGateDeployment.address, value: 0n, data: createCalldata },
-      ]);
+      const tx = await burnerProxy.executeBatch(
+        [
+          { to: FHEListingsGateDeployment.address, value: STAKE_PER_LISTING, data: createCalldata },
+        ],
+        { value: STAKE_PER_LISTING },
+      );
       await tx.wait();
-      console.log(`Listing ${i + 1} ('${titleStr}') created!`);
+      console.log(
+        `Listing ${i + 1} ('${titleStr}') created with ${ethers.formatEther(STAKE_PER_LISTING)} ETH stake.`,
+      );
     }
 
     console.log("Seeding complete!");
