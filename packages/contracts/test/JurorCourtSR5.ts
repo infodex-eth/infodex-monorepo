@@ -833,9 +833,10 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(alicePending).to.eq(costWei - costWei / 2n + cc + dt);
 
       // Platform untouched.
-      await expect(
-        contract.connect(signers.deployer).ogWithdraw(),
-      ).to.be.revertedWithCustomError(contract, "FeeBalanceIs0");
+      await expect(contract.connect(signers.deployer).ogWithdraw()).to.be.revertedWithCustomError(
+        contract,
+        "FeeBalanceIs0",
+      );
 
       // Listing.stakedWei zeroed.
       const listing = await contract.listings(0);
@@ -916,6 +917,364 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         contract,
         "NotInAppealableState",
       );
+    });
+  });
+
+  describe("triggerDefaultFinalization (round-0 abandon path)", () => {
+    /// Variant of `openDispute` that uses a 1-copy listing so the listing
+    /// reaches Sold on buy, exercising the sold-out refund branch of
+    /// `_unlockStake` post-trigger.
+    async function openDisputeOneCopy(): Promise<bigint> {
+      const enc = await encryptKey(contractAddress, aliceProxyAddr, 0xdeadn);
+      const args: CreateListingArgs = [
+        ethers.encodeBytes32String("SR5-1"),
+        priceCents,
+        NumCopiesCategory.One,
+        ReleaseStrategy.SoftFinality,
+        1n,
+        enc.handles[0] as unknown as string,
+        enc.inputProof as unknown as string,
+        TEST_IV,
+        TEST_MANIFEST_ID,
+        "ipfs://dummy",
+      ];
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+      return 0n;
+    }
+
+    /// Generic listing factory for the multi-listing / under-staked fixtures.
+    async function makeListing(opts: {
+      title: string;
+      priceCents: bigint;
+      copies: number;
+      numCopies: bigint;
+      stake: bigint;
+      clearKey: bigint;
+    }): Promise<void> {
+      const enc = await encryptKey(contractAddress, aliceProxyAddr, opts.clearKey);
+      const args: CreateListingArgs = [
+        ethers.encodeBytes32String(opts.title),
+        opts.priceCents,
+        opts.copies,
+        ReleaseStrategy.SoftFinality,
+        opts.numCopies,
+        enc.handles[0] as unknown as string,
+        enc.inputProof as unknown as string,
+        TEST_IV,
+        TEST_MANIFEST_ID,
+        "ipfs://dummy",
+      ];
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: opts.stake,
+      });
+    }
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 1 — happy path
+    // ────────────────────────────────────────────────────────────────────
+    it("Round-0 abandon (1-copy, no-majority): seller-wins default, fee to platform, sold-out refund", async () => {
+      await openDisputeOneCopy();
+      await ruleNoMajority(0);
+      await time.increase(24 * 60 * 60 + 10);
+
+      await expect(contract.triggerDefaultFinalization(0))
+        .to.emit(contract, "Ruling")
+        .withArgs(courtAddress, 0n, 1n);
+
+      // Seller pending = escrow.amount (costWei) + listing.stakedWei refunded
+      // via _unlockStake sold-out branch.
+      expect(await contract.getPendingBalance(signers.alice.address)).to.eq(costWei + stake);
+      // Buyer pending = 0 (forfeited C+D).
+      expect(await contract.getPendingBalance(signers.bob.address)).to.eq(0n);
+
+      // Platform got buyer's C+D (= stake) — round-trip via ogWithdraw.
+      const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const receipt = await tx.wait();
+      const gas = receipt!.gasUsed * receipt!.gasPrice;
+      const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+      expect(ogBalAfter).to.eq(ogBalBefore + stake - gas);
+
+      // Listing drained, escrow terminal.
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(0n);
+      expect(listing.liveEscrowCount).to.eq(0);
+      const escrow = await contract.getEscrow(0);
+      expect(escrow.status).to.eq(EscrowStatus.DisputeEndedPublisherWon);
+
+      // Mappings zeroed (hygiene cleanup).
+      expect(await contract.publisherCourtStakeWei(0)).to.eq(0n);
+      expect(await contract.buyerCourtStakeWei(0)).to.eq(0n);
+      expect(await contract.capAtRaiseWei(0)).to.eq(0n);
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 2 — Bug 1 regression: round-2 race
+    // ────────────────────────────────────────────────────────────────────
+    it("Round-2 no-majority: triggerDefaultFinalization reverts; executeAppealFallback still wins (no race)", async () => {
+      await openDispute();
+      await ruleNoMajority(0);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        0n,
+      );
+      await ruleNoMajority(0);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        0n,
+      );
+      await ruleNoMajority(0); // appealRound = 2
+      await time.increase(24 * 60 * 60 + 10);
+
+      await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
+        contract,
+        "DefaultFinalizationOnlyIfNoDispute",
+      );
+      await expect(contract.executeAppealFallback(0)).to.not.be.reverted;
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 3 — Bug 1 regression: round-1 majority verdict
+    // ────────────────────────────────────────────────────────────────────
+    it("Round-1 majority verdict (appealRound > 0) reverts DefaultFinalizationOnlyIfNoDispute", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // round 0 → bob is loser
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      await ruleMajority(0, 1); // round 1 majority → AwaitingFinalization
+      await time.increase(24 * 60 * 60 + 10);
+
+      await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
+        contract,
+        "DefaultFinalizationOnlyIfNoDispute",
+      );
+      // Sanity: the canonical settlement path for round-1 majority works.
+      await expect(contract.finalizeIfAppealWindowClosed(0)).to.not.be.reverted;
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 4 — forceFinalize status guard
+    // ────────────────────────────────────────────────────────────────────
+    it("Round-0 AwaitingFinalization (majority, no appeal yet) reverts InvalidState from forceFinalize", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // → AwaitingFinalization, appealRound still 0
+      await time.increase(24 * 60 * 60 + 10);
+
+      // Round guard passes (0); EscrowLib's forceFinalize requires
+      // AwaitingRetrial → bubbles InvalidState.
+      await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
+        contract,
+        "InvalidState",
+      );
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 5 — deadline guard
+    // ────────────────────────────────────────────────────────────────────
+    it("Round-0 AwaitingRetrial but window still open reverts DisputeWindowStillOpen", async () => {
+      await openDispute();
+      await ruleNoMajority(0); // → AwaitingRetrial, retrialDeadline = now + 24h
+      // No time advance.
+      await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
+        contract,
+        "DisputeWindowStillOpen",
+      );
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 6 — never disputed
+    // ────────────────────────────────────────────────────────────────────
+    it("Escrow that was never disputed reverts NotInAppealableState (no escrowDispute entry)", async () => {
+      // Create + buy, but skip raiseDispute. escrowDispute[0] stays at 0.
+      await makeListing({
+        title: "SR5-ND",
+        priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        stake,
+        clearKey: 0xbeefn,
+      });
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+
+      await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
+        contract,
+        "NotInAppealableState",
+      );
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 7 — Bug 2 regression: cap consistency under post-raise top-up
+    // ────────────────────────────────────────────────────────────────────
+    it("Reputation uses capAtRaiseWei, not live _capWei, after post-raise topUpStake", async () => {
+      // Under-staked at create: stake = cc only (< cc + dt → capped to cc).
+      await makeListing({
+        title: "SR5-US",
+        priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        stake: cc,
+        clearKey: 0xc0den,
+      });
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+
+      // capAtRaiseWei snapshots the small (under-staked) cap = cc.
+      expect(await contract.capAtRaiseWei(0)).to.eq(cc);
+
+      await ruleNoMajority(0); // AwaitingRetrial
+
+      // Top up well above ceiling so live _capWei (which would cap at cc+dt)
+      // diverges from capAtRaiseWei (= cc). If trigger were to use live cap,
+      // publisherStakeOnSuccess would jump by cc+dt instead of cc.
+      await contract.connect(signers.bob).topUpStake(0n, { value: dt * 2n });
+
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.triggerDefaultFinalization(0);
+
+      // Create a 2nd listing (B) for alice. Use $1000 price, half-staked so
+      // honestyB does NOT saturate at 10000 — keeps the rn delta visible.
+      const priceB = 1000_00n;
+      const ccB = courtCostWeiFor(priceB);
+      const dtB = deterrenceWeiFor(priceB);
+      const stB = ccB / 2n; // under-staked → liquidB < 10000
+      await makeListing({
+        title: "SR5-B",
+        priceCents: priceB,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        stake: stB,
+        clearKey: 0xb00bn,
+      });
+
+      // Expected trust under bug-2 fix: rn = capAtRaiseWei = cc.
+      const expectedRn = cc;
+      const liquidB = (stB * 10000n) / ccB;
+      let honestyB = ((stB + expectedRn) * 10000n) / (ccB + dtB);
+      if (honestyB > 10000n) honestyB = 10000n;
+      const expectedTrust = liquidB / 2n + honestyB / 2n;
+      expect(await contract.getTrustValue(1n)).to.eq(expectedTrust);
+
+      // Confirm the bug path would produce a DIFFERENT value (sanity check
+      // that the test is sensitive to the cap choice).
+      const bugRn = cc + dt;
+      let bugHonestyB = ((stB + bugRn) * 10000n) / (ccB + dtB);
+      if (bugHonestyB > 10000n) bugHonestyB = 10000n;
+      const bugTrust = liquidB / 2n + bugHonestyB / 2n;
+      expect(bugTrust).to.not.eq(expectedTrust);
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 8 — multi-copy: stake refund deferred until last live escrow
+    // ────────────────────────────────────────────────────────────────────
+    it("N=2 with two live escrows: trigger on one keeps stake; second settle releases it", async () => {
+      // 2-copy listing; bob (escrow 0) and ai1 (escrow 1) both buy. After
+      // 2nd buy listing flips to Sold but liveEscrowCount = 2.
+      await makeListing({
+        title: "SR5-N2",
+        priceCents,
+        copies: NumCopiesCategory.N,
+        numCopies: 2n,
+        stake,
+        clearKey: 0xa1cen, // n at the end is for bigint
+      });
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.ai1).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+      await ruleNoMajority(0);
+      await time.increase(24 * 60 * 60 + 10);
+
+      await contract.triggerDefaultFinalization(0);
+
+      // listing.stakedWei NOT refunded (liveEscrowCount still 1).
+      const midListing = await contract.listings(0);
+      expect(midListing.stakedWei).to.eq(stake);
+      expect(midListing.liveEscrowCount).to.eq(1);
+      // Seller pending so far: only escrow.amount, NOT stake.
+      expect(await contract.getPendingBalance(signers.alice.address)).to.eq(costWei);
+
+      // ai1 approves escrow 1 → _unlockStake's sold-out branch fires.
+      await contract.connect(signers.ai1).approveDelivery(1, 10);
+
+      const finalListing = await contract.listings(0);
+      expect(finalListing.stakedWei).to.eq(0n);
+      expect(finalListing.liveEscrowCount).to.eq(0);
+      // Seller pending = 2*costWei + stake.
+      expect(await contract.getPendingBalance(signers.alice.address)).to.eq(2n * costWei + stake);
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 9 — caller permissioning (un-gated by design)
+    // ────────────────────────────────────────────────────────────────────
+    it("Any EOA (non-buyer, non-seller, non-OG) can call triggerDefaultFinalization", async () => {
+      await openDisputeOneCopy();
+      await ruleNoMajority(0);
+      await time.increase(24 * 60 * 60 + 10);
+
+      // ai2 is unrelated to the escrow and not the OG.
+      await expect(contract.connect(signers.ai2).triggerDefaultFinalization(0)).to.not.be.reverted;
+
+      // Settlement happened correctly: seller got costWei + stake.
+      expect(await contract.getPendingBalance(signers.alice.address)).to.eq(costWei + stake);
+    });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Test 10 — ETH conservation invariant after happy-path trigger
+    // ────────────────────────────────────────────────────────────────────
+    it("Contract ETH balance == pendingWithdrawals + feeStoreBalanceWei + listing.stakedWei (no orphans)", async () => {
+      await openDisputeOneCopy();
+      await ruleNoMajority(0);
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.triggerDefaultFinalization(0);
+
+      // No appeals → only ETH inflows were stake (create), costWei (buy),
+      // stake (raise). Expected contract balance = 2*stake + costWei.
+      const contractBal = await ethers.provider.getBalance(contractAddress);
+
+      // Sum of accounted-for ETH.
+      const alicePending = await contract.getPendingBalance(signers.alice.address);
+      const bobPending = await contract.getPendingBalance(signers.bob.address);
+      const ai1Pending = await contract.getPendingBalance(signers.ai1.address);
+      const ai2Pending = await contract.getPendingBalance(signers.ai2.address);
+      const deployerPending = await contract.getPendingBalance(signers.deployer.address);
+      const listing = await contract.listings(0);
+      // feeStoreBalanceWei is private; round-trip via ogWithdraw to read it.
+      const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const receipt = await tx.wait();
+      const gas = receipt!.gasUsed * receipt!.gasPrice;
+      const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+      const feeStore = ogBalAfter - ogBalBefore + gas;
+
+      const accounted =
+        alicePending +
+        bobPending +
+        ai1Pending +
+        ai2Pending +
+        deployerPending +
+        feeStore +
+        listing.stakedWei;
+      expect(accounted).to.eq(contractBal);
     });
   });
 });

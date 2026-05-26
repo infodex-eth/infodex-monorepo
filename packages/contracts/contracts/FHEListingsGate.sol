@@ -16,6 +16,7 @@ interface IJurorCourt is IArbitrator {
     function getJurorPayoutData(
         uint256 disputeID
     ) external view returns (address[] memory majority, address[] memory minority);
+
     function getAppealRound(uint256 disputeID) external view returns (uint8);
 }
 
@@ -349,12 +350,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             publisherToIdx[wallet] = pIdx;
         }
 
-        numCopies =
-            copies == NumCopiesCategory.Infinite
-                ? 0
-                : copies == NumCopiesCategory.One
-                    ? 1
-                    : numCopies;
+        numCopies = copies == NumCopiesCategory.Infinite ? 0 : copies == NumCopiesCategory.One
+            ? 1
+            : numCopies;
 
         uint64 blockTimestampWhenPosted = uint64(block.timestamp);
         uint64 listingIdx = uint64(listings.length);
@@ -748,14 +746,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             disputeID
         );
 
-        _applyContingentSettlement(
-            escrowId,
-            disputeID,
-            listing,
-            escrowPre.buyer,
-            ruling,
-            majority
-        );
+        _applyContingentSettlement(escrowId, disputeID, listing, escrowPre.buyer, ruling, majority);
 
         _unlockStake(escrowId);
     }
@@ -972,12 +963,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         return IJurorCourt(address(arbitratorContract)).getAppealRound(disputeID);
     }
 
-    function triggerDefaultFinalization(uint256 escrowId) external {
-        EscrowLib.Escrow memory escrowPre = escrowState.escrows[escrowId];
-        Listing storage listing = listings[escrowPre.itemIdx];
-        uint128 cap = _capWei(listing);
+    error DefaultFinalizationOnlyIfNoDispute();
 
-        escrowState.forceFinalize(escrowId, cap);
+    function triggerDefaultFinalization(uint256 escrowId) external {
+        if (_disputeAppealRound(_disputeIdForEscrow(escrowId)) != 0)
+            revert DefaultFinalizationOnlyIfNoDispute();
+
+        escrowState.forceFinalize(escrowId, capAtRaiseWei[escrowId]);
 
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
 
@@ -985,6 +977,15 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // with no further action) → entire buyerDisputeFee flows to platform.
         // listing.stakedWei untouched. See game-theory.md.
         escrowState.feeStoreBalanceWei += uint256(escrow.buyerDisputeFee);
+
+        // Round-0 mappings shadow ETH held in escrow.buyerDisputeFee /
+        // listing.stakedWei (no separately-held court-cost ETH at round 0).
+        // Zero them for parity with executeAppealFallback /
+        // _applyContingentSettlement so stale slots never leak into future
+        // accounting reads.
+        publisherCourtStakeWei[escrowId] = 0;
+        buyerCourtStakeWei[escrowId] = 0;
+        capAtRaiseWei[escrowId] = 0;
 
         _unlockStake(escrowId);
         emit Ruling(arbitratorContract, 0, 1);
