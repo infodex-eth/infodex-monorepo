@@ -1,8 +1,8 @@
-import { useWallet } from "../providers/viem-wallet-provider"
-import { MyListingsSection } from "../listings/my-listings-section"
+import { useWallet } from "../providers/viem-wallet-provider";
+import { MyListingsSection } from "../listings/my-listings-section";
 
 export default function AccountPage() {
-  const { initializing, isConnected } = useWallet()
+  const { initializing, isConnected } = useWallet();
 
   return (
     <div class="flex flex-col gap-4">
@@ -14,5 +14,5 @@ export default function AccountPage() {
       )}
       <MyListingsSection />
     </div>
-  )
+  );
 }

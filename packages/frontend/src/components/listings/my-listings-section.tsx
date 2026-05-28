@@ -35,6 +35,7 @@ import { runPreflight, suggestedStakeWei, type PublishFormInputs } from "@/lib/p
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
+import { DeriveBurnerButton } from "../wallet/derive-burner-button";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
 type ListingData = GetListingsReturn[0][number];
@@ -120,21 +121,23 @@ export function MyListingsSection() {
       {!features.fheWritesEnabled && (
         <div class="alert alert-warning text-sm mb-2">
           <span>
-            FHE writes are disabled on {chain.name}. Switch to Sepolia (Testnet) to top up or
-            delist your listings.
+            FHE writes are disabled on {chain.name}. Switch to Sepolia (Testnet) to top up or delist
+            your listings.
           </span>
         </div>
       )}
       {features.fheWritesEnabled && !burner && (
-        <div class="alert alert-info text-sm mb-2">
-          <span>Derive a burner from the wallet connect modal to use stake controls.</span>
+        <div class="flex flex-col space-y-2 mb-2">
+          <div class="alert alert-info text-sm">
+            <span>Derive a burner from the wallet connect modal to use stake controls.</span>
+          </div>
+
+          <DeriveBurnerButton variant="inline" />
         </div>
       )}
       {loading && <p class="text-sm">Loading…</p>}
       {!loading && rows.length === 0 && (
-        <p class="text-sm text-base-content/70 m-0">
-          You have no active or under-staked listings.
-        </p>
+        <p class="text-sm text-base-content/70 m-0">You have no active or under-staked listings.</p>
       )}
       <div class="flex flex-col gap-3">
         {rows.map((row) => (
@@ -223,10 +226,7 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
     setPending("top-up");
     try {
       const { burnerBalanceWei, maxFeePerGas } = await readBurnerSituation(deps);
-      await topUpListingStake(
-        { listingIdx, addedStakeWei, burnerBalanceWei, maxFeePerGas },
-        deps,
-      );
+      await topUpListingStake({ listingIdx, addedStakeWei, burnerBalanceWei, maxFeePerGas }, deps);
       setTopUpEth("");
       onActionDone();
     } catch (err: any) {
@@ -247,10 +247,7 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
     setPending("delist");
     try {
       const { burnerBalanceWei, maxFeePerGas } = await readBurnerSituation(deps);
-      await delistListing(
-        { listingIdx, burnerBalanceWei, maxFeePerGas },
-        deps,
-      );
+      await delistListing({ listingIdx, burnerBalanceWei, maxFeePerGas }, deps);
       onActionDone();
     } catch (err: any) {
       setActionError(err?.shortMessage || err?.message || String(err));
@@ -451,7 +448,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
           burnerBalanceWei: balance,
           maxFeePerGas,
         },
-        deps,
+        deps
       );
       onDone();
     } catch (err: any) {
@@ -521,9 +518,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
           )}
           {!walletPopupNeeded && (
             <div class="alert alert-success text-xs">
-              <span>
-                New stake covered by the old-listing refund — no wallet popup needed.
-              </span>
+              <span>New stake covered by the old-listing refund — no wallet popup needed.</span>
             </div>
           )}
           {error && (

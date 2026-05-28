@@ -6,6 +6,7 @@ import AccountPage from "./components/pages/account";
 import TypographyPage from "./components/pages/typography";
 import NotePage from "./components/pages/note-page";
 import ListingsPage from "./components/pages/listings";
+import ListingDetailPage from "./components/pages/listing-detail";
 import PublishPage from "./components/pages/publish";
 
 export function App() {
@@ -20,6 +21,8 @@ export function App() {
           <Route path="/typography" component={TypographyPage} />
 
           <Route path="/listings" component={ListingsPage} />
+
+          <Route path="/listings/:listingIdx" component={ListingDetailPage} />
 
           <Route path="/publish" component={PublishPage} />
 
