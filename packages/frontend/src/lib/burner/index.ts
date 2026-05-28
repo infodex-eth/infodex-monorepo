@@ -54,3 +54,8 @@ export {
   encodeFundAndRegister,
   type ProxyCall,
 } from "./registry";
+
+export {
+  createBurnerBroadcaster,
+  type BurnerBroadcaster,
+} from "./sign-and-broadcast";

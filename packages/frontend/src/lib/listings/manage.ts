@@ -1,0 +1,334 @@
+// Publisher stake controls (M13.1).
+//
+// Calldata builders + burner-signed broadcast plumbing for the three
+// publisher-side stake operations introduced by the SR1/SR2 redesign:
+//
+//   1. `topUpStake(listingIdx)`      — raise stake on an active listing.
+//   2. `delistListing(listingIdx)`   — close a listing, refund stake.
+//   3. Bundled "re-list with different stake" (spec §3.2.1) —
+//      `[delistListing(oldIdx), createListing(args){value: newStakeWei}]`
+//      as a single `BurnerProxy.executeBatch` call. The proxy's
+//      intermediate balance (from `delistListing`'s low-level `.call`
+//      refund) plus optionally a wallet-popup top-up funds the inner
+//      `createListing.msg.value`.
+//
+// Wallet-popup invariant:
+//   - `topUp` / `delist` are silent (zero wallet popups) when the
+//     burner has enough residual ETH to cover gas + any added stake.
+//     `topUpListingStake` accepts the added stake via the outer
+//     `executeBatch` `msg.value`; the burner forwards it.
+//   - `relistWithDifferentStake` is silent when `newStake <= oldStake`
+//     (proxy refund covers the new listing). When `newStake > oldStake`
+//     the caller computes `walletTopUpWei` and one wallet popup tops
+//     up the burner. Mirrors `commitListing`'s pay-from-wallet pattern.
+//
+// Callers ensure `featuresFor(chainId).fheWritesEnabled && burner !== null`
+// before invoking — this lib does NOT re-gate the chain. Layer with
+// `BurnerGate` (or its equivalent) at the component boundary.
+
+import {
+  encodeFunctionData,
+  type Address,
+  type Chain,
+  type Hex,
+  type PublicClient,
+  type WalletClient,
+} from "viem";
+
+import { FHEListingsGate } from "@/contracts";
+import {
+  createBurnerBroadcaster,
+  encodeExecuteBatch,
+  type Burner,
+  type ProxyCall,
+} from "@/lib/burner";
+
+/** Gas ceiling for top-up / delist / relist `executeBatch`. Generous —
+ *  matches the publish-flow ceiling so the same accounting works for
+ *  both single-call and two-call batches. */
+export const STAKE_BATCH_GAS_LIMIT = 1_500_000n;
+
+/** Default safety buffer added to the wallet popup `value` when one is
+ *  required. 0.001 ETH. Residual stays on the burner. */
+export const DEFAULT_STAKE_WALLET_BUFFER_WEI = 1_000_000_000_000_000n;
+
+/** Subset of `PreflightCreateListingArgs` used by the relist flow. The
+ *  caller already has these from a prior `runPreflight` (e.g. when the
+ *  publisher edited the listing form before opting to bundle the
+ *  delist+create) — we don't recompute manifest/iv/FHE handles here. */
+export interface ReListCreateArgs {
+  readonly title: Hex;
+  readonly priceCentsUSD: bigint;
+  readonly copies: 0 | 1 | 2;
+  readonly releaseStrategy: 0 | 1 | 2;
+  readonly numCopies: bigint;
+  readonly inputKeyCt: Hex;
+  readonly inputProof: Hex;
+  readonly iv: Hex;
+  readonly manifestId: Hex;
+  readonly metaEvidenceURI: string;
+  readonly stakedWei: bigint;
+}
+
+export interface StakeOpDeps {
+  readonly burner: Burner;
+  readonly walletClient: WalletClient;
+  readonly walletAddr: Address;
+  readonly walletChain: Chain;
+  readonly publicClient: PublicClient;
+  readonly chainId: number;
+  readonly proxyAddr: Address;
+}
+
+/** Coarse-grained progress callback shared by the three flows. */
+export type StakeOpPhase =
+  | { kind: "awaitingWallet" }
+  | { kind: "broadcasting"; walletTxHash?: Hex };
+
+export interface StakeOpResult {
+  /** Present only when a wallet popup was required. */
+  readonly walletTxHash?: Hex;
+  /** Always present. */
+  readonly executeBatchTxHash: Hex;
+}
+
+/** Inner-call calldata builder: `topUpStake(listingIdx)`. */
+export function encodeTopUpStakeCall({
+  listingIdx,
+  addedStakeWei,
+}: {
+  listingIdx: bigint;
+  addedStakeWei: bigint;
+}): ProxyCall {
+  const data = encodeFunctionData({
+    abi: FHEListingsGate.abi,
+    functionName: "topUpStake",
+    args: [listingIdx],
+  });
+  return {
+    to: FHEListingsGate.address as Address,
+    value: addedStakeWei,
+    data,
+  };
+}
+
+/** Inner-call calldata builder: `delistListing(listingIdx)`. */
+export function encodeDelistListingCall({
+  listingIdx,
+}: {
+  listingIdx: bigint;
+}): ProxyCall {
+  const data = encodeFunctionData({
+    abi: FHEListingsGate.abi,
+    functionName: "delistListing",
+    args: [listingIdx],
+  });
+  return {
+    to: FHEListingsGate.address as Address,
+    value: 0n,
+    data,
+  };
+}
+
+/** Inner-call calldata builder: `createListing(...)`. Mirrors the
+ *  positional tuple in `commitListing`. Caller passes `stakedWei` as
+ *  the inner `value`. */
+export function encodeCreateListingCall(args: ReListCreateArgs): ProxyCall {
+  const data = encodeFunctionData({
+    abi: FHEListingsGate.abi,
+    functionName: "createListing",
+    args: [
+      args.title,
+      args.priceCentsUSD,
+      args.copies,
+      args.releaseStrategy,
+      args.numCopies,
+      args.inputKeyCt,
+      args.inputProof,
+      args.iv,
+      args.manifestId,
+      args.metaEvidenceURI,
+    ],
+  });
+  return {
+    to: FHEListingsGate.address as Address,
+    value: args.stakedWei,
+    data,
+  };
+}
+
+interface ExecuteBatchInput {
+  readonly calls: readonly ProxyCall[];
+  /** Outer `executeBatch` `msg.value`. The burner must hold this much
+   *  ETH at broadcast time; callers ensure the wallet pop-up (if any)
+   *  ran first. */
+  readonly executeBatchValueWei: bigint;
+  /** When > 0n, the burner can't cover `executeBatchValueWei + gas` on
+   *  its own — do one wallet popup before broadcasting. Caller is
+   *  responsible for computing this against the burner's live balance. */
+  readonly walletTopUpWei?: bigint;
+  readonly gas?: bigint;
+  readonly onPhase?: (phase: StakeOpPhase) => void;
+}
+
+/** Run a single `BurnerProxy.executeBatch` from the burner EOA. When
+ *  `walletTopUpWei > 0n`, do exactly one wallet popup that forwards
+ *  raw value to the burner first; otherwise broadcast silently.
+ *
+ *  This is the shared composition target for `topUpListingStake`,
+ *  `delistListing`, and `relistWithDifferentStake`. Direct callers can
+ *  use it too (e.g., a future multi-listing bulk delist). */
+export async function executeBurnerBatch(
+  input: ExecuteBatchInput,
+  deps: StakeOpDeps,
+): Promise<StakeOpResult> {
+  const { calls, executeBatchValueWei } = input;
+  const walletTopUpWei = input.walletTopUpWei ?? 0n;
+  const gas = input.gas ?? STAKE_BATCH_GAS_LIMIT;
+  const onPhase = input.onPhase ?? (() => undefined);
+  const { burner, walletClient, walletAddr, walletChain, publicClient, chainId, proxyAddr } = deps;
+
+  let walletTxHash: Hex | undefined;
+  if (walletTopUpWei > 0n) {
+    onPhase({ kind: "awaitingWallet" });
+    walletTxHash = await walletClient.sendTransaction({
+      account: walletAddr,
+      chain: walletChain,
+      to: burner.address,
+      value: walletTopUpWei,
+    });
+    await publicClient.waitForTransactionReceipt({ hash: walletTxHash });
+  }
+
+  const broadcaster = await createBurnerBroadcaster({ burner, publicClient, chainId });
+  const data = encodeExecuteBatch({ calls });
+
+  onPhase({ kind: "broadcasting", walletTxHash });
+  const { hash: executeBatchTxHash } = await broadcaster.send({
+    to: proxyAddr,
+    value: executeBatchValueWei,
+    data,
+    gas,
+  });
+
+  return { walletTxHash, executeBatchTxHash };
+}
+
+/** Top up an existing listing's stake. Silent path: zero wallet popups
+ *  when the burner balance ≥ `addedStakeWei + gas ceiling`. */
+export async function topUpListingStake(
+  input: {
+    readonly listingIdx: bigint;
+    readonly addedStakeWei: bigint;
+    /** Live burner balance in wei. The caller reads it from the public
+     *  client; we don't re-read it here so the lib stays test-friendly. */
+    readonly burnerBalanceWei: bigint;
+    readonly maxFeePerGas: bigint;
+    readonly walletBufferWei?: bigint;
+    readonly onPhase?: (phase: StakeOpPhase) => void;
+  },
+  deps: StakeOpDeps,
+): Promise<StakeOpResult> {
+  const { listingIdx, addedStakeWei, burnerBalanceWei, maxFeePerGas } = input;
+  const walletBufferWei = input.walletBufferWei ?? DEFAULT_STAKE_WALLET_BUFFER_WEI;
+
+  const gasCeilingWei = maxFeePerGas * STAKE_BATCH_GAS_LIMIT;
+  const required = addedStakeWei + gasCeilingWei;
+  const walletTopUpWei =
+    burnerBalanceWei >= required ? 0n : required - burnerBalanceWei + walletBufferWei;
+
+  return executeBurnerBatch(
+    {
+      calls: [encodeTopUpStakeCall({ listingIdx, addedStakeWei })],
+      executeBatchValueWei: addedStakeWei,
+      walletTopUpWei,
+      onPhase: input.onPhase,
+    },
+    deps,
+  );
+}
+
+/** Delist an active listing. The contract refunds `stakedWei` directly
+ *  to `msg.sender` (the proxy) per spec §3.1.3. The proxy holds the
+ *  refunded ETH until the next batch entry consumes it — for a
+ *  standalone delist there is no next entry, so the refund stays on the
+ *  proxy. (Future milestone: add a third batch entry that forwards the
+ *  refund to the publisher's wallet via the proxy's `withdrawTo`-style
+ *  helper; for now the proxy retains it, recoverable through the
+ *  bundled relist flow or M19's juror-pool changes.) */
+export async function delistListing(
+  input: {
+    readonly listingIdx: bigint;
+    readonly burnerBalanceWei: bigint;
+    readonly maxFeePerGas: bigint;
+    readonly walletBufferWei?: bigint;
+    readonly onPhase?: (phase: StakeOpPhase) => void;
+  },
+  deps: StakeOpDeps,
+): Promise<StakeOpResult> {
+  const { listingIdx, burnerBalanceWei, maxFeePerGas } = input;
+  const walletBufferWei = input.walletBufferWei ?? DEFAULT_STAKE_WALLET_BUFFER_WEI;
+
+  const gasCeilingWei = maxFeePerGas * STAKE_BATCH_GAS_LIMIT;
+  const walletTopUpWei =
+    burnerBalanceWei >= gasCeilingWei ? 0n : gasCeilingWei - burnerBalanceWei + walletBufferWei;
+
+  return executeBurnerBatch(
+    {
+      calls: [encodeDelistListingCall({ listingIdx })],
+      executeBatchValueWei: 0n,
+      walletTopUpWei,
+      onPhase: input.onPhase,
+    },
+    deps,
+  );
+}
+
+/** Bundled delist + create (spec §3.2.1). Two inner calls in a single
+ *  `executeBatch`. The outer `executeBatch.msg.value` covers the
+ *  `newStakeWei - oldStakedWei` shortfall (or `0n` when the new stake
+ *  is ≤ the old stake — the proxy's intermediate refund balance covers
+ *  it fully). When the burner can't cover the shortfall + gas, one
+ *  wallet popup tops it up. */
+export async function relistWithDifferentStake(
+  input: {
+    readonly oldListingIdx: bigint;
+    readonly oldStakedWei: bigint;
+    readonly newCreateArgs: ReListCreateArgs;
+    readonly burnerBalanceWei: bigint;
+    readonly maxFeePerGas: bigint;
+    readonly walletBufferWei?: bigint;
+    readonly onPhase?: (phase: StakeOpPhase) => void;
+  },
+  deps: StakeOpDeps,
+): Promise<StakeOpResult> {
+  const { oldListingIdx, oldStakedWei, newCreateArgs, burnerBalanceWei, maxFeePerGas } = input;
+  const walletBufferWei = input.walletBufferWei ?? DEFAULT_STAKE_WALLET_BUFFER_WEI;
+
+  const newStakeWei = newCreateArgs.stakedWei;
+  // The proxy's intermediate balance (from delistListing's refund)
+  // covers `oldStakedWei` of the new listing's `msg.value`. The outer
+  // executeBatch needs to forward the *shortfall* — anything in excess
+  // of the refund — so:
+  const executeBatchValueWei = newStakeWei > oldStakedWei ? newStakeWei - oldStakedWei : 0n;
+
+  const gasCeilingWei = maxFeePerGas * STAKE_BATCH_GAS_LIMIT;
+  const required = executeBatchValueWei + gasCeilingWei;
+  const walletTopUpWei =
+    burnerBalanceWei >= required ? 0n : required - burnerBalanceWei + walletBufferWei;
+
+  const calls: ProxyCall[] = [
+    encodeDelistListingCall({ listingIdx: oldListingIdx }),
+    encodeCreateListingCall(newCreateArgs),
+  ];
+
+  return executeBurnerBatch(
+    {
+      calls,
+      executeBatchValueWei,
+      walletTopUpWei,
+      onPhase: input.onPhase,
+    },
+    deps,
+  );
+}

@@ -1,30 +1,18 @@
 import { useWallet } from "../providers/viem-wallet-provider"
+import { MyListingsSection } from "../listings/my-listings-section"
 
 export default function AccountPage() {
   const { initializing, isConnected } = useWallet()
 
   return (
-    <>
-      <div>
-        <h1>Account</h1>
-        {isConnected ? (
-          <>
-            <h4>This is section heading</h4>
-            <h6>This is subsection heading</h6>
-            <p>And this is a paragraph.</p>
-          </>
-        ) : (
-          <>
-            {!initializing && (
-              <>
-                <h4>Connect your wallet to access account</h4>
-                <h6>This is subsection heading</h6>
-                <p>And here goes the paragraph</p>
-              </>
-            )}
-          </>
-        )}
-      </div>
-    </>
+    <div class="flex flex-col gap-4">
+      <h1 class="m-0">Account</h1>
+      {!isConnected && !initializing && (
+        <p class="text-sm text-base-content/70 m-0">
+          Connect your wallet to view account details and manage your published listings.
+        </p>
+      )}
+      <MyListingsSection />
+    </div>
   )
 }

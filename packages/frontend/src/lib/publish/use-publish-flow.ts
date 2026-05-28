@@ -47,13 +47,13 @@ import type {
   Chain,
   Hex,
   PublicClient,
-  TransactionSerializableEIP1559,
   WalletClient,
 } from "viem";
 
 import { BurnerProxyFactory, BurnerRegistry, FHEListingsGate } from "@/contracts";
 import {
   type Burner,
+  createBurnerBroadcaster,
   encodeExecuteBatch,
   encodeFactoryDeployProxy,
   encodeFundAndRegister,
@@ -569,8 +569,8 @@ export async function commitListing(
   // burner-signed broadcasts use the same upper-bound per gas unit. Any
   // unused gas refunds to the burner.
   const fees = await publicClient.estimateFeesPerGas();
-  const { maxFeePerGas, maxPriorityFeePerGas } = fees;
-  if (typeof maxFeePerGas !== "bigint" || typeof maxPriorityFeePerGas !== "bigint") {
+  const { maxFeePerGas } = fees;
+  if (typeof maxFeePerGas !== "bigint") {
     throw new Error("commitListing: publicClient.estimateFeesPerGas did not return EIP-1559 fees");
   }
 
@@ -619,34 +619,11 @@ export async function commitListing(
 
   // Lock the burner's nonce ONCE — viem's auto-nonce path would re-read
   // between sendTransaction calls and hand back the same value if the
-  // previous tx is still in the mempool.
-  let nonce = await publicClient.getTransactionCount({
-    address: burnerAddr,
-    blockTag: "pending",
-  });
-
-  async function signAndBroadcast(args: {
-    to: Address;
-    value: bigint;
-    data: Hex;
-    gas: bigint;
-  }): Promise<{ hash: Hex; serialized: Hex }> {
-    const tx: TransactionSerializableEIP1559 = {
-      type: "eip1559",
-      chainId,
-      to: args.to,
-      value: args.value,
-      data: args.data,
-      gas: args.gas,
-      maxFeePerGas,
-      maxPriorityFeePerGas,
-      nonce,
-    };
-    const serialized = await burner.account.signTransaction(tx);
-    const hash = await publicClient.sendRawTransaction({ serializedTransaction: serialized });
-    nonce++;
-    return { hash, serialized };
-  }
+  // previous tx is still in the mempool. Reuses the shared
+  // `lib/burner/sign-and-broadcast.ts` helper so `lib/listings/manage.ts`
+  // (M13.1 top-up / delist / relist) and `commitListing` lock the same way.
+  const broadcaster = await createBurnerBroadcaster({ burner, publicClient, chainId });
+  const signAndBroadcast = broadcaster.send;
 
   // 2. (Conditional.) Standalone Turbo top-up. Signed before broadcast so
   //    the raw bytes can land in IDB for M14 resume rebroadcast.
