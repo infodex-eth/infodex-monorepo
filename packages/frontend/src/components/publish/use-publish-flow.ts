@@ -14,6 +14,8 @@ import {
   commitListing,
   getBalance,
   runPreflight,
+  runUploads,
+  submitFundTransaction,
   type CommitListingOutput,
   type PreflightOutput,
   type PublishFormInputs,
@@ -42,11 +44,14 @@ interface UsePublishFlow {
  *  top-up tx is processed; once processed, the balance update lands
  *  within a few seconds. */
 const CREDIT_POLL_INTERVAL_MS = 5_000;
-/** Hard cap so a Payment-Service stall doesn't leave the user staring
- *  at a spinner forever. After the cap, the panel keeps showing
- *  `crediting` but the polling stops — the M14 pending-uploads banner
- *  will resume on next visit. */
-const CREDIT_POLL_TIMEOUT_MS = 5 * 60 * 1_000;
+/** Cadence at which the hook re-POSTs `submitFundTransaction({ txId })`
+ *  to nudge Turbo's Payment Service. Idempotent — the server dedupes by
+ *  tx id — so spamming this is harmless. M14 scope: "if the wait
+ *  exceeds an upper bound (e.g., 5 min, configurable), the orchestrator
+ *  re-POSTs submitFundTransaction({txId}) to nudge Turbo." The poll
+ *  loop itself runs indefinitely (cancelled only by unmount / Reset);
+ *  if the user navigates away, the banner picks up. */
+const CREDIT_NUDGE_INTERVAL_MS = 5 * 60 * 1_000;
 
 export function usePublishFlow(deps: UsePublishFlowDeps): UsePublishFlow {
   const [phase, setPhase] = useState<PublishPhase>({ kind: "idle" });
@@ -99,48 +104,87 @@ export function usePublishFlow(deps: UsePublishFlowDeps): UsePublishFlow {
         // already had enough credit (`turboTopUpWei === 0n`) — the
         // top-up tx was never sent.
         const target = preflight.topUp.expectedBalanceWinc;
-        if (preflight.turboTopUpWei === 0n || target === 0n) {
-          setPhase({
-            kind: "committed",
-            walletTxHash: out.walletTxHash,
-            topUpTxHash: out.topUpTxHash,
-            deployProxyTxHash: out.deployProxyTxHash,
-            executeBatchTxHash: out.executeBatchTxHash,
-          });
-          return;
-        }
-
-        setPhase({ kind: "crediting", expectedBalanceWinc: target });
-        const deadline = Date.now() + CREDIT_POLL_TIMEOUT_MS;
-        while (!cancelRef.current && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, CREDIT_POLL_INTERVAL_MS));
-          if (cancelRef.current) return;
-          try {
-            const bal = await getBalance({
-              burnerAddress: burner.address,
-              burnerPrivateKeyHex: burner.privateKeyHex,
-              chainId,
-            });
-            setPhase({
-              kind: "crediting",
-              expectedBalanceWinc: target,
-              currentBalanceWinc: bal.winc,
-            });
-            if (bal.winc >= target) break;
-          } catch {
-            // Transient Payment-Service hiccup — keep polling until the
-            // deadline. The error-state surface is reserved for hard
-            // failures (signing / broadcast) that the user must react to.
-          }
-        }
-
-        if (cancelRef.current) return;
-        setPhase({
+        const committedPhase: PublishPhase = {
           kind: "committed",
           walletTxHash: out.walletTxHash,
           topUpTxHash: out.topUpTxHash,
           deployProxyTxHash: out.deployProxyTxHash,
           executeBatchTxHash: out.executeBatchTxHash,
+        };
+        if (preflight.turboTopUpWei !== 0n && target !== 0n) {
+          setPhase({ kind: "crediting", expectedBalanceWinc: target });
+          let lastNudgeAt = Date.now();
+          let credited = false;
+          while (!cancelRef.current && !credited) {
+            await new Promise((r) => setTimeout(r, CREDIT_POLL_INTERVAL_MS));
+            if (cancelRef.current) return;
+            if (
+              out.topUpTxHash &&
+              Date.now() - lastNudgeAt >= CREDIT_NUDGE_INTERVAL_MS
+            ) {
+              lastNudgeAt = Date.now();
+              try {
+                await submitFundTransaction({
+                  txId: out.topUpTxHash,
+                  burnerPrivateKeyHex: burner.privateKeyHex,
+                  chainId,
+                });
+              } catch {
+                // Idempotent on the Payment Service; transient errors
+                // get retried by the next nudge tick.
+              }
+            }
+            try {
+              const bal = await getBalance({
+                burnerAddress: burner.address,
+                burnerPrivateKeyHex: burner.privateKeyHex,
+                chainId,
+              });
+              setPhase({
+                kind: "crediting",
+                expectedBalanceWinc: target,
+                currentBalanceWinc: bal.winc,
+              });
+              if (bal.winc >= target) credited = true;
+            } catch {
+              // Transient Payment-Service hiccup — keep polling.
+              // Hard failures (signing / broadcast) belong to the error
+              // surface; balance reads are best-effort.
+            }
+          }
+        }
+
+        if (cancelRef.current) return;
+        setPhase(committedPhase);
+
+        // Upload phase — M14. Stream the four signed data items in spec
+        // order; deletes the IDB row on success. On failure the row stays
+        // at `status="uploading"` and the banner picks it up.
+        const uploadCommon = {
+          walletTxHash: out.walletTxHash,
+          topUpTxHash: out.topUpTxHash,
+          deployProxyTxHash: out.deployProxyTxHash,
+          executeBatchTxHash: out.executeBatchTxHash,
+        };
+        const uploadResult = await runUploads(
+          { id: preflight.manifestId },
+          {
+            burner,
+            chainId,
+            onPhase: (p) => {
+              if (cancelRef.current) return;
+              if (p.kind === "uploading") {
+                setPhase({ kind: "uploading", which: p.which, ...uploadCommon });
+              }
+            },
+          },
+        );
+
+        if (cancelRef.current) return;
+        setPhase({
+          kind: "uploaded",
+          manifestId: uploadResult.manifestId,
+          ...uploadCommon,
         });
       } catch (err: any) {
         console.error(err);

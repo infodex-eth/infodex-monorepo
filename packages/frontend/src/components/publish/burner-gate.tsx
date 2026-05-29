@@ -41,8 +41,8 @@ export function BurnerGate() {
       <OverlayShell>
         <h6 class="m-0">FHE writes are disabled on {chain.name}</h6>
         <small class="text-base-content/80">
-          Browser-side encryption requires Zama's hosted relayer. Switch to <strong>Sepolia
-          (Testnet)</strong> in the chain selector.
+          Browser-side encryption requires Zama's hosted relayer. Switch to{" "}
+          <strong>Sepolia (Testnet)</strong> in the chain selector.
         </small>
       </OverlayShell>
     );
@@ -53,9 +53,9 @@ export function BurnerGate() {
       <OverlayShell>
         <h6 class="m-0">Derive a burner to publish</h6>
         <small class="text-base-content/80">
-          You'll be asked to sign one EIP-712 typed-data message. This produces the burner key
-          that signs every publish-side transaction on your behalf — your wallet only signs once
-          to fund the listing.
+          You'll be asked to sign one EIP-712 typed-data message. This produces the burner key that
+          signs every publish-side transaction on your behalf — your wallet only signs once to fund
+          the listing.
         </small>
         <DeriveBurnerButton variant="inline" ctaLabel="Derive burner" />
       </OverlayShell>
@@ -65,15 +65,17 @@ export function BurnerGate() {
   // Cached + FHE-enabled chain → render the persistent strip instead of an
   // overlay. The publish form below stays interactive.
   return (
-    <div class="alert alert-success mt-2 mb-4 text-sm flex items-center gap-3">
-      <span class="grow">
-        Burner ready: <code class="font-mono text-xs break-all">{burner?.address}</code>
-        {address && (
-          <span class="block text-xs text-base-content/70 mt-1">
-            authorised by wallet <code class="font-mono">{address}</code>
-          </span>
-        )}
+    <div class="alert alert-success mt-2 mb-4 text-sm flex flex-col gap-2 items-start">
+      <span class="block m-0 text-nowrap">
+        Burner ready:{" "}
+        <code class="font-mono break-all text-base-content/70">{burner?.address}</code>
       </span>
+      {address && (
+        <span class="block m-0 text-nowrap">
+          Authorised by wallet:{" "}
+          <code class="font-mono break-all text-base-content/70">{address}</code>
+        </span>
+      )}
     </div>
   );
 }

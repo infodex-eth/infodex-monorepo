@@ -24,6 +24,7 @@ import { suggestedStakeWei } from "@/lib/publish";
 import type { PublishFormInputs } from "@/lib/publish";
 import { BurnerGate } from "../publish/burner-gate";
 import { MarkdownEditor } from "../publish/markdown-editor";
+import { PendingUploadsBanner } from "../publish/pending-uploads-banner";
 import { PrivateFilePicker } from "../publish/private-file-picker";
 import { StakeInput } from "../publish/stake-input";
 import { StatusPanel } from "../publish/status-panel";
@@ -217,6 +218,7 @@ export default function PublishPage() {
     flow.phase.kind === "awaitingWallet" ||
     flow.phase.kind === "broadcasting" ||
     flow.phase.kind === "crediting" ||
+    flow.phase.kind === "uploading" ||
     Object.keys(errors).length > 0 ||
     !isConnected ||
     !burner ||
@@ -225,6 +227,14 @@ export default function PublishPage() {
   return (
     <div class="max-w-2xl">
       <h3>Publish a listing</h3>
+
+      <PendingUploadsBanner
+        walletAddr={address}
+        chainId={chain.id}
+        burner={burner}
+        publicClient={publicClient}
+        walletChain={chain}
+      />
 
       <div class="relative">
         <BurnerGate />
@@ -336,10 +346,7 @@ export default function PublishPage() {
               class="select select-bordered w-full"
               value={form.releaseStrategy}
               onChange={(e) =>
-                update(
-                  "releaseStrategy",
-                  Number((e.target as HTMLSelectElement).value) as Strategy,
-                )
+                update("releaseStrategy", Number((e.target as HTMLSelectElement).value) as Strategy)
               }
             >
               {STRATEGY_OPTIONS.map((opt) => (
@@ -385,7 +392,7 @@ export default function PublishPage() {
               update(
                 "stakeEth",
                 // Trim trailing zeros — `formatEther` returns "0.009000000000000000".
-                trimTrailingZeros(formatWeiToEth(recommendedStakeWei)),
+                trimTrailingZeros(formatWeiToEth(recommendedStakeWei))
               );
             }}
             error={fieldError("stakeEth")}

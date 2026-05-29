@@ -64,6 +64,7 @@ export {
 
 export {
   put as putPendingUpload,
+  getById as getPendingUploadById,
   getByWalletChain as getPendingUploadsByWalletChain,
   deletePending as deletePendingUpload,
   markStatus as markPendingUploadStatus,
@@ -72,6 +73,16 @@ export {
   type PendingUploadStatus,
   type SignedDataItemRefs,
 } from "./pending-uploads";
+
+export {
+  runUploads,
+  resumeUpload,
+  type RunUploadsDeps,
+  type ResumeUploadDeps,
+  type UploadPhase,
+  type UploadResult,
+  type WhichUpload,
+} from "./upload";
 
 export {
   BASE_COURT_COST_WEI,

@@ -1,0 +1,351 @@
+// Upload phase (M14).
+//
+// After `commitListing` lands the on-chain `Listing.manifestId`, the four
+// pre-signed ANS-104 data items still live only in the IDB row. M14 drives
+// them through Turbo in spec order (`publicMd → privateEnc → metaEvidence →
+// manifest`) and deletes the row on success.
+//
+// `runUploads` is the active-flow path used by `usePublishFlow` once
+// crediting resolves; it assumes the burner has enough Turbo balance and
+// performs the four uploads only. `resumeUpload` is the banner-click path
+// used when the user closed the tab between commit and upload: it re-derives
+// the credit state, re-POSTs `submitFundTransaction({ txId })` (idempotent),
+// rebroadcasts the original top-up tx if it dropped from mempool, or builds
+// + signs + broadcasts a fresh top-up tx when the preflight thought the
+// burner already had enough credit but the balance reads otherwise now.
+//
+// `cost-charge skew`: a mid-stream failure leaves `status = "uploading"`. The
+// banner picks it up; resuming may re-upload already-finished items (Turbo
+// charges winc per upload), but the resulting Arweave ids are byte-identical
+// so the gateway resolves either way. v1 accepts the worst-case 4× re-payment
+// (≤ few cents) rather than tracking per-item progress.
+
+import type { Address, Hex, PublicClient } from "viem";
+
+import { createBurnerBroadcaster, type Burner } from "@/lib/burner";
+
+import {
+  getById as getPendingUpload,
+  update as updatePendingUpload,
+  deletePending as deletePendingUpload,
+  markStatus as markPendingUploadStatus,
+  type PendingUpload,
+} from "./pending-uploads";
+import {
+  buildTopUpTx,
+  getBalance,
+  getTurboPaymentWallet,
+  submitFundTransaction,
+  uploadDataItem,
+  wincToWei,
+} from "./turbo";
+
+/** Polling cadence for the credit / mempool wait. Sepolia's Payment Service
+ *  requires ≥5 confirmations (~60–90 s) before processing a top-up tx, then
+ *  the balance update lands within a few seconds. */
+const DEFAULT_POLL_MS = 5_000;
+/** Every NUDGE_INTERVAL the resume loop re-POSTs `submitFundTransaction`
+ *  (idempotent on the Payment Service side) to dislodge an unattributed
+ *  top-up tx. M14 scope says "5 min, configurable". */
+const DEFAULT_NUDGE_MS = 5 * 60 * 1_000;
+
+let _pollIntervalMs = DEFAULT_POLL_MS;
+let _nudgeIntervalMs = DEFAULT_NUDGE_MS;
+
+/** Test-only — shorten the credit-poll / submitFundTransaction-nudge
+ *  cadence so vitest doesn't have to play tricks with `vi.useFakeTimers()`.
+ *  Production callers never invoke this. */
+export function _setIntervalsForTesting(opts: {
+  pollMs?: number;
+  nudgeMs?: number;
+}): void {
+  if (opts.pollMs !== undefined) _pollIntervalMs = opts.pollMs;
+  if (opts.nudgeMs !== undefined) _nudgeIntervalMs = opts.nudgeMs;
+}
+
+export function _resetIntervalsForTesting(): void {
+  _pollIntervalMs = DEFAULT_POLL_MS;
+  _nudgeIntervalMs = DEFAULT_NUDGE_MS;
+}
+
+/** Indices in the four-item spec order. Lets the status panel render
+ *  `Uploading 2/4 (private file)` without leaking strings up the stack. */
+export type WhichUpload = 1 | 2 | 3 | 4;
+
+export type UploadPhase =
+  | { kind: "checkingBalance" }
+  | { kind: "submittingFundTx"; txId: Hex }
+  | { kind: "rebroadcastingTopUp"; txId: Hex }
+  | { kind: "buildingFreshTopUp" }
+  | {
+      kind: "creditingWait";
+      expectedBalanceWinc: bigint;
+      currentBalanceWinc?: bigint;
+    }
+  | { kind: "uploading"; which: WhichUpload };
+
+export interface UploadResult {
+  /** Base64url ANS-104 ids returned by Turbo. The manifest id matches
+   *  `Listing.manifestId` (base64url form). */
+  readonly publicMdId: string;
+  readonly privateEncId: string;
+  readonly metaEvidenceId: string;
+  readonly manifestId: string;
+}
+
+export interface RunUploadsDeps {
+  readonly burner: Burner;
+  readonly chainId: number;
+  /** Optional progress callback. Banner consumes this to render per-item
+   *  progress; the active flow can pass through to its own phase state. */
+  readonly onPhase?: (phase: UploadPhase) => void;
+}
+
+export interface ResumeUploadDeps extends RunUploadsDeps {
+  readonly publicClient: PublicClient;
+  /** Cancellation. Banner sets this to an `AbortController.signal` and
+   *  aborts on row unmount. `runUploads` honours it between uploads. */
+  readonly signal?: AbortSignal;
+}
+
+interface StoredFormArgs {
+  readonly topUp: {
+    readonly to: Address;
+    readonly value: bigint;
+    readonly data: Hex;
+    readonly expectedBalanceWinc: bigint;
+  };
+  readonly turboTopUpWei: bigint;
+  readonly topUpTxId?: Hex;
+  readonly topUpSignedTxBytes?: Hex;
+}
+
+function readFormArgs(row: PendingUpload): StoredFormArgs {
+  const fa = row.formArgs as unknown as Partial<StoredFormArgs>;
+  if (!fa || typeof fa !== "object" || !fa.topUp) {
+    throw new Error(
+      `upload: row ${JSON.stringify(row.id)} is missing formArgs.topUp — re-run preflight`,
+    );
+  }
+  if (typeof fa.turboTopUpWei !== "bigint") {
+    throw new Error(
+      `upload: row ${JSON.stringify(row.id)} has non-bigint formArgs.turboTopUpWei`,
+    );
+  }
+  return fa as StoredFormArgs;
+}
+
+async function blobToBytes(blob: Blob): Promise<Uint8Array> {
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function checkAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new DOMException("Upload aborted", "AbortError");
+}
+
+async function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) throw new DOMException("Upload aborted", "AbortError");
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new DOMException("Upload aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Stream the four signed data items in spec order. Flips `status` to
+ *  `"uploading"` before the first call and deletes the row on success.
+ *  Throws on the first failure; the row stays at `"uploading"` so the
+ *  banner picks it up. */
+export async function runUploads(
+  { id }: { id: string },
+  deps: RunUploadsDeps,
+): Promise<UploadResult> {
+  const { burner, chainId, onPhase } = deps;
+  const row = await getPendingUpload(id);
+  if (!row) {
+    throw new Error(`runUploads: no pending-upload row with id ${JSON.stringify(id)}`);
+  }
+  await markPendingUploadStatus(id, "uploading");
+
+  const items: Array<{ which: WhichUpload; blob: Blob }> = [
+    { which: 1, blob: row.dataItems.publicMd },
+    { which: 2, blob: row.dataItems.privateEnc },
+    { which: 3, blob: row.dataItems.metaEvidence },
+    { which: 4, blob: row.dataItems.manifest },
+  ];
+
+  const ids: string[] = [];
+  for (const item of items) {
+    onPhase?.({ kind: "uploading", which: item.which });
+    const signedBytes = await blobToBytes(item.blob);
+    const { id: uploadedId } = await uploadDataItem({
+      signedBytes,
+      burnerPrivateKeyHex: burner.privateKeyHex,
+      chainId,
+    });
+    ids.push(uploadedId);
+  }
+
+  await deletePendingUpload(id);
+
+  return {
+    publicMdId: ids[0],
+    privateEncId: ids[1],
+    metaEvidenceId: ids[2],
+    manifestId: ids[3],
+  };
+}
+
+/** Re-derive the credit state for a `"committed"` / `"uploading"` row and
+ *  drive the uploads. Handles three top-up sub-cases:
+ *   - balance already ≥ target → uploads directly
+ *   - `topUpTxId` set but balance below → submitFundTransaction nudge,
+ *     rebroadcast `topUpSignedTxBytes` if the tx dropped from mempool, poll
+ *   - `topUpTxId === undefined` (preflight thought balance sufficed) →
+ *     build + sign + broadcast a fresh top-up tx, persist new ids, poll */
+export async function resumeUpload(
+  { id }: { id: string },
+  deps: ResumeUploadDeps,
+): Promise<UploadResult> {
+  const { burner, chainId, publicClient, onPhase, signal } = deps;
+
+  const row = await getPendingUpload(id);
+  if (!row) {
+    throw new Error(`resumeUpload: no pending-upload row with id ${JSON.stringify(id)}`);
+  }
+  if (row.status === "preflight") {
+    throw new Error(
+      `resumeUpload: row ${JSON.stringify(id)} is at status="preflight" — commit hasn't happened`,
+    );
+  }
+  const fa = readFormArgs(row);
+  const expectedBalanceWinc = fa.topUp.expectedBalanceWinc;
+
+  checkAborted(signal);
+  onPhase?.({ kind: "checkingBalance" });
+  let bal = await getBalance({
+    burnerAddress: burner.address,
+    burnerPrivateKeyHex: burner.privateKeyHex,
+    chainId,
+  });
+
+  if (bal.winc < expectedBalanceWinc) {
+    // Sub-case A: a top-up tx was broadcast at commit time. Nudge the
+    // Payment Service and check the mempool.
+    let effectiveTxId: Hex | undefined = fa.topUpTxId;
+    let effectiveSignedBytes: Hex | undefined = fa.topUpSignedTxBytes;
+
+    if (effectiveTxId === undefined) {
+      // Sub-case B: preflight skipped the top-up but the balance has since
+      // drained (e.g., the burner published a different listing in another
+      // tab). Build + sign + broadcast a fresh top-up tx using the same
+      // sizing as preflight.
+      onPhase?.({ kind: "buildingFreshTopUp" });
+      const deficit = expectedBalanceWinc - bal.winc;
+      const amountWei = await wincToWei({
+        winc: deficit,
+        burnerPrivateKeyHex: burner.privateKeyHex,
+        chainId,
+      });
+      const paymentWallet = await getTurboPaymentWallet({ chainId });
+      const txFields = buildTopUpTx({
+        amountWei,
+        destinationAddress: burner.address,
+        paymentWallet: paymentWallet.ethereum,
+      });
+      const broadcaster = await createBurnerBroadcaster({ burner, publicClient, chainId });
+      const { hash, serialized } = await broadcaster.send({
+        to: txFields.to,
+        value: txFields.value,
+        data: txFields.data,
+        // Mirror the M12 gas-limit constant. Importing the publish-flow
+        // module here would create a cycle (`use-publish-flow` imports this
+        // file via the barrel), so duplicate the value rather than import.
+        gas: 60_000n,
+      });
+      effectiveTxId = hash;
+      effectiveSignedBytes = serialized;
+      await updatePendingUpload(row.id, (existing) => ({
+        ...existing,
+        formArgs: {
+          ...existing.formArgs,
+          topUpTxId: hash,
+          topUpSignedTxBytes: serialized,
+        },
+      }));
+    } else {
+      onPhase?.({ kind: "submittingFundTx", txId: effectiveTxId });
+      await submitFundTransaction({
+        txId: effectiveTxId,
+        burnerPrivateKeyHex: burner.privateKeyHex,
+        chainId,
+      });
+    }
+
+    // Poll until balance clears the bar, with periodic nudges + mempool
+    // recovery. Indefinite by design — banner cancels via `signal`.
+    let lastNudgeAt = Date.now();
+    let mempoolCheckedAt = 0;
+    while (bal.winc < expectedBalanceWinc) {
+      onPhase?.({
+        kind: "creditingWait",
+        expectedBalanceWinc,
+        currentBalanceWinc: bal.winc,
+      });
+      await sleep(_pollIntervalMs, signal);
+
+      // Mempool recovery: if the top-up tx isn't in the mempool or a
+      // block, rebroadcast the original signed bytes. viem's
+      // `getTransaction` throws when the tx is unknown — treat that as
+      // "dropped" and rebroadcast. Once-per-resume to keep noise low.
+      if (effectiveSignedBytes !== undefined && mempoolCheckedAt === 0) {
+        mempoolCheckedAt = Date.now();
+        try {
+          await publicClient.getTransaction({ hash: effectiveTxId });
+        } catch {
+          onPhase?.({ kind: "rebroadcastingTopUp", txId: effectiveTxId });
+          try {
+            await publicClient.sendRawTransaction({
+              serializedTransaction: effectiveSignedBytes,
+            });
+          } catch {
+            // already-known is fine; any other failure surfaces on the
+            // next poll iteration's getBalance error path.
+          }
+        }
+      }
+
+      // Nudge: re-POST submitFundTransaction every _nudgeIntervalMs.
+      if (Date.now() - lastNudgeAt >= _nudgeIntervalMs) {
+        lastNudgeAt = Date.now();
+        try {
+          await submitFundTransaction({
+            txId: effectiveTxId,
+            burnerPrivateKeyHex: burner.privateKeyHex,
+            chainId,
+          });
+        } catch {
+          // Idempotent; transient failures are recovered by the next nudge.
+        }
+      }
+
+      try {
+        bal = await getBalance({
+          burnerAddress: burner.address,
+          burnerPrivateKeyHex: burner.privateKeyHex,
+          chainId,
+        });
+      } catch {
+        // Transient Payment-Service hiccup — keep polling.
+      }
+    }
+  }
+
+  return runUploads({ id }, { burner, chainId, onPhase });
+}

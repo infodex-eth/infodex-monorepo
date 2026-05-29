@@ -67,6 +67,13 @@ export async function put(entry: PendingUpload): Promise<void> {
   await set(entry.id, entry, store());
 }
 
+/** Read a single row by id. Returns `undefined` if the row was deleted or
+ *  never written. M14 `runUploads` / `resumeUpload` thread this directly,
+ *  rather than scanning via `getByWalletChain`. */
+export async function getById(id: string): Promise<PendingUpload | undefined> {
+  return get<PendingUpload>(id, store());
+}
+
 export async function getByWalletChain(filter: {
   walletAddr: Address;
   chainId: number;
