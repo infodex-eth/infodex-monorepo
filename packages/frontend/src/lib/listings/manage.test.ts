@@ -25,6 +25,7 @@ import {
   encodeTopUpStakeCall,
   executeBurnerBatch,
   relistWithDifferentStake,
+  RELIST_TURBO_TOPUP_GAS_LIMIT,
   STAKE_BATCH_GAS_LIMIT,
   topUpListingStake,
   type ReListCreateArgs,
@@ -331,6 +332,43 @@ describe("relistWithDifferentStake", () => {
       .serializedTransaction as Hex;
     const parsed = parseTransaction(broadcast);
     // viem omits `value` when it serializes 0n.
+    expect(parsed.value ?? 0n).toBe(0n);
+  });
+
+  it("folds turboTopUpWei + its gas into the wallet popup, not the executeBatch value", async () => {
+    const deps = makeDeps();
+    const sendWallet = (deps.walletClient as unknown as ReturnType<typeof makeMockWalletClient>["client"]).sendTransaction;
+    const maxFeePerGas = 30_000_000_000n;
+    const turboTopUpWei = 4_000_000_000_000_000n; // ~0.004 ETH for Turbo credit
+    // New stake is fully covered by the old refund (executeBatchValueWei = 0)
+    // and the burner is empty, so the ONLY reason for a popup is funding the
+    // burner's later Turbo top-up (resumeUpload's fresh-top-up sub-case).
+    const newCreateArgs = { ...SAMPLE_CREATE_ARGS, stakedWei: 30_000n };
+
+    await relistWithDifferentStake(
+      {
+        oldListingIdx: 11n,
+        oldStakedWei: 50_000n,
+        newCreateArgs,
+        burnerBalanceWei: 0n,
+        maxFeePerGas,
+        turboTopUpWei,
+      },
+      deps,
+    );
+
+    expect(sendWallet).toHaveBeenCalledTimes(1);
+    const popupValue = sendWallet.mock.calls[0][0].value as bigint;
+    const topUpGasCeiling = maxFeePerGas * RELIST_TURBO_TOPUP_GAS_LIMIT;
+    // Popup forwards at least turboTopUpWei + the top-up gas so the burner can
+    // self-fund the Turbo top-up after the batch.
+    expect(popupValue).toBeGreaterThanOrEqual(turboTopUpWei + topUpGasCeiling);
+
+    // The Turbo wei must stay on the burner — it is NOT added to the inner
+    // executeBatch msg.value (which only covers the stake shortfall, 0n here).
+    const broadcast = (deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"]).sendRawTransaction.mock.calls[0][0]
+      .serializedTransaction as Hex;
+    const parsed = parseTransaction(broadcast);
     expect(parsed.value ?? 0n).toBe(0n);
   });
 });

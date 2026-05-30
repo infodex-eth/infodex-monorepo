@@ -90,6 +90,15 @@ export default defineConfig({
     alias: [{ find: "@", replacement: path.resolve(__dirname, "./src") }],
   },
 
+  // The FHE worker (`src/lib/publish/fhe.worker.ts`) dynamically imports the
+  // Zama relayer SDK, which is code-split into the `fhe-sdk` chunk. Code
+  // splitting inside a worker requires ES output — the default "iife" worker
+  // format can't represent it. Module workers (`{ type: "module" }`) are ESM
+  // anyway, so this is consistent.
+  worker: {
+    format: "es",
+  },
+
   build: {
     target: "esnext",
     minify: true, // Let's turn minification on for production size testing

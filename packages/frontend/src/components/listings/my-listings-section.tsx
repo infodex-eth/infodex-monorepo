@@ -31,10 +31,22 @@ import {
   topUpListingStake,
   type StakeOpDeps,
 } from "@/lib/listings/manage";
-import { runPreflight, suggestedStakeWei, type PublishFormInputs } from "@/lib/publish";
+import { fetchPublicMd } from "@/lib/arweave/fetch";
+import {
+  markPendingUploadStatus,
+  recoverPrivateFile,
+  resumeUpload,
+  runPreflight,
+  suggestedStakeWei,
+  type FheSignTypedDataFn,
+  type PublishFormInputs,
+  type RecoverPrivatePhase,
+  type UploadPhase,
+} from "@/lib/publish";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
+import { PrivateFilePicker } from "../publish/private-file-picker";
 import { DeriveBurnerButton } from "../wallet/derive-burner-button";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
@@ -331,7 +343,7 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
       )}
       <button
         type="button"
-        class="btn btn-ghost btn-sm self-start"
+        class="btn btn-sm btn-outline self-start"
         disabled={!writesReady || !canDelist || pending !== null}
         onClick={() => setRelistOpen(true)}
         title={
@@ -377,6 +389,12 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [walletPopupNeeded, setWalletPopupNeeded] = useState(false);
+  const [publicLoading, setPublicLoading] = useState(true);
+  const [recovering, setRecovering] = useState(false);
+  const [recoverPhase, setRecoverPhase] = useState<RecoverPrivatePhase | null>(null);
+  const [recoverError, setRecoverError] = useState<string | undefined>();
+  const [recovered, setRecovered] = useState(false);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
 
   const newStakeWei = useMemo(() => {
     const t = stakeEth.trim();
@@ -392,6 +410,62 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
     setWalletPopupNeeded(newStakeWei !== null && newStakeWei > listing.stakedWei);
   }, [newStakeWei, listing.stakedWei]);
 
+  // Public description is plaintext on Arweave — pre-fill it on open with no
+  // wallet prompt. The gateway-fallback fetch handles fresh uploads.
+  useEffect(() => {
+    let cancelled = false;
+    setPublicLoading(true);
+    (async () => {
+      try {
+        const md = await fetchPublicMd(listing.manifestId);
+        if (!cancelled) setPublicMd(md);
+      } catch {
+        // Leave empty — the user can type the description manually.
+      } finally {
+        if (!cancelled) setPublicLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [listing.manifestId]);
+
+  async function onRecoverPrivate() {
+    setRecoverError(undefined);
+    const deps = getDeps();
+    if (!deps) {
+      setRecoverError("Wallet/burner not ready");
+      return;
+    }
+    setRecovering(true);
+    try {
+      const signTypedData = deps.walletClient.signTypedData.bind(
+        deps.walletClient,
+      ) as unknown as FheSignTypedDataFn;
+      const bytes = await recoverPrivateFile({
+        keyCt: listing.keyCt,
+        manifestId: listing.manifestId,
+        walletAddr: deps.walletAddr,
+        signTypedData,
+        chainId: deps.chainId,
+        onPhase: setRecoverPhase,
+      });
+      setPrivateFile(
+        // Cast mirrors aes.ts: the recovered Uint8Array is ArrayBuffer-backed
+        // at runtime, but TS widens it to `ArrayBufferLike` (incl. SAB).
+        new File([bytes as unknown as BlobPart], `previous-listing-${listingIdx}.bin`, {
+          type: "application/octet-stream",
+        }),
+      );
+      setRecovered(true);
+    } catch (err) {
+      setRecoverError(friendlyRecoverError(err));
+    } finally {
+      setRecovering(false);
+      setRecoverPhase(null);
+    }
+  }
+
   async function onSubmit(e: Event) {
     e.preventDefault();
     setError(undefined);
@@ -400,7 +474,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
       return;
     }
     if (!privateFile) {
-      setError("Re-upload the private file (it cannot be reconstructed client-side)");
+      setError("Add the private file — recover it from the previous listing or upload manually");
       return;
     }
     if (publicMd.trim().length === 0) {
@@ -447,8 +521,29 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
           newCreateArgs: preflight.formArgs,
           burnerBalanceWei: balance,
           maxFeePerGas,
+          turboTopUpWei: preflight.turboTopUpWei,
         },
         deps
+      );
+
+      // relistWithDifferentStake commits the new Listing.manifestId on-chain
+      // but bypasses commitListing, leaving the freshly-signed bundle that
+      // runPreflight persisted to IDB stuck at status "preflight" and never
+      // uploaded — so the re-listed item's public.md / private.enc /
+      // metaEvidence all 404. Flip the row to "committed" and drive the same
+      // upload path the publish flow uses: resumeUpload self-funds the Turbo
+      // top-up (from the wallet-forwarded burner balance), waits for crediting,
+      // then streams the four data items. On failure the row stays
+      // "committed"/"uploading" so the pending-uploads banner can resume it.
+      await markPendingUploadStatus(preflight.manifestId, "committed");
+      await resumeUpload(
+        { id: preflight.manifestId },
+        {
+          burner: deps.burner,
+          chainId: deps.chainId,
+          publicClient: deps.publicClient,
+          onPhase: setUploadPhase,
+        }
       );
       onDone();
     } catch (err: any) {
@@ -456,6 +551,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
     } finally {
       setBusy(false);
       setPending(null);
+      setUploadPhase(null);
     }
   }
 
@@ -482,23 +578,39 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
               disabled={busy}
             />
           </label>
-          <label class="form-control w-full">
-            <div class="label">
-              <span class="label-text">Re-upload private file</span>
-            </div>
-            <input
-              type="file"
-              class="file-input file-input-bordered"
-              onChange={(e) => {
-                const f = (e.target as HTMLInputElement).files?.[0] ?? null;
-                setPrivateFile(f);
-              }}
-              disabled={busy}
-            />
-          </label>
+          <div class="flex flex-col gap-1">
+            <button
+              type="button"
+              class="btn btn-sm btn-outline self-start"
+              onClick={onRecoverPrivate}
+              disabled={busy || recovering}
+            >
+              {recovering ? (
+                <>
+                  <span class="loading loading-spinner loading-xs" />
+                  {recoverPhaseLabel(recoverPhase)}
+                </>
+              ) : recovered ? (
+                "Re-load file from previous listing"
+              ) : (
+                "Recover & pre-fill from previous listing"
+              )}
+            </button>
+            <p class="text-xs text-base-content/60 m-0">
+              Downloads &amp; decrypts your original file (one wallet signature) — or upload it
+              manually below.
+            </p>
+            {recoverError && <p class="text-xs text-error m-0">{recoverError}</p>}
+            <PrivateFilePicker file={privateFile} onChange={setPrivateFile} />
+          </div>
           <label class="form-control w-full">
             <div class="label">
               <span class="label-text">Public description (Markdown)</span>
+              {publicLoading && (
+                <span class="label-text-alt text-base-content/60">
+                  <span class="loading loading-spinner loading-xs" /> loading…
+                </span>
+              )}
             </div>
             <textarea
               class="textarea textarea-bordered"
@@ -518,7 +630,10 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
           )}
           {!walletPopupNeeded && (
             <div class="alert alert-success text-xs">
-              <span>New stake covered by the old-listing refund — no wallet popup needed.</span>
+              <span>
+                New stake covered by the old-listing refund. A small wallet top-up may still be
+                requested to fund the Arweave re-upload.
+              </span>
             </div>
           )}
           {error && (
@@ -534,7 +649,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
               {busy ? (
                 <>
                   <span class="loading loading-spinner loading-sm" />
-                  Re-listing…
+                  {uploadPhase ? uploadPhaseLabel(uploadPhase) : "Re-listing…"}
                 </>
               ) : (
                 "Re-list"
@@ -546,4 +661,56 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
       <div class="modal-backdrop" onClick={busy ? undefined : onClose} />
     </div>
   );
+}
+
+function recoverPhaseLabel(phase: RecoverPrivatePhase | null): string {
+  switch (phase) {
+    case "awaiting-signature":
+      return "Approve in wallet…";
+    case "fetching":
+      return "Downloading…";
+    case "decrypting":
+      return "Decrypting…";
+    default:
+      return "Recovering…";
+  }
+}
+
+/** Re-list upload progress (post-commit). Mirrors the publish status panel's
+ *  phase copy so the modal can stay open through Turbo crediting + the four
+ *  data-item uploads instead of a bare spinner. */
+function uploadPhaseLabel(phase: UploadPhase): string {
+  switch (phase.kind) {
+    case "checkingBalance":
+      return "Checking Turbo balance…";
+    case "submittingFundTx":
+    case "rebroadcastingTopUp":
+    case "buildingFreshTopUp":
+      return "Funding upload…";
+    case "creditingWait":
+      return "Waiting for Turbo credit…";
+    case "uploading":
+      return `Uploading ${phase.which}/4…`;
+    default:
+      return "Uploading…";
+  }
+}
+
+/** Map a recovery failure to user-facing copy. Recovery is always optional —
+ *  every branch leaves the manual upload path available. */
+function friendlyRecoverError(err: unknown): string {
+  const msg =
+    (err as { shortMessage?: string; message?: string })?.shortMessage ||
+    (err as { message?: string })?.message ||
+    String(err);
+  if (/user rejected|user denied|rejected the request|\b4001\b/i.test(msg)) {
+    return "Signature declined — recover again or upload the file manually.";
+  }
+  if (/operation-specific|integrity|gcm|tag|too short/i.test(msg)) {
+    return "The downloaded file failed its integrity check — upload it manually.";
+  }
+  if (/gateway|fetch|http|network|aborted/i.test(msg)) {
+    return "Couldn't reach the Arweave gateway — try again or upload manually.";
+  }
+  return msg;
 }

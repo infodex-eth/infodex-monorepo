@@ -27,6 +27,12 @@ export {
 } from "./fhe-recover";
 
 export {
+  recoverPrivateFile,
+  type RecoverPrivateFileArgs,
+  type RecoverPrivatePhase,
+} from "./recover-content";
+
+export {
   getCost,
   getBalance,
   getTurboPaymentWallet,

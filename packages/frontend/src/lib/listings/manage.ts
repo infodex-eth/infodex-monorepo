@@ -48,6 +48,14 @@ import {
  *  both single-call and two-call batches. */
 export const STAKE_BATCH_GAS_LIMIT = 1_500_000n;
 
+/** Gas ceiling for the burner's standalone Turbo top-up tx, fired during the
+ *  upload phase by `resumeUpload`'s fresh-top-up sub-case. The re-list wallet
+ *  popup forwards this (plus `turboTopUpWei`) to the burner so the upload
+ *  never needs a second prompt. Mirrors the publish flow's
+ *  `BURNER_TOPUP_GAS_LIMIT`; duplicated rather than imported to avoid a cycle
+ *  (`use-publish-flow` imports this module via the barrel). */
+export const RELIST_TURBO_TOPUP_GAS_LIMIT = 60_000n;
+
 /** Default safety buffer added to the wallet popup `value` when one is
  *  required. 0.001 ETH. Residual stays on the burner. */
 export const DEFAULT_STAKE_WALLET_BUFFER_WEI = 1_000_000_000_000_000n;
@@ -297,12 +305,19 @@ export async function relistWithDifferentStake(
     readonly newCreateArgs: ReListCreateArgs;
     readonly burnerBalanceWei: bigint;
     readonly maxFeePerGas: bigint;
+    /** Wei the burner must retain *after* the batch to self-fund its Turbo
+     *  top-up during the upload phase (`resumeUpload`). Forwarded through the
+     *  same wallet popup so re-list stays a single prompt. Pass
+     *  `runPreflight`'s `PreflightOutput.turboTopUpWei`; `0n` (default) when
+     *  the burner already holds enough Turbo credit. */
+    readonly turboTopUpWei?: bigint;
     readonly walletBufferWei?: bigint;
     readonly onPhase?: (phase: StakeOpPhase) => void;
   },
   deps: StakeOpDeps,
 ): Promise<StakeOpResult> {
   const { oldListingIdx, oldStakedWei, newCreateArgs, burnerBalanceWei, maxFeePerGas } = input;
+  const turboTopUpWei = input.turboTopUpWei ?? 0n;
   const walletBufferWei = input.walletBufferWei ?? DEFAULT_STAKE_WALLET_BUFFER_WEI;
 
   const newStakeWei = newCreateArgs.stakedWei;
@@ -312,8 +327,15 @@ export async function relistWithDifferentStake(
   // of the refund — so:
   const executeBatchValueWei = newStakeWei > oldStakedWei ? newStakeWei - oldStakedWei : 0n;
 
+  // The popup must leave the burner enough to (a) pay the batch gas + stake
+  // shortfall and (b) self-fund the Turbo top-up tx the upload phase fires
+  // (`resumeUpload`). (b) is forwarded to the burner but NOT into the
+  // executeBatch value — it stays on the burner. Folding it in here keeps the
+  // upload from needing a second wallet prompt, mirroring commitListing.
   const gasCeilingWei = maxFeePerGas * STAKE_BATCH_GAS_LIMIT;
-  const required = executeBatchValueWei + gasCeilingWei;
+  const turboTopUpGasCeilingWei = maxFeePerGas * RELIST_TURBO_TOPUP_GAS_LIMIT;
+  const required =
+    executeBatchValueWei + gasCeilingWei + turboTopUpWei + turboTopUpGasCeilingWei;
   const walletTopUpWei =
     burnerBalanceWei >= required ? 0n : required - burnerBalanceWei + walletBufferWei;
 

@@ -1,14 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { Link } from "wouter-preact";
-import {
-  formatEther,
-  hexToString,
-  type ReadContractReturnType,
-} from "viem";
+import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import { useViem } from "../providers/viem-provider";
 import MarkdownViewer from "../markdown-viewer";
-import type { MetaEvidence } from "@/lib/publish/erc1497";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
 
 type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -69,7 +64,6 @@ export default function ListingDetailPage({ params }: Props) {
   const [trustValueBps, setTrustValueBps] = useState<number | null>(null);
   const [chainState, setChainState] = useState<"loading" | "ok" | "not-found">("loading");
 
-  const [metaEvidence, setMetaEvidence] = useState<MetaEvidence | null>(null);
   const [publicMd, setPublicMd] = useState<string | null>(null);
   const [offchainState, setOffchainState] = useState<"loading" | "ok" | "error">("loading");
 
@@ -129,12 +123,11 @@ export default function ListingDetailPage({ params }: Props) {
     let cancelled = false;
     async function readOffchain() {
       try {
-        const [me, md] = await Promise.all([
+        const [, md] = await Promise.all([
           fetchMetaEvidence(listing!.manifestId),
           fetchPublicMd(listing!.manifestId),
         ]);
         if (cancelled) return;
-        setMetaEvidence(me);
         setPublicMd(md);
         setOffchainState("ok");
       } catch (err) {
@@ -185,7 +178,6 @@ export default function ListingDetailPage({ params }: Props) {
   const isMultiCopy = listing.copies !== 0;
   const overCommitted = isMultiCopy && liveCommitWei > listing.stakedWei;
 
-  const description = metaEvidence?.description ?? decodedTitle;
   const manifestGatewayUrl = arweaveUrl(listing.manifestId);
 
   return (
@@ -204,7 +196,9 @@ export default function ListingDetailPage({ params }: Props) {
           <span>on {datePosted}</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <span class="badge badge-ghost badge-sm">Status: {STATUS_LABEL[listing.status] ?? listing.status}</span>
+          <span class="badge badge-ghost badge-sm">
+            Status: {STATUS_LABEL[listing.status] ?? listing.status}
+          </span>
           <span class="badge badge-ghost badge-sm">
             {RELEASE_STRATEGY_LABEL[listing.releaseStrategy] ?? listing.releaseStrategy}
           </span>
@@ -262,11 +256,6 @@ export default function ListingDetailPage({ params }: Props) {
       </section>
 
       <section class="flex flex-col gap-2">
-        <h2 class="m-0 text-xl font-semibold">Description</h2>
-        <p class="m-0 text-base-content/80">{description}</p>
-      </section>
-
-      <section class="flex flex-col gap-2">
         <h2 class="m-0 text-xl font-semibold">Public preview</h2>
         {offchainState === "loading" && (
           <div class="loading loading-spinner" aria-label="loading public content" />
@@ -274,9 +263,9 @@ export default function ListingDetailPage({ params }: Props) {
         {offchainState === "error" && (
           <div class="alert alert-info text-sm">
             <span>
-              Couldn't load the off-chain bundle from Arweave. The on-chain commitment
-              (<code class="font-mono">{listing.manifestId}</code>) is recorded but the content
-              may not be uploaded yet, or the gateway is unreachable.
+              Couldn't load the off-chain bundle from Arweave. The on-chain commitment (
+              <code class="font-mono">{listing.manifestId}</code>) is recorded but the content may
+              not be uploaded yet, or the gateway is unreachable.
             </span>
           </div>
         )}

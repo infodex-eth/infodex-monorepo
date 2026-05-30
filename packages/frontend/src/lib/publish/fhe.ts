@@ -29,6 +29,7 @@
 
 import { featuresFor } from "@/lib/chain-config";
 import { AES_KEY_BYTES } from "./aes";
+import { _disableFheWorker, callFheWorker, fheWorkerAvailable } from "./fhe-worker-client";
 
 type SdkModule = typeof import("@zama-fhe/relayer-sdk/web");
 type FhevmInstance = Awaited<ReturnType<SdkModule["createInstance"]>>;
@@ -51,6 +52,17 @@ export function _setSdkLoaderForTesting(loader: () => Promise<SdkModule>): void 
   _sdkLoader = loader;
   _instancePromise = null;
   _instanceChainId = null;
+  // Tests drive the SDK directly on the main thread; never spawn a worker.
+  _disableFheWorker();
+}
+
+/** Throw unless browser-side FHE writes are enabled for this chain (Sepolia
+ *  only). Called on the main thread before dispatching to the worker so we
+ *  fail fast without loading the multi-MB SDK on an unsupported chain. */
+export function assertFheWritesEnabled(chainId: number): void {
+  if (!featuresFor(chainId).fheWritesEnabled) {
+    throw new Error(`FHE writes are not enabled for chainId ${chainId}`);
+  }
 }
 
 /** Test seam — clears the memoised instance + chainId without touching
@@ -72,9 +84,7 @@ export async function getFhevmInstance({
   network: FheNetwork;
   chainId: number;
 }): Promise<FhevmInstance> {
-  if (!featuresFor(chainId).fheWritesEnabled) {
-    throw new Error(`FHE writes are not enabled for chainId ${chainId}`);
-  }
+  assertFheWritesEnabled(chainId);
   if (_instancePromise && _instanceChainId === chainId) return _instancePromise;
   _instanceChainId = chainId;
   _instancePromise = (async () => {
@@ -122,24 +132,37 @@ export function keyToBigInt(key: Uint8Array): bigint {
  *  to the proxy address and `FHE.fromExternal` reverts if encrypted
  *  against the wallet directly. The factory's `predictProxyAddress` is
  *  the canonical source; M11 threads that value through. */
-export async function encryptAesKey({
-  key,
-  contractAddress,
-  signerAddress,
-  network,
-  chainId,
-}: {
+export type EncryptArgs = {
   key: Uint8Array;
   contractAddress: `0x${string}`;
   signerAddress: `0x${string}`;
   network: FheNetwork;
   chainId: number;
-}): Promise<EncryptedAesKey> {
+};
+
+/** The raw SDK encryption call. Runs inside the worker in production, or
+ *  directly on the caller under the test seam (`_setSdkLoaderForTesting`).
+ *  Returns the SDK's raw output; callers `prefix(...)` it into hex. */
+export async function runEncrypt({
+  key,
+  contractAddress,
+  signerAddress,
+  network,
+  chainId,
+}: EncryptArgs): Promise<{ handles: Uint8Array[]; inputProof: Uint8Array }> {
   const asBigint = keyToBigInt(key);
   const instance = await getFhevmInstance({ network, chainId });
   const built = await instance
     .createEncryptedInput(contractAddress, signerAddress)
     .add128(asBigint)
     .encrypt();
-  return { handle: prefix(built.handles[0]), proof: prefix(built.inputProof) };
+  return { handles: built.handles, inputProof: built.inputProof };
+}
+
+export async function encryptAesKey(args: EncryptArgs): Promise<EncryptedAesKey> {
+  assertFheWritesEnabled(args.chainId);
+  const raw = fheWorkerAvailable()
+    ? await callFheWorker<{ handles: Uint8Array[]; inputProof: Uint8Array }>("encrypt", args)
+    : await runEncrypt(args);
+  return { handle: prefix(raw.handles[0]), proof: prefix(raw.inputProof) };
 }

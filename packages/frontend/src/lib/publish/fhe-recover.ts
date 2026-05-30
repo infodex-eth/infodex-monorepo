@@ -12,7 +12,8 @@
 // both defensively and zero-pads to 16 bytes.
 
 import { AES_KEY_BYTES } from "./aes";
-import { getFhevmInstance, type FheNetwork } from "./fhe";
+import { assertFheWritesEnabled, getFhevmInstance, type FheNetwork } from "./fhe";
+import { callFheWorker, fheWorkerAvailable } from "./fhe-worker-client";
 
 /** EIP-712 typed-data signing surface. Matches the shape of viem's
  *  `walletClient.signTypedData`; M15 plugs the connected wallet in. The
@@ -81,53 +82,77 @@ export function decryptResultToKey16(raw: bigint | boolean | string): Uint8Array
   throw new Error(`userDecrypt returned unsupported type for euint128: ${typeof raw}`);
 }
 
-/** Decrypt an on-chain FHE handle back to the 16-byte AES key. The wallet
- *  prompted here is the M4 ACL recipient (the publisher's resolved wallet);
- *  one MetaMask typed-data signature is required per call. */
-export async function userDecrypt({
-  handle,
+/** The cloneable handshake `runDecryptPrepare` returns: the ephemeral
+ *  keypair the relayer binds the decryption to, the EIP-712 envelope the
+ *  wallet must sign, and the start timestamp (which `runDecryptFinish` must
+ *  reuse verbatim so the signature matches). */
+export interface DecryptPrepareResult {
+  publicKey: string;
+  privateKey: string;
+  eip712: {
+    domain: Record<string, unknown>;
+    types: Record<string, ReadonlyArray<{ name: string; type: string }>>;
+    primaryType: string;
+    message: Record<string, unknown>;
+  };
+  startTimestamp: number;
+}
+
+/** Phase 1 of `userDecrypt` — no wallet signature yet. Generates the
+ *  ephemeral keypair and builds the EIP-712 envelope. Runs inside the
+ *  worker in production (heavy WASM init lives here), or in-process under
+ *  the test seam. */
+export async function runDecryptPrepare({
   contractAddress,
-  wallet,
-  signTypedData,
   network,
   chainId,
-  durationDays = DEFAULT_DURATION_DAYS,
+  durationDays,
 }: {
-  handle: `0x${string}`;
   contractAddress: `0x${string}`;
-  wallet: `0x${string}`;
-  signTypedData: FheSignTypedDataFn;
   network: FheNetwork;
   chainId: number;
-  durationDays?: number;
-}): Promise<Uint8Array> {
+  durationDays: number;
+}): Promise<DecryptPrepareResult> {
   const instance = await getFhevmInstance({ network, chainId });
   const { publicKey, privateKey } = instance.generateKeypair();
   const startTimestamp = Math.floor(Date.now() / 1000);
-  const eip712 = instance.createEIP712(
+  const eip712 = instance.createEIP712(publicKey, [contractAddress], startTimestamp, durationDays);
+  return {
     publicKey,
-    [contractAddress],
+    privateKey,
+    eip712: eip712 as unknown as DecryptPrepareResult["eip712"],
     startTimestamp,
-    durationDays,
-  );
+  };
+}
 
-  // viem rebuilds EIP712Domain from the `domain` shape; passing the SDK's
-  // EIP712Domain entry alongside the message-type causes a duplicate-domain
-  // collision. Strip it before forwarding to the signer.
-  const allTypes = eip712.types as unknown as Record<
-    string,
-    ReadonlyArray<{ name: string; type: string }>
-  >;
-  const { EIP712Domain: _omit, ...messageTypes } = allTypes;
-
-  const signature = await signTypedData({
-    account: wallet,
-    domain: eip712.domain as unknown as Record<string, unknown>,
-    types: messageTypes,
-    primaryType: eip712.primaryType,
-    message: eip712.message as unknown as Record<string, unknown>,
-  });
-
+/** Phase 2 of `userDecrypt` — after the wallet has signed. Forwards the
+ *  signature + ephemeral keypair to the relayer and normalises the result
+ *  to a 16-byte AES key. Reuses the memoised instance from
+ *  `runDecryptPrepare`. */
+export async function runDecryptFinish({
+  handle,
+  contractAddress,
+  publicKey,
+  privateKey,
+  signature,
+  wallet,
+  startTimestamp,
+  durationDays,
+  network,
+  chainId,
+}: {
+  handle: `0x${string}`;
+  contractAddress: `0x${string}`;
+  publicKey: string;
+  privateKey: string;
+  signature: `0x${string}`;
+  wallet: `0x${string}`;
+  startTimestamp: number;
+  durationDays: number;
+  network: FheNetwork;
+  chainId: number;
+}): Promise<Uint8Array> {
+  const instance = await getFhevmInstance({ network, chainId });
   const results = (await instance.userDecrypt(
     [{ handle, contractAddress }],
     privateKey,
@@ -147,4 +172,72 @@ export async function userDecrypt({
     throw new Error("userDecrypt returned no results for handle");
   }
   return decryptResultToKey16(raw);
+}
+
+/** Decrypt an on-chain FHE handle back to the 16-byte AES key. The wallet
+ *  prompted here is the M4 ACL recipient (the publisher's resolved wallet);
+ *  one MetaMask typed-data signature is required per call.
+ *
+ *  Split across the worker boundary: phases 1 (`decrypt-prepare`) and 3
+ *  (`decrypt-finish`) run the heavy SDK in the worker, while phase 2 — the
+ *  EIP-712 signature — must happen on the main thread (the wallet lives
+ *  there). The instance is memoised per chainId inside the worker, so both
+ *  worker calls share it. */
+export async function userDecrypt({
+  handle,
+  contractAddress,
+  wallet,
+  signTypedData,
+  network,
+  chainId,
+  durationDays = DEFAULT_DURATION_DAYS,
+}: {
+  handle: `0x${string}`;
+  contractAddress: `0x${string}`;
+  wallet: `0x${string}`;
+  signTypedData: FheSignTypedDataFn;
+  network: FheNetwork;
+  chainId: number;
+  durationDays?: number;
+}): Promise<Uint8Array> {
+  assertFheWritesEnabled(chainId);
+
+  const prep = fheWorkerAvailable()
+    ? await callFheWorker<DecryptPrepareResult>("decrypt-prepare", {
+        contractAddress,
+        network,
+        chainId,
+        durationDays,
+      })
+    : await runDecryptPrepare({ contractAddress, network, chainId, durationDays });
+
+  // viem rebuilds EIP712Domain from the `domain` shape; passing the SDK's
+  // EIP712Domain entry alongside the message-type causes a duplicate-domain
+  // collision. Strip it before forwarding to the signer.
+  const { EIP712Domain: _omit, ...messageTypes } = prep.eip712.types;
+
+  const signature = await signTypedData({
+    account: wallet,
+    domain: prep.eip712.domain,
+    types: messageTypes,
+    primaryType: prep.eip712.primaryType,
+    message: prep.eip712.message,
+  });
+
+  const finishArgs = {
+    handle,
+    contractAddress,
+    publicKey: prep.publicKey,
+    privateKey: prep.privateKey,
+    signature,
+    wallet,
+    startTimestamp: prep.startTimestamp,
+    durationDays,
+    network,
+    chainId,
+  };
+
+  return fheWorkerAvailable()
+    ? await callFheWorker<Uint8Array>("decrypt-finish", finishArgs)
+    : await runDecryptFinish(finishArgs);
 }
