@@ -13,15 +13,16 @@
 // them deterministically. The wallet sees exactly one popup during
 // publish (the pay-from-wallet `fundAndRegister` / value-transfer tx).
 
-import { useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { parseEther } from "viem";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
-import { featuresFor } from "@/lib/chain-config";
+import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
 import { useBurner } from "@/lib/burner";
-import { suggestedStakeWei } from "@/lib/publish";
+import { suggestedStakeWei, warmFheInstance, warmTurboSdk } from "@/lib/publish";
 import type { PublishFormInputs } from "@/lib/publish";
+import { expandInlineImages, type InlineImageMap } from "@/lib/markdown-images";
 import { BurnerGate } from "../publish/burner-gate";
 import { MarkdownEditor } from "../publish/markdown-editor";
 import { PrivateFilePicker } from "../publish/private-file-picker";
@@ -54,6 +55,10 @@ interface FormState {
   title: string;
   priceUSD: string;
   publicMd: string;
+  /** Full data URLs for images inlined into `publicMd`, keyed by token id.
+   *  `publicMd` holds short `...#<id>` tokens; these are expanded back on
+   *  submit so the uploaded `/public.md` embeds the real bytes. */
+  images: InlineImageMap;
   privateFile: File | null;
   copies: Copies;
   numCopies: string;
@@ -65,10 +70,11 @@ const INITIAL_FORM: FormState = {
   title: "",
   priceUSD: "",
   publicMd: "",
+  images: {},
   privateFile: null,
   copies: 0,
   numCopies: "",
-  releaseStrategy: 1,
+  releaseStrategy: 0,
   stakeEth: "",
 };
 
@@ -147,7 +153,7 @@ function validate(form: FormState): { errors: FormErrors; parsed?: PublishFormIn
       copies: form.copies,
       releaseStrategy: form.releaseStrategy,
       numCopies,
-      publicMd: new TextEncoder().encode(form.publicMd),
+      publicMd: new TextEncoder().encode(expandInlineImages(form.publicMd, form.images)),
       privateFile: new Uint8Array(),
       extraStakeWei: stakeWei,
     },
@@ -172,6 +178,21 @@ export default function PublishPage() {
     publicClient,
     chainId: chain.id,
   });
+
+  // Start downloading the heavy publish dependencies (Zama FHE relayer SDK +
+  // WASM, Turbo SDK — multi-MB) the moment the page opens, instead of when the
+  // user clicks Publish. Chain-gated so we never trip the Sepolia-only FHE
+  // guard. Fire-and-forget: warmup is best-effort — the real submit path still
+  // surfaces failures — and the warmed FHE worker instance + Turbo SDK chunk
+  // are reused by `flow.submit` (both memoized per chainId).
+  useEffect(() => {
+    const f = featuresFor(chain.id);
+    if (f.turboEnabled) void warmTurboSdk({ chainId: chain.id }).catch(() => {});
+    if (f.fheWritesEnabled) {
+      const network = rpcUrlsFor(chain.id)[0];
+      if (network) void warmFheInstance({ network, chainId: chain.id }).catch(() => {});
+    }
+  }, [chain.id]);
 
   const { errors, parsed } = useMemo(() => validate(form), [form]);
 
@@ -359,6 +380,10 @@ export default function PublishPage() {
             <MarkdownEditor
               value={form.publicMd}
               onInput={(next) => update("publicMd", next)}
+              images={form.images}
+              onInsertImage={(id, dataUrl) =>
+                setForm((f) => ({ ...f, images: { ...f.images, [id]: dataUrl } }))
+              }
               error={fieldError("publicMd")}
               placeholder="Tell buyers what they get. Paste or drop images to embed inline."
             />

@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { TargetedEvent } from "preact";
 import MarkdownViewer from "../markdown-viewer";
+import { expandInlineImages, inlineImageToken, type InlineImageMap } from "@/lib/markdown-images";
 
 type Tab = "edit" | "preview";
 
@@ -17,6 +18,11 @@ interface Props {
   placeholder?: string;
   /** Optional error string surfaced under the textarea. */
   error?: string;
+  /** Collapsed-token → full data-URL map for inlined images. Held in the
+   *  parent's form state; expanded back to real bytes for preview + upload. */
+  images: InlineImageMap;
+  /** Register a freshly embedded image's full data URL under its token id. */
+  onInsertImage: (id: number, dataUrl: string) => void;
 }
 
 const MAX_IMAGE_BYTES = 1_000_000; // 1 MB per inlined image — keeps `/public.md` under a few MB even for image-heavy listings.
@@ -41,13 +47,19 @@ function insertAtCursor(
   return { next, cursor: start + insertion.length };
 }
 
-export function MarkdownEditor({ value, onInput, placeholder, error }: Props) {
+export function MarkdownEditor({ value, onInput, placeholder, error, images, onInsertImage }: Props) {
   const [tab, setTab] = useState<Tab>("edit");
   const [warning, setWarning] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const nextImageId = useRef(0);
 
-  const byteSize = useMemo(() => new TextEncoder().encode(value).length, [value]);
+  // Reflect the true uploaded size (`/public.md` ships the expanded data URLs),
+  // not the collapsed-token length shown in the textarea.
+  const byteSize = useMemo(
+    () => new TextEncoder().encode(expandInlineImages(value, images)).length,
+    [value, images],
+  );
 
   // Auto-grow the textarea up to a cap. Avoids a tiny scroll-locked box on
   // the publish page where the user is composing a real listing.
@@ -71,7 +83,13 @@ export function MarkdownEditor({ value, onInput, placeholder, error }: Props) {
     }
     const dataUrl = await fileToDataUrl(file);
     const alt = file.name.replace(/\.[^.]+$/, "") || "image";
-    const insertion = `![${alt}](${dataUrl})\n`;
+    // Collapse the (multi-KB) data URL to a short token in the editor text and
+    // stash the real URL in the parent's side-map under the same id, so it can
+    // be expanded back for preview + upload.
+    const id = ++nextImageId.current;
+    onInsertImage(id, dataUrl);
+    const token = inlineImageToken(id, file.type || "application/octet-stream");
+    const insertion = `![${alt}](${token})\n`;
     const ta = textareaRef.current;
     if (!ta) {
       onInput(value + insertion);
@@ -181,7 +199,7 @@ export function MarkdownEditor({ value, onInput, placeholder, error }: Props) {
           {value.trim().length === 0 ? (
             <p class="text-base-content/60">Nothing to preview yet.</p>
           ) : (
-            <MarkdownViewer markdown={value} />
+            <MarkdownViewer markdown={expandInlineImages(value, images)} />
           )}
         </div>
       )}

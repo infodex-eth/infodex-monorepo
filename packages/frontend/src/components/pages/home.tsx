@@ -4,6 +4,7 @@ import { useWallet } from "../providers/viem-wallet-provider";
 import { encodeFunctionData, etherUnits, parseAbi, parseEther } from "viem";
 import { useChain } from "../providers/chain-provider";
 import { featuresFor } from "@/lib/chain-config";
+import { TurboUploadTester } from "@/components/home/turbo-upload-tester";
 
 const loggerAbi = parseAbi(["function initialize() external payable", "function sayHi() external"]);
 
@@ -112,6 +113,8 @@ export default function HomePage() {
           </span>
         </div>
       )}
+
+      <TurboUploadTester />
     </div>
   );
 }

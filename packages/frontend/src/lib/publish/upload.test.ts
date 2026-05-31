@@ -118,6 +118,8 @@ describe("runUploads", () => {
     vi.mocked(turbo.uploadDataItem).mockImplementation(async ({ signedBytes }) => ({
       id: `id-${signedBytes.byteLength}`,
       winc: "100",
+      dataCaches: [],
+      fastFinalityIndexes: [],
     }));
 
     const row = makeRow({ burnerAddr: burner.address });
@@ -138,8 +140,8 @@ describe("runUploads", () => {
 
   it("flips status to 'uploading' and leaves it there on mid-stream failure", async () => {
     vi.mocked(turbo.uploadDataItem)
-      .mockResolvedValueOnce({ id: "id-1", winc: "10" })
-      .mockResolvedValueOnce({ id: "id-2", winc: "10" })
+      .mockResolvedValueOnce({ id: "id-1", winc: "10", dataCaches: [], fastFinalityIndexes: [] })
+      .mockResolvedValueOnce({ id: "id-2", winc: "10", dataCaches: [], fastFinalityIndexes: [] })
       .mockRejectedValueOnce(new Error("turbo 500"));
 
     const row = makeRow({ burnerAddr: burner.address });
@@ -154,7 +156,7 @@ describe("runUploads", () => {
   });
 
   it("emits an UploadPhase per item in order", async () => {
-    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0" });
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0", dataCaches: [], fastFinalityIndexes: [] });
     const row = makeRow({ burnerAddr: burner.address });
     await putPendingUpload(row);
 
@@ -176,7 +178,7 @@ describe("runUploads", () => {
 describe("resumeUpload", () => {
   it("short-circuits to uploads when balance is already at target", async () => {
     vi.mocked(turbo.getBalance).mockResolvedValue({ winc: 5_000_000n });
-    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0" });
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0", dataCaches: [], fastFinalityIndexes: [] });
 
     const row = makeRow({ burnerAddr: burner.address });
     await putPendingUpload(row);
@@ -196,7 +198,7 @@ describe("resumeUpload", () => {
       .mockResolvedValueOnce({ winc: 0n })
       .mockResolvedValueOnce({ winc: 5_000_000n });
     vi.mocked(turbo.submitFundTransaction).mockResolvedValue();
-    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0" });
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0", dataCaches: [], fastFinalityIndexes: [] });
 
     const row = makeRow({ burnerAddr: burner.address });
     await putPendingUpload(row);
@@ -217,7 +219,7 @@ describe("resumeUpload", () => {
       .mockResolvedValueOnce({ winc: 0n })
       .mockResolvedValueOnce({ winc: 5_000_000n });
     vi.mocked(turbo.submitFundTransaction).mockResolvedValue();
-    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0" });
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0", dataCaches: [], fastFinalityIndexes: [] });
 
     const sendRaw = vi.fn().mockResolvedValue("0xrebroadcast");
     const pubClient = makePublicClient({

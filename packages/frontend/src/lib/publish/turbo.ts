@@ -18,6 +18,8 @@
 // accesses the SDK via a dynamic `import("@ardrive/turbo-sdk/web")` so non-publish
 // pages don't pay the cost.
 
+import { generatePrivateKey } from "viem/accounts";
+
 import { featuresFor } from "@/lib/chain-config";
 
 type SdkModule = typeof import("@ardrive/turbo-sdk/web");
@@ -106,6 +108,16 @@ export async function getTurboPaymentWallet({
   });
   _paymentWalletCache.set(base, promise);
   return promise;
+}
+
+/** Eagerly download the `turbo-sdk` chunk (and pre-fetch the Payment Service's
+ *  hosted-wallet address) so the publish flow's first Turbo call doesn't pay
+ *  the multi-MB chunk download. Needs no burner key. Best-effort — callers
+ *  fire-and-forget. */
+export async function warmTurboSdk({ chainId }: { chainId: number }): Promise<void> {
+  if (!featuresFor(chainId).turboEnabled) return;
+  await _sdkLoader();
+  await getTurboPaymentWallet({ chainId }).catch(() => undefined);
 }
 
 /** Sum the upload-cost winc for a set of data items. M11 calls this with
@@ -198,7 +210,7 @@ export async function uploadDataItem({
   signedBytes: Uint8Array;
   burnerPrivateKeyHex: `0x${string}`;
   chainId: number;
-}): Promise<{ id: string; winc: string }> {
+}): Promise<{ id: string; winc: string; dataCaches: string[]; fastFinalityIndexes: string[] }> {
   const client = await getAuthenticated({ burnerPrivateKeyHex, chainId });
   const size = signedBytes.byteLength;
   const resp = await client.uploadSignedDataItem({
@@ -211,7 +223,64 @@ export async function uploadDataItem({
       }),
     dataItemSizeFactory: () => size,
   });
-  return { id: resp.id, winc: resp.winc };
+  // `dataCaches` / `fastFinalityIndexes` name the gateways that already hold
+  // this item for fast finality (serve-by-id) — the read side uses them to
+  // resolve a fresh upload before arweave.net has propagated it.
+  return {
+    id: resp.id,
+    winc: resp.winc,
+    dataCaches: resp.dataCaches,
+    fastFinalityIndexes: resp.fastFinalityIndexes,
+  };
+}
+
+/** Turbo's free-tier ceiling: data items whose raw size is below this upload
+ *  at zero cost — no winc spent, no balance required. The home-page upload
+ *  tester leans on this so an unfunded, ephemeral key can still upload. */
+export const FREE_UPLOAD_MAX_BYTES = 100 * 1024;
+
+/** Diagnostic helper for the home-page Turbo tester — NOT part of the burner
+ *  publish flow. Signs + uploads a single small file with a FRESH, EPHEMERAL
+ *  ethereum key: no burner, no funded balance, no chain/payment config. Since
+ *  the file is under `FREE_UPLOAD_MAX_BYTES` Turbo accepts it free, so the
+ *  throwaway key never needs credit, and the default (production) upload
+ *  service is used (`upload.ardrive.io`, whose `/info` advertises
+ *  `turbo-gateway.com` as its retrieval gateway). Returns the ANS-104
+ *  data-item id plus the SDK's `dataCaches` / `fastFinalityIndexes` — the
+ *  gateways that host it for fast finality. The bytes resolve from
+ *  `turbo-gateway.com` by id (`/raw/<id>`) within seconds — the optimistic
+ *  cache may 503 briefly first — but from `arweave.net` only after a couple of
+ *  minutes' propagation. The real publish flow pays via the burner's own
+ *  balance and pre-signs its items (`uploadDataItem`). */
+export async function uploadPublicFileFree({
+  file,
+  contentType,
+}: {
+  file: File;
+  contentType?: string;
+}): Promise<{ id: string; dataCaches: string[]; fastFinalityIndexes: string[] }> {
+  if (file.size > FREE_UPLOAD_MAX_BYTES) {
+    throw new Error(
+      `File is ${file.size} bytes; the free tier (and this unfunded test key) ` +
+        `only covers uploads under ${FREE_UPLOAD_MAX_BYTES} bytes.`,
+    );
+  }
+  const sdk = await _sdkLoader();
+  const client = sdk.TurboFactory.authenticated({
+    privateKey: generatePrivateKey(),
+    token: TURBO_TOKEN,
+  });
+  const resp = await client.uploadFile({
+    file,
+    dataItemOpts: contentType
+      ? { tags: [{ name: "Content-Type", value: contentType }] }
+      : undefined,
+  });
+  return {
+    id: resp.id,
+    dataCaches: resp.dataCaches,
+    fastFinalityIndexes: resp.fastFinalityIndexes,
+  };
 }
 
 /** winc → wei conversion, used by M11 to size the wallet's pay-from-wallet

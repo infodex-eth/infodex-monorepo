@@ -16,6 +16,7 @@ export {
   encryptAesKey,
   getFhevmInstance,
   keyToBigInt,
+  warmFheInstance,
   type EncryptedAesKey,
   type FheNetwork,
 } from "./fhe";
@@ -48,7 +49,10 @@ export {
   buildTopUpTx,
   submitFundTransaction,
   uploadDataItem,
+  uploadPublicFileFree,
+  warmTurboSdk,
   wincToWei,
+  FREE_UPLOAD_MAX_BYTES,
   TURBO_DESTINATION_MEMO_PREFIX,
 } from "./turbo";
 

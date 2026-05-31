@@ -1,23 +1,74 @@
-// Arweave content gateways, in fetch-preference order.
+// Arweave content gateways and their distinct retrieval roles.
 //
-// `arweave.net` is the canonical, vendor-neutral permanent-storage gateway
-// and stays first — it's also the host committed on-chain as
-// `Listing.metaEvidenceURI`. The catch: arweave.net takes a couple of
-// minutes to propagate a freshly-uploaded data item, so a just-published
-// listing 404s there. `turbo-gateway.com` (ardrive's Turbo gateway) serves
-// Turbo uploads instantly, so it's the fallback: on a 404 / network error /
-// timeout against arweave.net we retry on turbo-gateway.com.
+// Resolving a freshly-published listing has two very different timing profiles,
+// and historically the app bet "instant access" on a SINGLE gateway
+// (turbo-gateway.com). That gateway is a single point of failure: when its data
+// path is degraded (its `/ar-io/info` stays 200 while `/raw/<id>` 503s or times
+// out — observed live on 2026-05-30) a fresh upload has no working read path and
+// the listing is dead for the whole propagation window. So we race serve-by-id
+// across EVERY gateway in `SERVE_BY_ID_GATEWAYS`, not just one.
 //
-// Gateways are NOT chain-specific — the base64url manifest id resolves the
-// same on every network — so this lives here rather than in
-// `chain-config.ts`'s `featuresFor(chainId)`.
+// Two retrieval styles, still distinct:
+//
+// - **Manifest-path resolution** (`<gateway>/<manifestId>/public.md`): the
+//   gateway indexes + unbundles the ANS-104 bundle and resolves the path
+//   server-side. `arweave.net` (PRIMARY) does this; it's canonical and matches
+//   the on-chain `metaEvidenceURI`. The catch: indexing/unbundling a fresh
+//   bundle lags minutes-to-hours, so a just-published listing 404s here until it
+//   propagates.
+//
+// - **Serve-by-id** (`<gateway>/raw/<id>`): pure by-id retrieval, no manifest
+//   resolution and no sandbox-subdomain redirect. The read side resolves a
+//   manifest client-side over this (fetch manifest JSON by id, parse, fetch the
+//   child by id). Two gateways serve this:
+//     * `turbo-gateway.com` — ardrive's ar.io gateway paired with the Turbo
+//       bundler (`/ar-io/info` reports `ans104UnbundleFilter:{never}` +
+//       `ans104IndexFilter:{never}`). It serves only what its bundler recently
+//       uploaded, straight from the optimistic cache — so it's the only gateway
+//       that resolves a fresh upload within SECONDS, when it's healthy. Right
+//       after an upload it may 503 (cache warming) or 429/503 (rate-limited);
+//       those are expected and retried, not failure.
+//     * `arweave.net` — also an ar.io gateway, and it ALSO serves `/raw/<id>`
+//       directly (200, correct Content-Type, no redirect — verified). Not
+//       instant (tracks arweave.net's own unbundling), but it's the always-on
+//       fallback for when turbo-gateway.com is down.
+//
+// The read side (see `fetch.ts`) races all of these: the PRIMARY manifest-path
+// leg (definitive once settled) against one client-side serve-by-id leg per
+// `SERVE_BY_ID_GATEWAYS` entry (fast for fresh / resilient to a single gateway
+// outage). First `res.ok` wins; the losers are aborted.
+//
+// Gateways are NOT chain-specific — the base64url manifest id resolves the same
+// on every network — so this lives here rather than in `chain-config.ts`'s
+// `featuresFor(chainId)`.
 
-export const ARWEAVE_GATEWAYS = ["https://arweave.net", "https://turbo-gateway.com"] as const;
+/** Canonical gateway. Used for display-only links (hrefs the user clicks),
+ *  matches the on-chain `metaEvidenceURI`, and is the "settled" leg that
+ *  resolves ANS-104 manifest paths once a bundle has propagated. */
+export const PRIMARY_ARWEAVE_GATEWAY = "https://arweave.net";
 
-/** Host used for display-only links (hrefs the user clicks). Canonical
- *  arweave.net, matching the on-chain `metaEvidenceURI`. */
-export const PRIMARY_ARWEAVE_GATEWAY = ARWEAVE_GATEWAYS[0];
+/** Gateways that serve content by id (`/raw/<id>`), raced together so a single
+ *  one being down no longer breaks reads. Order is intent, not priority (they
+ *  race): turbo-gateway.com is the bundler's optimistic cache (instant for fresh
+ *  uploads when healthy); arweave.net is the always-on fallback that also serves
+ *  `/raw/<id>`. Other ar.io gateways (permagate.io, ar-io.dev) were probed on
+ *  2026-05-30 and returned `000`/`502` for fresh items, so they're intentionally
+ *  omitted — add more here once they prove reliable. */
+export const SERVE_BY_ID_GATEWAYS = ["https://turbo-gateway.com", "https://arweave.net"] as const;
 
-/** Per-gateway fetch timeout (ms) before falling through to the next host.
- *  Bounds a hung primary so the fallback still gets a chance. */
+/** Per-attempt fetch timeout (ms) before a gateway request is aborted. Bounds
+ *  a hung gateway so the raced legs still get a chance. */
 export const ARWEAVE_GATEWAY_TIMEOUT_MS = 4000;
+
+/** How many times a serve-by-id request is retried before giving up. Covers the
+ *  post-upload window where the optimistic cache is still warming (503) or the
+ *  request is rate-limited (429/503). */
+export const SERVE_BY_ID_MAX_ATTEMPTS = 7;
+
+/** Base back-off (ms) between serve-by-id retries; doubles each attempt, capped
+ *  at `SERVE_BY_ID_BACKOFF_MAX_MS`. A back-off (vs a fixed poll) keeps us off the
+ *  gateway's per-IP rate limiter. */
+export const SERVE_BY_ID_BACKOFF_BASE_MS = 300;
+
+/** Upper bound (ms) on a single serve-by-id retry back-off. */
+export const SERVE_BY_ID_BACKOFF_MAX_MS = 2500;

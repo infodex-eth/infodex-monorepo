@@ -1,30 +1,57 @@
-// Tests for src/lib/arweave/fetch.ts — the gateway-fallback fetch.
+// Tests for src/lib/arweave/fetch.ts — serve-by-id + raced manifest resolution.
 //
 // Invariants:
-// - arweave.net is tried first; a success there short-circuits (turbo is
-//   never queried).
-// - A 404, a network error, or a per-gateway timeout against arweave.net
-//   falls through to turbo-gateway.com.
-// - If every gateway fails, an AggregateError is thrown.
-// - A caller-supplied aborted signal is an intentional cancellation: it
-//   throws AbortError and does NOT fall through to the next gateway.
+// - `fetchByIdRaw` hits `<gateway>/raw/<id>`, retries non-ok with back-off, and
+//   throws an AggregateError once attempts are exhausted. An already-aborted
+//   caller signal short-circuits without fetching.
+// - `fetchManifestContent` races the settled (arweave.net manifest-path) leg
+//   against one client-side serve-by-id leg PER `SERVE_BY_ID_GATEWAYS` entry
+//   (turbo-gateway.com + arweave.net). A fresh upload (settled 404) resolves via
+//   turbo-gateway.com's optimistic cache; if turbo-gateway.com is degraded the
+//   arweave.net serve-by-id leg still resolves (the whole point of fanning out);
+//   settled content resolves via the arweave.net manifest-path. If every leg
+//   fails it throws AggregateError.
+// - `manifestExists` maps that to a boolean.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ARWEAVE_GATEWAY_TIMEOUT_MS,
-  ARWEAVE_GATEWAYS,
+  PRIMARY_ARWEAVE_GATEWAY,
+  SERVE_BY_ID_BACKOFF_BASE_MS,
+  SERVE_BY_ID_GATEWAYS,
 } from "./gateways";
-import { fetchWithGatewayFallback, manifestExists } from "./fetch";
+import { fetchByIdRaw, fetchManifestContent, fetchPublicMd, manifestExists } from "./fetch";
 
 const MANIFEST = ("0x" + "ab".repeat(32)) as `0x${string}`;
-const [PRIMARY, FALLBACK] = ARWEAVE_GATEWAYS;
 
-function okResponse(body = "ok"): Response {
+// Path manifest the serve-by-id resolver fetches + parses by id.
+const MANIFEST_JSON = {
+  manifest: "arweave/paths",
+  version: "0.2.0",
+  index: { path: "metaEvidence.json" },
+  paths: {
+    "public.md": { id: "CHILD_PUBLIC" },
+    "private.enc": { id: "CHILD_ENC" },
+    "metaEvidence.json": { id: "CHILD_META" },
+  },
+};
+
+function okText(body: string): Response {
   return {
     ok: true,
     status: 200,
     text: async () => body,
-    json: async () => ({ body }),
+    json: async () => JSON.parse(body),
+    arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+  } as unknown as Response;
+}
+
+function okJson(obj: unknown): Response {
+  const body = JSON.stringify(obj);
+  return {
+    ok: true,
+    status: 200,
+    json: async () => obj,
+    text: async () => body,
     arrayBuffer: async () => new TextEncoder().encode(body).buffer,
   } as unknown as Response;
 }
@@ -45,91 +72,145 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("fetchWithGatewayFallback", () => {
-  it("returns the primary (arweave.net) response without querying turbo on success", async () => {
-    fetchMock.mockResolvedValueOnce(okResponse("primary"));
+describe("fetchByIdRaw", () => {
+  it("fetches /raw/<id> from the first serve-by-id gateway and returns on 200", async () => {
+    fetchMock.mockResolvedValueOnce(okText("data"));
 
-    const res = await fetchWithGatewayFallback(MANIFEST, "public.md");
+    const res = await fetchByIdRaw("ABC");
 
-    expect(await res.text()).toBe("primary");
+    expect(await res.text()).toBe("data");
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toContain(PRIMARY);
-    expect(fetchMock.mock.calls[0][0]).toContain("/public.md");
+    expect(fetchMock.mock.calls[0][0]).toBe(`${SERVE_BY_ID_GATEWAYS[0]}/raw/ABC`);
   });
 
-  it("falls back to turbo-gateway.com when arweave.net 404s", async () => {
-    fetchMock.mockResolvedValueOnce(notOk(404)).mockResolvedValueOnce(okResponse("fromTurbo"));
+  it("targets a custom gateway base when given one", async () => {
+    fetchMock.mockResolvedValueOnce(okText("data"));
 
-    const res = await fetchWithGatewayFallback(MANIFEST);
+    await fetchByIdRaw("ABC", { gateway: PRIMARY_ARWEAVE_GATEWAY });
 
-    expect(await res.text()).toBe("fromTurbo");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][0]).toContain(PRIMARY);
-    expect(fetchMock.mock.calls[1][0]).toContain(FALLBACK);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${PRIMARY_ARWEAVE_GATEWAY}/raw/ABC`);
   });
 
-  it("falls back when arweave.net throws a network error", async () => {
-    fetchMock
-      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
-      .mockResolvedValueOnce(okResponse("recovered"));
-
-    const res = await fetchWithGatewayFallback(MANIFEST);
-
-    expect(await res.text()).toBe("recovered");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("falls back when the primary hangs past the per-gateway timeout", async () => {
+  it("retries a non-ok response (e.g. 503 cache warm-up) then resolves", async () => {
     vi.useFakeTimers();
-    fetchMock
-      .mockImplementationOnce(
-        (_url: string, init: RequestInit) =>
-          new Promise((_resolve, reject) => {
-            init.signal?.addEventListener("abort", () =>
-              reject(new DOMException("Aborted", "AbortError")),
-            );
-          }),
-      )
-      .mockResolvedValueOnce(okResponse("afterTimeout"));
+    fetchMock.mockResolvedValueOnce(notOk(503)).mockResolvedValueOnce(okText("recovered"));
 
-    const promise = fetchWithGatewayFallback(MANIFEST);
-    await vi.advanceTimersByTimeAsync(ARWEAVE_GATEWAY_TIMEOUT_MS + 1);
-    const res = await promise;
+    const p = fetchByIdRaw("ABC", { maxAttempts: 3 });
+    await vi.advanceTimersByTimeAsync(SERVE_BY_ID_BACKOFF_BASE_MS + 50);
 
-    expect(await res.text()).toBe("afterTimeout");
+    await expect(p.then((r) => r.text())).resolves.toBe("recovered");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("throws an AggregateError when every gateway fails", async () => {
-    fetchMock.mockResolvedValue(notOk(500));
+  it("throws an AggregateError once attempts are exhausted", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue(notOk(503));
 
-    await expect(fetchWithGatewayFallback(MANIFEST)).rejects.toBeInstanceOf(AggregateError);
-    expect(fetchMock).toHaveBeenCalledTimes(ARWEAVE_GATEWAYS.length);
+    const p = fetchByIdRaw("ABC", { maxAttempts: 2 });
+    p.catch(() => {}); // avoid an unhandled rejection while advancing timers
+    await vi.advanceTimersByTimeAsync(SERVE_BY_ID_BACKOFF_BASE_MS + 50);
+
+    await expect(p).rejects.toBeInstanceOf(AggregateError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("does not fall through on a caller-initiated abort", async () => {
-    const res = fetchWithGatewayFallback(MANIFEST, undefined, {
-      signal: AbortSignal.abort(),
-    });
-
-    await expect(res).rejects.toThrow(/abort/i);
+  it("short-circuits on an already-aborted signal without fetching", async () => {
+    await expect(fetchByIdRaw("ABC", { signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
-describe("manifestExists", () => {
-  it("returns true when a gateway serves the manifest (200)", async () => {
-    fetchMock.mockResolvedValueOnce(okResponse("manifest"));
+describe("fetchManifestContent (race)", () => {
+  it("fresh upload: settled 404s, turbo-gateway.com serve-by-id wins", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("turbo-gateway.com/raw/")) {
+        return url.includes("CHILD_PUBLIC") ? okText("fresh-public") : okJson(MANIFEST_JSON);
+      }
+      if (url.includes("arweave.net/raw/")) return okJson({}); // not propagated → fast-failing loser
+      if (url.includes("arweave.net")) return notOk(404); // settled manifest-path not propagated
+      throw new Error(`unexpected url: ${url}`);
+    });
 
-    expect(await manifestExists(MANIFEST)).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toContain(PRIMARY);
+    const res = await fetchManifestContent(MANIFEST, "public.md");
+    expect(await res.text()).toBe("fresh-public");
   });
 
-  it("returns false when every gateway 404s (AggregateError swallowed)", async () => {
-    fetchMock.mockResolvedValue(notOk(404));
+  it("resilience: turbo-gateway.com 503s, arweave.net serve-by-id resolves", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("turbo-gateway.com/raw/")) return notOk(503); // degraded gateway — loses + aborts
+      if (url.includes("arweave.net/raw/")) {
+        return url.includes("CHILD_PUBLIC") ? okText("arweave-raw-public") : okJson(MANIFEST_JSON);
+      }
+      if (url.includes("arweave.net")) return notOk(404); // settled manifest-path not propagated yet
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    // The single-gateway design would have died with turbo-gateway.com here.
+    const res = await fetchManifestContent(MANIFEST, "public.md");
+    expect(await res.text()).toBe("arweave-raw-public");
+  });
+
+  it("settled content: arweave.net manifest-path wins over the serve-by-id legs", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("turbo-gateway.com/raw/")) {
+        return url.includes("CHILD_PUBLIC") ? okText("instant-public") : okJson(MANIFEST_JSON);
+      }
+      if (url.includes("arweave.net/raw/")) {
+        return url.includes("CHILD_PUBLIC") ? okText("arweave-raw-public") : okJson(MANIFEST_JSON);
+      }
+      if (url.includes("arweave.net")) return okText("settled-public");
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const res = await fetchManifestContent(MANIFEST, "public.md");
+    // Settled resolves in fewer hops (no manifest fetch + parse), so it wins.
+    expect(await res.text()).toBe("settled-public");
+  });
+
+  it("throws AggregateError when every leg fails", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      // Serve-by-id manifest fetches return 200 but are not path manifests → the
+      // client-side resolver fails fast (no retry storm).
+      if (url.includes("/raw/")) return okJson({});
+      if (url.includes("arweave.net")) return notOk(404); // settled manifest-path
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    await expect(fetchManifestContent(MANIFEST, "public.md")).rejects.toBeInstanceOf(AggregateError);
+  });
+
+  it("propagates the path into the typed fetchPublicMd wrapper", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("turbo-gateway.com/raw/")) {
+        return url.includes("CHILD_PUBLIC") ? okText("# md") : okJson(MANIFEST_JSON);
+      }
+      if (url.includes("arweave.net/raw/")) return okJson({});
+      if (url.includes("arweave.net")) return notOk(404);
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    await expect(fetchPublicMd(MANIFEST)).resolves.toBe("# md");
+  });
+});
+
+describe("manifestExists", () => {
+  it("returns true when a gateway serves the manifest", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("/raw/")) return okJson(MANIFEST_JSON);
+      if (url.includes("arweave.net")) return okJson(MANIFEST_JSON);
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    expect(await manifestExists(MANIFEST)).toBe(true);
+  });
+
+  it("returns false when every leg fails", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("/raw/")) return okJson({}); // not a manifest → fast fail
+      if (url.includes("arweave.net")) return notOk(404);
+      throw new Error(`unexpected url: ${url}`);
+    });
 
     expect(await manifestExists(MANIFEST)).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(ARWEAVE_GATEWAYS.length);
   });
 });

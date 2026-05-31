@@ -9,13 +9,14 @@
 // followed by `decrypt-finish` share one instance. The EIP-712 signature
 // between them happens on the main thread (the wallet lives there).
 
-import { runEncrypt } from "./fhe";
+import { getFhevmInstance, runEncrypt } from "./fhe";
 import { runDecryptFinish, runDecryptPrepare } from "./fhe-recover";
 
 type WorkerRequest =
   | { id: number; type: "encrypt"; payload: Parameters<typeof runEncrypt>[0] }
   | { id: number; type: "decrypt-prepare"; payload: Parameters<typeof runDecryptPrepare>[0] }
-  | { id: number; type: "decrypt-finish"; payload: Parameters<typeof runDecryptFinish>[0] };
+  | { id: number; type: "decrypt-finish"; payload: Parameters<typeof runDecryptFinish>[0] }
+  | { id: number; type: "warmup"; payload: Parameters<typeof getFhevmInstance>[0] };
 
 addEventListener("message", (ev: MessageEvent) => {
   const { id, type, payload } = ev.data as WorkerRequest;
@@ -31,6 +32,12 @@ addEventListener("message", (ev: MessageEvent) => {
           break;
         case "decrypt-finish":
           result = await runDecryptFinish(payload);
+          break;
+        case "warmup":
+          // Pre-initialise this worker's memoised FHE instance so the first
+          // real `encrypt` skips the WASM compile + public-key fetch.
+          await getFhevmInstance(payload);
+          result = { ok: true };
           break;
         default:
           throw new Error(`unknown FHE worker request type: ${String(type)}`);

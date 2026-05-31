@@ -264,8 +264,8 @@ export default function ListingDetailPage({ params }: Props) {
           <div class="alert alert-info text-sm">
             <span>
               Couldn't load the off-chain bundle from Arweave. The on-chain commitment (
-              <code class="font-mono">{listing.manifestId}</code>) is recorded but the content may
-              not be uploaded yet, or the gateway is unreachable.
+              <code class="font-mono text-base-content">{listing.manifestId}</code>) is recorded but
+              the content may not be uploaded yet, or the gateway is unreachable.
             </span>
           </div>
         )}

@@ -166,3 +166,24 @@ export async function encryptAesKey(args: EncryptArgs): Promise<EncryptedAesKey>
     : await runEncrypt(args);
   return { handle: prefix(raw.handles[0]), proof: prefix(raw.inputProof) };
 }
+
+/** Eagerly initialise the FHE instance — download + compile the WASM and fetch
+ *  the multi-MB FHE public key — so a later `encryptAesKey` resolves without
+ *  that latency. Mirrors `encryptAesKey`'s dispatch: in production it warms the
+ *  WORKER's own memoised instance (the one the encrypt path actually uses, so
+ *  the heavy work never touches the main thread); under the test seam it warms
+ *  the main-thread instance. Best-effort — callers fire-and-forget. */
+export async function warmFheInstance({
+  network,
+  chainId,
+}: {
+  network: FheNetwork;
+  chainId: number;
+}): Promise<void> {
+  assertFheWritesEnabled(chainId);
+  if (fheWorkerAvailable()) {
+    await callFheWorker("warmup", { network, chainId });
+  } else {
+    await getFhevmInstance({ network, chainId });
+  }
+}

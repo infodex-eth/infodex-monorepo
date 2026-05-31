@@ -213,11 +213,11 @@ export function StatusPanel({ phase }: Props) {
             View metaEvidence at{" "}
             <a
               class="link"
-              href={`https://turbo-gateway.com/${phase.manifestId}`}
+              href={`https://arweave.net/${phase.manifestId}`}
               target="_blank"
               rel="noreferrer"
             >
-              turbo-gateway.com/{phase.manifestId.slice(0, 8)}…{phase.manifestId.slice(-6)}
+              arweave.net/{phase.manifestId.slice(0, 8)}…{phase.manifestId.slice(-6)}
             </a>
           </div>
           <div>

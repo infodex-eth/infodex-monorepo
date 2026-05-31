@@ -204,6 +204,7 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
   const [relistOpen, setRelistOpen] = useState(false);
   const [recoverOpen, setRecoverOpen] = useState(false);
   const [uploadUnfinished, setUploadUnfinished] = useState(false);
+  const [uploadChecking, setUploadChecking] = useState(true);
 
   const stakeEth = formatEther(listing.stakedWei);
   const canDelist = listing.liveEscrowCount === 0;
@@ -214,9 +215,13 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
   // here means the bundle is incomplete → offer M15 "Finish upload" recovery.
   useEffect(() => {
     let cancelled = false;
+    setUploadChecking(true);
     (async () => {
       const exists = await manifestExists(listing.manifestId);
-      if (!cancelled) setUploadUnfinished(!exists);
+      if (!cancelled) {
+        setUploadUnfinished(!exists);
+        setUploadChecking(false);
+      }
     })();
     return () => {
       cancelled = true;
@@ -304,8 +309,14 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
             {sentinel === "under-staked" && (
               <span class="badge badge-warning badge-xs ml-2">under-staked</span>
             )}
-            {uploadUnfinished && (
-              <span class="badge badge-warning badge-xs ml-2">upload unfinished</span>
+            {uploadChecking ? (
+              <span class="ml-2 inline-flex items-center gap-1 text-base-content/60">
+                <span class="loading loading-spinner loading-xs" /> checking upload…
+              </span>
+            ) : (
+              uploadUnfinished && (
+                <span class="badge badge-warning badge-xs ml-2">upload unfinished</span>
+              )
             )}
           </div>
         </div>

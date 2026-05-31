@@ -24,6 +24,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sepolia, mainnet, localhost } from "viem/chains";
 import {
+  FREE_UPLOAD_MAX_BYTES,
   TURBO_DESTINATION_MEMO_PREFIX,
   _resetTurboCachesForTesting,
   _setSdkLoaderForTesting,
@@ -33,6 +34,7 @@ import {
   getTurboPaymentWallet,
   submitFundTransaction,
   uploadDataItem,
+  uploadPublicFileFree,
   wincToWei,
 } from "./turbo";
 
@@ -46,6 +48,7 @@ type Mocks = {
   getBalance: ReturnType<typeof vi.fn>;
   submitFundTransaction: ReturnType<typeof vi.fn>;
   uploadSignedDataItem: ReturnType<typeof vi.fn>;
+  uploadFile: ReturnType<typeof vi.fn>;
   getWincForToken: ReturnType<typeof vi.fn>;
 };
 
@@ -55,7 +58,21 @@ function makeMockSdk(overrides?: Partial<Mocks>): Mocks {
   const submitFundTransaction =
     overrides?.submitFundTransaction ?? vi.fn().mockResolvedValue({ id: "tx-0xabc", status: "pending" });
   const uploadSignedDataItem =
-    overrides?.uploadSignedDataItem ?? vi.fn().mockResolvedValue({ id: "data-item-id", winc: "42" });
+    overrides?.uploadSignedDataItem ??
+    vi.fn().mockResolvedValue({
+      id: "data-item-id",
+      winc: "42",
+      dataCaches: ["https://turbo-gateway.com"],
+      fastFinalityIndexes: ["https://arweave.net"],
+    });
+  const uploadFile =
+    overrides?.uploadFile ??
+    vi.fn().mockResolvedValue({
+      id: "free-upload-id",
+      winc: "0",
+      dataCaches: ["https://turbo-gateway.com"],
+      fastFinalityIndexes: ["https://arweave.net"],
+    });
   const getWincForToken =
     overrides?.getWincForToken ?? vi.fn().mockResolvedValue({ winc: "1000000", actualTokenAmount: "100000000000000000" });
   const authenticated = vi.fn().mockReturnValue({
@@ -63,9 +80,18 @@ function makeMockSdk(overrides?: Partial<Mocks>): Mocks {
     getBalance,
     submitFundTransaction,
     uploadSignedDataItem,
+    uploadFile,
     getWincForToken,
   });
-  return { authenticated, getUploadCosts, getBalance, submitFundTransaction, uploadSignedDataItem, getWincForToken };
+  return {
+    authenticated,
+    getUploadCosts,
+    getBalance,
+    submitFundTransaction,
+    uploadSignedDataItem,
+    uploadFile,
+    getWincForToken,
+  };
 }
 
 function installMockSdk(mocks: Mocks) {
@@ -248,7 +274,12 @@ describe("uploadDataItem", () => {
       burnerPrivateKeyHex: BURNER_PK,
       chainId: sepolia.id,
     });
-    expect(out).toEqual({ id: "data-item-id", winc: "42" });
+    expect(out).toEqual({
+      id: "data-item-id",
+      winc: "42",
+      dataCaches: ["https://turbo-gateway.com"],
+      fastFinalityIndexes: ["https://arweave.net"],
+    });
     expect(mocks.uploadSignedDataItem).toHaveBeenCalledTimes(1);
     const args = mocks.uploadSignedDataItem.mock.calls[0][0];
     expect(args.dataItemSizeFactory()).toBe(7);
@@ -356,5 +387,62 @@ describe("getTurboPaymentWallet", () => {
 
   it("throws synchronously on chains without Turbo", async () => {
     await expect(getTurboPaymentWallet({ chainId: localhost.id })).rejects.toThrow(/Turbo not enabled/);
+  });
+});
+
+describe("uploadPublicFileFree (ephemeral-key free upload)", () => {
+  it("uploads the file and returns the SDK's data-item id", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    const file = new File(["# hello"], "note.md", { type: "text/markdown" });
+
+    const out = await uploadPublicFileFree({ file, contentType: "text/markdown" });
+
+    expect(out).toEqual({
+      id: "free-upload-id",
+      dataCaches: ["https://turbo-gateway.com"],
+      fastFinalityIndexes: ["https://arweave.net"],
+    });
+    expect(mocks.uploadFile).toHaveBeenCalledTimes(1);
+    const arg = mocks.uploadFile.mock.calls[0][0];
+    expect(arg.file).toBe(file);
+    expect(arg.dataItemOpts).toEqual({ tags: [{ name: "Content-Type", value: "text/markdown" }] });
+  });
+
+  it("omits the Content-Type tag when no contentType is given", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    const file = new File(["x"], "note.md");
+
+    await uploadPublicFileFree({ file });
+
+    expect(mocks.uploadFile.mock.calls[0][0].dataItemOpts).toBeUndefined();
+  });
+
+  it("signs with a fresh ephemeral key each call (not the burner cache)", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    const file = new File(["x"], "note.md");
+
+    await uploadPublicFileFree({ file });
+    await uploadPublicFileFree({ file });
+
+    // Unlike the burner-paid path (which memoises one client per
+    // burner+chain), each free upload mints a throwaway key, so the SDK is
+    // re-authenticated every time.
+    expect(mocks.authenticated).toHaveBeenCalledTimes(2);
+    const keys = mocks.authenticated.mock.calls.map((c) => c[0].privateKey);
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(mocks.authenticated.mock.calls[0][0].token).toBe("ethereum");
+  });
+
+  it("rejects an over-limit file without touching the SDK", async () => {
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    const file = new File([new Uint8Array(FREE_UPLOAD_MAX_BYTES + 1)], "big.md");
+
+    await expect(uploadPublicFileFree({ file })).rejects.toThrow(/free tier/);
+    expect(mocks.authenticated).not.toHaveBeenCalled();
+    expect(mocks.uploadFile).not.toHaveBeenCalled();
   });
 });

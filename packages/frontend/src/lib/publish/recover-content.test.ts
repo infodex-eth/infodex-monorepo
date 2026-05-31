@@ -80,7 +80,11 @@ describe("recoverPrivateFile", () => {
     expect(new TextDecoder().decode(out)).toBe("secret payload");
     expect(phases).toEqual(["awaiting-signature", "fetching", "decrypting"]);
     expect(signTypedData).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // fetchPrivateEnc races the settled (arweave.net manifest-path) and instant
+    // (turbo-gateway.com serve-by-id) strategies. The stub serves `/private.enc`
+    // directly, so the settled path wins.
+    expect(fetchMock).toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/private.enc"))).toBe(true);
   });
 
   it("rejects when the downloaded blob fails its GCM integrity check", async () => {
