@@ -13,7 +13,7 @@
 // derived burner. Below those gates the section renders an inline
 // explainer (mirroring `BurnerGate`'s copy).
 
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   formatEther,
   hexToString,
@@ -24,20 +24,26 @@ import {
 
 import { FHEListingsGate, BurnerProxyFactory } from "@/contracts";
 import { useBurner, predictProxyAddress } from "@/lib/burner";
-import { featuresFor } from "@/lib/chain-config";
+import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
 import {
   delistListing,
   relistWithDifferentStake,
   topUpListingStake,
   type StakeOpDeps,
 } from "@/lib/listings/manage";
-import { fetchPublicMd } from "@/lib/arweave/fetch";
+import { fetchPrivateEnc, fetchPublicMd, manifestExists } from "@/lib/arweave/fetch";
 import {
+  decryptPrivate,
+  formNumCopiesFromChain,
   markPendingUploadStatus,
+  rebuildRecoveryBundle,
+  RecoveryManifestMismatchError,
   recoverPrivateFile,
   resumeUpload,
   runPreflight,
+  stageRecoveryUpload,
   suggestedStakeWei,
+  userDecrypt,
   type FheSignTypedDataFn,
   type PublishFormInputs,
   type RecoverPrivatePhase,
@@ -191,12 +197,31 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
 
   const [topUpEth, setTopUpEth] = useState("");
   const [topUpError, setTopUpError] = useState<string | undefined>();
-  const [pending, setPending] = useState<"top-up" | "delist" | "relist" | null>(null);
+  const [pending, setPending] = useState<"top-up" | "delist" | "relist" | "finish-upload" | null>(
+    null
+  );
   const [actionError, setActionError] = useState<string | undefined>();
   const [relistOpen, setRelistOpen] = useState(false);
+  const [recoverOpen, setRecoverOpen] = useState(false);
+  const [uploadUnfinished, setUploadUnfinished] = useState(false);
 
   const stakeEth = formatEther(listing.stakedWei);
   const canDelist = listing.liveEscrowCount === 0;
+
+  // Detect a "bricked" upload: the on-chain Listing.manifestId is always set,
+  // but the Arweave bundle is missing when the publisher's device died between
+  // commit and the four-item Turbo upload. The manifest uploads last, so a miss
+  // here means the bundle is incomplete → offer M15 "Finish upload" recovery.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const exists = await manifestExists(listing.manifestId);
+      if (!cancelled) setUploadUnfinished(!exists);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [listing.manifestId]);
 
   async function readBurnerSituation(deps: StakeOpDeps) {
     const [balance, fees] = await Promise.all([
@@ -279,6 +304,9 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
             {sentinel === "under-staked" && (
               <span class="badge badge-warning badge-xs ml-2">under-staked</span>
             )}
+            {uploadUnfinished && (
+              <span class="badge badge-warning badge-xs ml-2">upload unfinished</span>
+            )}
           </div>
         </div>
         <button
@@ -297,6 +325,22 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
           )}
         </button>
       </div>
+      {uploadUnfinished && (
+        <div class="alert alert-warning flex flex-col sm:flex-row sm:items-center gap-2">
+          <span class="grow">
+            Its Arweave bundle never finished uploading — the listing page can't load until you
+            resume it.
+          </span>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            disabled={!writesReady || pending !== null}
+            onClick={() => setRecoverOpen(true)}
+          >
+            Finish upload
+          </button>
+        </div>
+      )}
       {!canDelist && (
         <p class="text-xs text-base-content/60 m-0">
           Cannot delist while {listing.liveEscrowCount.toString()} escrow
@@ -361,6 +405,18 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
           onClose={() => setRelistOpen(false)}
           onDone={() => {
             setRelistOpen(false);
+            onActionDone();
+          }}
+          setPending={(p) => setPending(p)}
+        />
+      )}
+      {recoverOpen && (
+        <RecoverUploadModal
+          row={row}
+          getDeps={getDeps}
+          onClose={() => setRecoverOpen(false)}
+          onDone={() => {
+            setRecoverOpen(false);
             onActionDone();
           }}
           setPending={(p) => setPending(p)}
@@ -440,7 +496,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
     setRecovering(true);
     try {
       const signTypedData = deps.walletClient.signTypedData.bind(
-        deps.walletClient,
+        deps.walletClient
       ) as unknown as FheSignTypedDataFn;
       const bytes = await recoverPrivateFile({
         keyCt: listing.keyCt,
@@ -455,7 +511,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
         // at runtime, but TS widens it to `ArrayBufferLike` (incl. SAB).
         new File([bytes as unknown as BlobPart], `previous-listing-${listingIdx}.bin`, {
           type: "application/octet-stream",
-        }),
+        })
       );
       setRecovered(true);
     } catch (err) {
@@ -653,6 +709,278 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
                 </>
               ) : (
                 "Re-list"
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+      <div class="modal-backdrop" onClick={busy ? undefined : onClose} />
+    </div>
+  );
+}
+
+interface RecoverUploadModalProps {
+  readonly row: OwnedRow;
+  readonly getDeps: () => StakeOpDeps | null;
+  readonly onClose: () => void;
+  readonly onDone: () => void;
+  readonly setPending: (p: "finish-upload" | null) => void;
+}
+
+/** M15 cross-device brick recovery. The on-chain Listing exists but its four
+ *  Arweave data items never finished uploading. Unlike RelistModal (which
+ *  re-encrypts under a FRESH key for a NEW listing), this reproduces the
+ *  byte-identical bundle for the SAME listing: userDecrypt the AES key, re-use
+ *  the on-chain iv + keyCt, re-supply the original markdown + private file,
+ *  rebuild (manifest-id verified against chain), then resume the upload. */
+function RecoverUploadModal({
+  row,
+  getDeps,
+  onClose,
+  onDone,
+  setPending,
+}: RecoverUploadModalProps) {
+  const { listingIdx, listing } = row;
+
+  // Recovered AES key — held in a ref (never React state) and zeroed after
+  // submit + on unmount, so it never lingers in the component tree.
+  const keyRef = useRef<Uint8Array | null>(null);
+  const [privateFile, setPrivateFile] = useState<File | null>(null);
+  const [publicMd, setPublicMd] = useState("");
+  const [publicLoading, setPublicLoading] = useState(true);
+  const [recovering, setRecovering] = useState(false);
+  const [recoverPhase, setRecoverPhase] = useState<RecoverPrivatePhase | null>(null);
+  const [recoverError, setRecoverError] = useState<string | undefined>();
+  const [keyRecovered, setKeyRecovered] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
+
+  // Public description is plaintext on Arweave — pre-fill it on open with no
+  // wallet prompt. In the brick case it may itself be missing; leave empty.
+  useEffect(() => {
+    let cancelled = false;
+    setPublicLoading(true);
+    (async () => {
+      try {
+        const md = await fetchPublicMd(listing.manifestId);
+        if (!cancelled) setPublicMd(md);
+      } catch {
+        // Not uploaded yet — the user re-supplies the description.
+      } finally {
+        if (!cancelled) setPublicLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [listing.manifestId]);
+
+  // Zero the recovered key on unmount (modal closed mid-flow).
+  useEffect(() => {
+    return () => {
+      keyRef.current?.fill(0);
+      keyRef.current = null;
+    };
+  }, []);
+
+  async function onRecoverKey() {
+    setRecoverError(undefined);
+    const deps = getDeps();
+    if (!deps) {
+      setRecoverError("Wallet/burner not ready");
+      return;
+    }
+    setRecovering(true);
+    try {
+      const signTypedData = deps.walletClient.signTypedData.bind(
+        deps.walletClient
+      ) as unknown as FheSignTypedDataFn;
+      setRecoverPhase("awaiting-signature");
+      const key = await userDecrypt({
+        handle: listing.keyCt,
+        contractAddress: FHEListingsGate.address as `0x${string}`,
+        wallet: deps.walletAddr,
+        signTypedData,
+        network: rpcUrlsFor(deps.chainId)[0],
+        chainId: deps.chainId,
+      });
+      keyRef.current?.fill(0); // discard any prior recovered key
+      keyRef.current = key;
+      setKeyRecovered(true);
+      // Opportunistic private-file pre-fill: only works if private.enc reached
+      // Arweave before the device died (item 2 of 4). A 404 is the common brick
+      // case — leave the file for manual re-supply via PrivateFilePicker.
+      try {
+        setRecoverPhase("fetching");
+        const blob = await fetchPrivateEnc(listing.manifestId);
+        setRecoverPhase("decrypting");
+        const bytes = await decryptPrivate({ key, blob });
+        setPrivateFile(
+          new File([bytes as unknown as BlobPart], `listing-${listingIdx}.bin`, {
+            type: "application/octet-stream",
+          })
+        );
+      } catch {
+        // private.enc not on Arweave yet — manual re-supply below.
+      }
+    } catch (err) {
+      setRecoverError(friendlyRecoverError(err));
+    } finally {
+      setRecovering(false);
+      setRecoverPhase(null);
+    }
+  }
+
+  async function onSubmit(e: Event) {
+    e.preventDefault();
+    setError(undefined);
+    if (keyRef.current === null) {
+      setError("Recover the AES key first — one wallet signature.");
+      return;
+    }
+    if (!privateFile) {
+      setError("Re-supply the original private file — recover it above or upload it manually.");
+      return;
+    }
+    if (publicMd.trim().length === 0) {
+      setError("Re-supply the original public description.");
+      return;
+    }
+    const deps = getDeps();
+    if (!deps) {
+      setError("Wallet/burner not ready");
+      return;
+    }
+
+    setBusy(true);
+    setPending("finish-upload");
+    try {
+      const fileBytes = new Uint8Array(await privateFile.arrayBuffer());
+      // Rebuild the byte-identical bundle and verify it hashes to the on-chain
+      // manifestId before staging anything (fail-safe on mismatched inputs).
+      const bundle = await rebuildRecoveryBundle({
+        signer: deps.burner.ethereumSigner,
+        key: keyRef.current,
+        ivHex: listing.iv,
+        fheHandleHex: listing.keyCt,
+        title: hexToString(listing.title).replace(/\0/g, ""),
+        priceCentsUSD: listing.priceCentsUSD,
+        copies: listing.copies as 0 | 1 | 2,
+        releaseStrategy: listing.releaseStrategy as 0 | 1 | 2,
+        numCopies: formNumCopiesFromChain(listing.copies, BigInt(listing.numCopies)),
+        publicMd: new TextEncoder().encode(publicMd),
+        privateFile: fileBytes,
+        expectedManifestId: listing.manifestId,
+      });
+      const { id } = await stageRecoveryUpload({
+        bundle,
+        burner: deps.burner,
+        walletAddr: deps.walletAddr,
+        proxyAddr: deps.proxyAddr,
+        chainId: deps.chainId,
+        ivHex: listing.iv,
+      });
+      // resumeUpload self-funds a fresh Turbo top-up only if the burner's
+      // balance is short (the deterministic burner is often already credited
+      // from the original publish → immediate upload), then streams 4 items.
+      await resumeUpload(
+        { id },
+        {
+          burner: deps.burner,
+          chainId: deps.chainId,
+          publicClient: deps.publicClient,
+          onPhase: setUploadPhase,
+        }
+      );
+      onDone();
+    } catch (err: any) {
+      if (err instanceof RecoveryManifestMismatchError) {
+        setError(
+          "Those files don't match this listing — re-supply the original markdown and private file."
+        );
+      } else {
+        setError(friendlyRecoverError(err));
+      }
+    } finally {
+      keyRef.current?.fill(0);
+      keyRef.current = null;
+      setKeyRecovered(false);
+      setBusy(false);
+      setPending(null);
+      setUploadPhase(null);
+    }
+  }
+
+  return (
+    <div class="modal modal-open">
+      <div class="modal-box max-w-lg">
+        <h3 class="font-bold text-lg m-0 mb-2">Finish upload</h3>
+        <p class="text-sm text-base-content/70 m-0 mb-3">
+          This listing is committed on-chain but its Arweave bundle never finished uploading.
+          Recover the AES key (one wallet signature) and re-supply the <strong>original</strong>{" "}
+          markdown + private file to rebuild the exact same bundle and resume the upload.
+        </p>
+        <form onSubmit={onSubmit} class="flex flex-col gap-3" novalidate>
+          <div class="flex flex-col gap-1">
+            <button
+              type="button"
+              class="btn btn-sm btn-outline self-start"
+              onClick={onRecoverKey}
+              disabled={busy || recovering}
+            >
+              {recovering ? (
+                <>
+                  <span class="loading loading-spinner loading-xs" />
+                  {recoverPhaseLabel(recoverPhase)}
+                </>
+              ) : keyRecovered ? (
+                "Re-recover key & file"
+              ) : (
+                "Recover key & pre-fill"
+              )}
+            </button>
+            <p class="text-xs text-base-content/60 m-0">
+              One wallet signature. Pre-fills your original file if it reached Arweave — otherwise
+              upload it manually below.
+            </p>
+            {recoverError && <p class="text-xs text-error m-0">{recoverError}</p>}
+            <PrivateFilePicker file={privateFile} onChange={setPrivateFile} />
+          </div>
+          <label class="form-control w-full">
+            <div class="label">
+              <span class="label-text">Public description (Markdown)</span>
+              {publicLoading && (
+                <span class="label-text-alt text-base-content/60">
+                  <span class="loading loading-spinner loading-xs" /> loading…
+                </span>
+              )}
+            </div>
+            <textarea
+              class="textarea textarea-bordered"
+              rows={4}
+              value={publicMd}
+              onInput={(e) => setPublicMd((e.target as HTMLTextAreaElement).value)}
+              disabled={busy}
+            />
+          </label>
+          {error && (
+            <div class="alert alert-error text-sm">
+              <span>{error}</span>
+            </div>
+          )}
+          <div class="modal-action">
+            <button type="button" class="btn btn-ghost" onClick={onClose} disabled={busy}>
+              Cancel
+            </button>
+            <button type="submit" class="btn btn-primary" disabled={busy || !keyRecovered}>
+              {busy ? (
+                <>
+                  <span class="loading loading-spinner loading-sm" />
+                  {uploadPhase ? uploadPhaseLabel(uploadPhase) : "Finishing…"}
+                </>
+              ) : (
+                "Finish upload"
               )}
             </button>
           </div>

@@ -113,3 +113,21 @@ export async function fetchPrivateEnc(
   const res = await fetchWithGatewayFallback(manifestIdHex, PRIVATE_ENC_FILENAME, init);
   return new Uint8Array(await res.arrayBuffer());
 }
+
+/** True if the manifest (and its `index.path` target, metaEvidence.json) is
+ *  retrievable from any gateway. M15 uses this to detect a "bricked" upload:
+ *  the on-chain `Listing.manifestId` is always set, but the Arweave bundle is
+ *  missing when the publisher's device died between `createListing` and the
+ *  four-item Turbo upload. Since the manifest uploads LAST, a 200 here implies
+ *  the whole bundle landed; an `AggregateError` (every gateway 404/errored)
+ *  means it didn't. A total gateway outage reads as `false` → at worst a
+ *  spurious "Finish upload" CTA whose re-upload is idempotent (byte-identical
+ *  ids). */
+export async function manifestExists(manifestIdHex: `0x${string}`): Promise<boolean> {
+  try {
+    await fetchWithGatewayFallback(manifestIdHex);
+    return true;
+  } catch {
+    return false;
+  }
+}

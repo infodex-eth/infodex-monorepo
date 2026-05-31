@@ -337,6 +337,15 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const listing = await contract.listings(0);
       const handle = listing.keyCt;
 
+      // Fact #1 for M15 cross-device recovery: the stored euint128 handle is
+      // the content-addressed equal of the publish-time external input handle
+      // (`FHE.fromExternal(inputKeyCt, proof)` returns a handle == inputKeyCt).
+      // M15 feeds this on-chain `keyCt` back in as the metaEvidence
+      // `fheHandleHex`, so byte-identical manifest rebuild depends on this
+      // equality holding — not merely on the handle decrypting correctly.
+      const inputKeyCt = args[5] as unknown as Uint8Array;
+      expect(ethers.hexlify(handle)).to.eq(ethers.hexlify(inputKeyCt));
+
       const decrypted = await fhevm.userDecryptEuint(
         FhevmType.euint128,
         handle,

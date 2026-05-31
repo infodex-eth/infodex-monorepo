@@ -87,9 +87,6 @@ export default function ListingsPage() {
 
   return (
     <div>
-      <h3>Wallet Capabilities</h3>
-      <p>{JSON.stringify(caps)}</p>
-
       <h3>Unsold Listings</h3>
       <p>number: {listings[0].length}</p>
       <ListingsGroup listings={listings} trustValuesBps={trustValuesBps} />

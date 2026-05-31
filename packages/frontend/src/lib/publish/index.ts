@@ -33,6 +33,15 @@ export {
 } from "./recover-content";
 
 export {
+  rebuildRecoveryBundle,
+  stageRecoveryUpload,
+  formNumCopiesFromChain,
+  RecoveryManifestMismatchError,
+  type RebuildRecoveryBundleArgs,
+  type StageRecoveryUploadArgs,
+} from "./recover-listing";
+
+export {
   getCost,
   getBalance,
   getTurboPaymentWallet,

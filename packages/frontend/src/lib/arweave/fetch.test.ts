@@ -14,7 +14,7 @@ import {
   ARWEAVE_GATEWAY_TIMEOUT_MS,
   ARWEAVE_GATEWAYS,
 } from "./gateways";
-import { fetchWithGatewayFallback } from "./fetch";
+import { fetchWithGatewayFallback, manifestExists } from "./fetch";
 
 const MANIFEST = ("0x" + "ab".repeat(32)) as `0x${string}`;
 const [PRIMARY, FALLBACK] = ARWEAVE_GATEWAYS;
@@ -114,5 +114,22 @@ describe("fetchWithGatewayFallback", () => {
 
     await expect(res).rejects.toThrow(/abort/i);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("manifestExists", () => {
+  it("returns true when a gateway serves the manifest (200)", async () => {
+    fetchMock.mockResolvedValueOnce(okResponse("manifest"));
+
+    expect(await manifestExists(MANIFEST)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain(PRIMARY);
+  });
+
+  it("returns false when every gateway 404s (AggregateError swallowed)", async () => {
+    fetchMock.mockResolvedValue(notOk(404));
+
+    expect(await manifestExists(MANIFEST)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(ARWEAVE_GATEWAYS.length);
   });
 });

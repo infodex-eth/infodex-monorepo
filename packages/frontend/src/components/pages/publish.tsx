@@ -24,7 +24,6 @@ import { suggestedStakeWei } from "@/lib/publish";
 import type { PublishFormInputs } from "@/lib/publish";
 import { BurnerGate } from "../publish/burner-gate";
 import { MarkdownEditor } from "../publish/markdown-editor";
-import { PendingUploadsBanner } from "../publish/pending-uploads-banner";
 import { PrivateFilePicker } from "../publish/private-file-picker";
 import { StakeInput } from "../publish/stake-input";
 import { StatusPanel } from "../publish/status-panel";
@@ -227,14 +226,6 @@ export default function PublishPage() {
   return (
     <div class="max-w-2xl">
       <h3>Publish a listing</h3>
-
-      <PendingUploadsBanner
-        walletAddr={address}
-        chainId={chain.id}
-        burner={burner}
-        publicClient={publicClient}
-        walletChain={chain}
-      />
 
       <div class="relative">
         <BurnerGate />

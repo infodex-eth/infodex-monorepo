@@ -62,12 +62,6 @@ export default function HomePage() {
         await new Promise((r) => setTimeout(r, 200));
       }
 
-      const capabilities = await wallet.getCapabilities({
-        account: address,
-        chainId: chain.id,
-      });
-      console.log(`Wallet capabilities on ${chain.name}:`, capabilities);
-
       const result = await wallet.sendCalls({
         account: address,
         chain: chain,
