@@ -2,6 +2,7 @@ import {
   BurnerProxy,
   BurnerProxyFactory,
   BurnerRegistry,
+  EscrowLib__factory,
   FHEListingsGate,
   FHEListingsGate__factory,
   JurorCourt,
@@ -260,9 +261,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       ];
       const data = contract.interface.encodeFunctionData("createListing", args);
       await expect(
-        ghostProxy
-          .connect(ghostBurner)
-          .executeBatch([{ to: contractAddress, value: 0n, data }]),
+        ghostProxy.connect(ghostBurner).executeBatch([{ to: contractAddress, value: 0n, data }]),
       ).to.be.revertedWithCustomError(contract, "BurnerNotRegistered");
     });
 
@@ -321,8 +320,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     });
 
     it("Persists manifestId byte-for-byte alongside the listing (Phase 1)", async () => {
-      const customManifestId =
-        "0xdeadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef";
+      const customManifestId = "0xdeadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef";
       const args = await makeArgs({ manifestId: customManifestId });
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
       const listing = await contract.listings(0);
@@ -495,8 +493,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const trustBPostC = await contract.getTrustValue(1n);
       const expectedRnFinal = ccA + ceilingA;
       const expectedHonestyFinal = (expectedRnFinal * 10000n) / (ccB + dtB);
-      const cappedHonesty =
-        expectedHonestyFinal > 10000n ? 10000n : expectedHonestyFinal;
+      const cappedHonesty = expectedHonestyFinal > 10000n ? 10000n : expectedHonestyFinal;
       expect(trustBPostC).to.eq(0n + cappedHonesty / 2n);
 
       // Cap-binding regression: if capWei were the full overStake, rn would
@@ -836,12 +833,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       // Bob's burner — distinct from aliceBurner (ethSigners[15]); indices
       // 16+ are unallocated by the other test fixtures.
       const bobBurner = ethSigners[16];
-      const { proxy: bobProxy } = await setupBurnerProxy(
-        registry,
-        factory,
-        signers.bob,
-        bobBurner,
-      );
+      const { proxy: bobProxy } = await setupBurnerProxy(registry, factory, signers.bob, bobBurner);
 
       const priceCents = 10_00n;
       const cc = courtCostWeiFor(priceCents);
@@ -1624,12 +1616,154 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       }
 
       const targetIdx = idxs[1];
-      await contract
-        .connect(signers.bob)
-        .buyListing(targetIdx, { value: 10_00n * WEI_PER_CENT });
+      await contract.connect(signers.bob).buyListing(targetIdx, { value: 10_00n * WEI_PER_CENT });
 
       const bought = await contract.listings(targetIdx);
       expect(bought.status).to.eq(ListingStatus.Sold);
+    });
+  });
+
+  // ==================== B0 — indexer-friendly events ====================
+  // Each test asserts a new event fires with correct, correctly-indexed args
+  // (per the contracts testing philosophy: test intended behaviour). Sale +
+  // stake + settlement events are gate-level; `EscrowCompleted` is an EscrowLib
+  // event emitted from the gate's address, asserted via the EscrowLib interface
+  // attached to that address (`EscrowLib__factory.connect(gate, …)`).
+  describe("B0 — indexer-friendly events", () => {
+    const price = 100_00n;
+    const cc = courtCostWeiFor(price);
+    const dt = deterrenceWeiFor(price);
+    const costWei = price * WEI_PER_CENT;
+
+    it("buyListing emits CopyPurchased + ListingSold on a sold-out 1-copy listing", async () => {
+      const args = await makeArgs({ priceCentsUSD: price, copies: NumCopiesCategory.One });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      const tx = await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await expect(tx).to.emit(contract, "CopyPurchased").withArgs(signers.bob.address, 0n, 0n);
+      await expect(tx).to.emit(contract, "ListingSold").withArgs(0n);
+    });
+
+    it("createListing emits StakedAtCreate with the resolved wallet + banked stake", async () => {
+      const args = await makeArgs({ priceCentsUSD: price });
+      await expect(
+        createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, { value: cc + dt }),
+      )
+        .to.emit(contract, "StakedAtCreate")
+        .withArgs(0n, signers.alice.address, cc + dt);
+    });
+
+    it("topUpStake emits StakeToppedUp keyed by msg.sender (any caller)", async () => {
+      const args = await makeArgs({
+        priceCentsUSD: price,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      await expect(contract.connect(signers.charlie).topUpStake(0n, { value: 123n }))
+        .to.emit(contract, "StakeToppedUp")
+        .withArgs(0n, signers.charlie.address, 123n);
+    });
+
+    it("delistListing emits ListingDelisted + StakeRefundedOnDelist", async () => {
+      const args = await makeArgs({
+        priceCentsUSD: price,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      const delistData = contract.interface.encodeFunctionData("delistListing", [0n]);
+      const tx = await aliceProxy
+        .connect(signers.aliceBurner)
+        .executeBatch([{ to: contractAddress, value: 0n, data: delistData }]);
+      await expect(tx).to.emit(contract, "ListingDelisted").withArgs(0n);
+      await expect(tx)
+        .to.emit(contract, "StakeRefundedOnDelist")
+        .withArgs(0n, signers.alice.address, cc + dt);
+    });
+
+    it("approveDelivery on a sold-out 1-copy listing emits EscrowCompleted(buyer) + StakeRefundedOnSoldOut", async () => {
+      const args = await makeArgs({ priceCentsUSD: price, copies: NumCopiesCategory.One });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      const tx = await contract.connect(signers.bob).approveDelivery(0, 10);
+      const escrowLibAt = EscrowLib__factory.connect(contractAddress, signers.deployer);
+      await expect(tx)
+        .to.emit(escrowLibAt, "EscrowCompleted")
+        .withArgs(0n, signers.bob.address, 10);
+      await expect(tx)
+        .to.emit(contract, "StakeRefundedOnSoldOut")
+        .withArgs(0n, signers.alice.address, cc + dt);
+    });
+
+    it("claimPassedDeadline emits EscrowCompleted with the buyer + sentinel rating 255", async () => {
+      const args = await makeArgs({
+        priceCentsUSD: price,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await time.increase(24 * 60 * 60 + 10);
+      const escrowLibAt = EscrowLib__factory.connect(contractAddress, signers.deployer);
+      await expect(contract.connect(signers.alice).claimPassedDeadline(0))
+        .to.emit(escrowLibAt, "EscrowCompleted")
+        .withArgs(0n, signers.bob.address, 255);
+    });
+
+    /// Drive a court verdict on dispute 0 / escrow 0 of a fresh Infinite
+    /// listing, then return the (un-awaited) finalize tx. `ruling` = 2 (buyer)
+    /// or 1 (seller); admin + ai1 form the 2-of-3 majority.
+    async function disputeAndFinalize(stake: bigint, ruling: 1 | 2) {
+      const args = await makeArgs({
+        priceCentsUSD: price,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+      await time.increase(24 * 60 * 60 + 10);
+      if (ruling === 2) {
+        await courtContract
+          .connect(signers.deployer)
+          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      } else {
+        await courtContract
+          .connect(signers.deployer)
+          .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+      }
+      await time.increase(24 * 60 * 60 + 10);
+      return contract.finalizeIfAppealWindowClosed(0);
+    }
+
+    it("buyer-wins finalize emits StakeSlashed (fully-staked → cc + dt slashed)", async () => {
+      await expect(disputeAndFinalize(cc + dt, 2))
+        .to.emit(contract, "StakeSlashed")
+        .withArgs(0n, 0n, cc + dt);
+    });
+
+    it("buyer-wins finalize emits StakeSlashed with 0 when the publisher was unstaked", async () => {
+      await expect(disputeAndFinalize(0n, 2))
+        .to.emit(contract, "StakeSlashed")
+        .withArgs(0n, 0n, 0n);
+    });
+
+    it("seller-wins finalize emits BuyerFeeSlashed (buyer fee cc + dt → jurors + platform)", async () => {
+      await expect(disputeAndFinalize(cc + dt, 1))
+        .to.emit(contract, "BuyerFeeSlashed")
+        .withArgs(0n, 0n, cc + dt);
     });
   });
 

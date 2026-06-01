@@ -821,7 +821,9 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
 
       // 24h appeal window then fallback.
       await time.increase(24 * 60 * 60 + 10);
-      await contract.executeAppealFallback(0);
+      await expect(contract.executeAppealFallback(0))
+        .to.emit(contract, "FallbackSettled")
+        .withArgs(0n, 0n);
 
       // Bob's refunds: costWei/2 (split) + cc (buyer court stake, never
       // grew because all appeals were tie at 0) + dt (deterrence).
@@ -981,9 +983,11 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       await ruleNoMajority(0);
       await time.increase(24 * 60 * 60 + 10);
 
-      await expect(contract.triggerDefaultFinalization(0))
-        .to.emit(contract, "Ruling")
-        .withArgs(courtAddress, 0n, 1n);
+      const dfTx = await contract.triggerDefaultFinalization(0);
+      await expect(dfTx).to.emit(contract, "DefaultFinalized").withArgs(0n);
+      // Bug fix: the old Ruling(_, 0, 1) overload — disputeID hard-coded to 0,
+      // colliding with the legitimate dispute 0 — is gone.
+      await expect(dfTx).to.not.emit(contract, "Ruling");
 
       // Seller pending = escrow.amount (costWei) + listing.stakedWei refunded
       // via _unlockStake sold-out branch.

@@ -57,7 +57,10 @@ library EscrowLib {
     );
     event EscrowDisputed(uint256 indexed escrowId);
     event EscrowResolved(uint256 indexed escrowId, address winner);
-    event EscrowCompleted(uint256 indexed escrowId, uint8 rating);
+    // B0: `buyer` indexed so the buyer's purchases view can filter completed
+    // escrows by wallet. `rating == 255` (set by `claimPassedDeadline`) means
+    // the buyer never rated — the indexed buyer is still the escrow's buyer.
+    event EscrowCompleted(uint256 indexed escrowId, address indexed buyer, uint8 rating);
     event FundsQueued(address indexed user, uint256 amount);
 
     // --- Errors ---
@@ -136,16 +139,12 @@ library EscrowLib {
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
         self.publisherStakeOnSuccess[escrow.seller] += _capWei;
 
-        emit EscrowCompleted(_escrowId, rating);
+        emit EscrowCompleted(_escrowId, escrow.buyer, rating);
         emit FundsQueued(escrow.seller, escrow.amount);
     }
 
     // Seller claims funds after deadline passes without dispute.
-    function claimPassedDeadline(
-        State storage self,
-        uint256 _escrowId,
-        uint128 _capWei
-    ) internal {
+    function claimPassedDeadline(State storage self, uint256 _escrowId, uint128 _capWei) internal {
         Escrow storage escrow = self.escrows[_escrowId];
         require(block.timestamp >= escrow.disputeDeadline, DisputeWindowStillOpen());
         require(escrow.status == Status.AwaitingBuyerDecision, InvalidState());
@@ -154,7 +153,7 @@ library EscrowLib {
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
         self.publisherStakeOnSuccess[escrow.seller] += _capWei;
 
-        emit EscrowCompleted(_escrowId, 255);
+        emit EscrowCompleted(_escrowId, escrow.buyer, 255);
         emit FundsQueued(escrow.seller, escrow.amount);
     }
 
@@ -228,8 +227,7 @@ library EscrowLib {
     function reopenForAppeal(State storage self, uint256 _escrowId) internal {
         Escrow storage escrow = self.escrows[_escrowId];
         require(
-            escrow.status == Status.AwaitingRetrial ||
-                escrow.status == Status.AwaitingFinalization,
+            escrow.status == Status.AwaitingRetrial || escrow.status == Status.AwaitingFinalization,
             InvalidState()
         );
         escrow.status = Status.InDispute;

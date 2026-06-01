@@ -297,6 +297,57 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint64 blockTimestampWhenPosted
     );
 
+    // B0 buyer-event groundwork (indexer-friendly events). All additive — no
+    // external function ABI changes. Fields the frontend filters on are
+    // indexed. See milestone-feedback/B0.md.
+
+    /// @notice Emitted on every purchase. `buyer` is indexed so B2 can
+    ///         enumerate a wallet's purchases; `escrowId` lets the buyer track
+    ///         the resulting escrow without brute-scanning every escrow.
+    event CopyPurchased(address indexed buyer, uint64 indexed listingIdx, uint256 escrowId);
+    /// @notice Emitted when a listing's last copy sells (status → Sold).
+    event ListingSold(uint64 indexed listingIdx);
+    /// @notice Emitted when a publisher delists an Active listing.
+    event ListingDelisted(uint64 indexed listingIdx);
+
+    /// @notice Per-listing stake lifecycle (STAKE_REDESIGN_SPEC.md §3). The
+    ///         pre-redesign StakeDeposited / Withdrawn / Locked / Unlocked
+    ///         event ideas are obsolete once the publisher-wide pool is removed
+    ///         in SR1.
+    event StakedAtCreate(uint64 indexed listingIdx, address indexed publisher, uint256 stakedWei);
+    event StakeToppedUp(uint64 indexed listingIdx, address indexed by, uint256 amount);
+    event StakeRefundedOnDelist(
+        uint64 indexed listingIdx,
+        address indexed publisher,
+        uint256 refundedWei
+    );
+    event StakeRefundedOnSoldOut(
+        uint64 indexed listingIdx,
+        address indexed publisher,
+        uint256 refundedWei
+    );
+    /// @notice Buyer-wins settlement: publisher stake slashed to jurors +
+    ///         platform (NEVER to the buyer — the wallet-only-payout invariant
+    ///         forbids party-to-party transfers). `escrowId` is the indexer
+    ///         join key; the winning buyer is recoverable via CopyPurchased /
+    ///         EscrowResolved. `slashedWei` can be 0 when an under-staked
+    ///         publisher's stake was already exhausted.
+    event StakeSlashed(uint64 indexed listingIdx, uint256 indexed escrowId, uint256 slashedWei);
+    /// @notice Seller-wins settlement: the buyer's dispute fee slashed to
+    ///         jurors + platform (symmetric to StakeSlashed).
+    event BuyerFeeSlashed(uint64 indexed listingIdx, uint256 indexed escrowId, uint256 slashedWei);
+
+    /// @notice A no-majority verdict landed the escrow in AwaitingRetrial,
+    ///         opening the 24h retrial / tie-appeal window.
+    event RetrialTriggered(uint256 indexed escrowId, uint256 indexed disputeId);
+    /// @notice The buyer abandoned the dispute and the escrow was force-
+    ///         finalized (seller-wins default). Replaces the old
+    ///         `Ruling(_, 0, 1)` overload that collided with disputeID 0.
+    event DefaultFinalized(uint256 indexed escrowId);
+    /// @notice Two-round no-majority fallback: the listing price was split
+    ///         50/50, every court stake refunded, nothing routed to platform.
+    event FallbackSettled(uint256 indexed escrowId, uint256 indexed disputeId);
+
     uint32 private constant MAX_N_COPIES = 1e9;
 
     function createListing(
@@ -350,9 +401,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             publisherToIdx[wallet] = pIdx;
         }
 
-        numCopies = copies == NumCopiesCategory.Infinite ? 0 : copies == NumCopiesCategory.One
-            ? 1
-            : numCopies;
+        numCopies =
+            copies == NumCopiesCategory.Infinite
+                ? 0
+                : copies == NumCopiesCategory.One
+                    ? 1
+                    : numCopies;
 
         uint64 blockTimestampWhenPosted = uint64(block.timestamp);
         uint64 listingIdx = uint64(listings.length);
@@ -400,6 +454,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             blockTimestampWhenPosted
         );
         emit MetaEvidence(listingIdx, metaEvidenceURI);
+        emit StakedAtCreate(listingIdx, wallet, uint128(msg.value));
     }
 
     /// @notice Resolve the wallet that owns the burner controlling
@@ -423,8 +478,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         (in `rule`) and the reputation increment (passed to EscrowLib)
     ///         per game-theory.md §"On the workings of trust value".
     function _capWei(Listing storage listing) internal view returns (uint128) {
-        uint256 ceiling = uint256(listing.snapshotCourtCostWei) +
-            uint256(listing.snapshotDeterrenceWei);
+        uint256 ceiling =
+            uint256(listing.snapshotCourtCostWei) + uint256(listing.snapshotDeterrenceWei);
         if (uint256(listing.stakedWei) < ceiling) {
             return listing.stakedWei;
         }
@@ -445,11 +500,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint128 stakeAfter = stakeBefore + uint128(msg.value);
         listing.stakedWei = stakeAfter;
 
-        uint256 threshold = uint256(listing.snapshotCourtCostWei) +
-            uint256(listing.snapshotDeterrenceWei);
+        uint256 threshold =
+            uint256(listing.snapshotCourtCostWei) + uint256(listing.snapshotDeterrenceWei);
         if (uint256(stakeBefore) < threshold && uint256(stakeAfter) >= threshold) {
             linkedListings.moveToFullyStaked(listingIdx);
         }
+
+        emit StakeToppedUp(listingIdx, msg.sender, msg.value);
     }
 
     /// @notice Delist an Active listing owned by the caller's resolved wallet.
@@ -471,10 +528,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         listing.stakedWei = 0;
         listing.status = ListingStatus.Delisted;
         linkedListings.moveToDelisted(listingIdx);
+        emit ListingDelisted(listingIdx);
 
         if (stake > 0) {
             (bool refunded, ) = msg.sender.call{value: stake}("");
             if (!refunded) revert PaymentFailed();
+            emit StakeRefundedOnDelist(listingIdx, listing.publisher, stake);
         }
     }
 
@@ -506,6 +565,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         listing.liveEscrowCount += 1;
         listings[listingIdx] = listing;
+        if (listing.status == ListingStatus.Sold) {
+            emit ListingSold(listingIdx);
+        }
 
         if (listing.releaseStrategy == ReleaseStrategy.SoftFinality) {
             FHE.allow(listing.keyCt, msg.sender);
@@ -516,7 +578,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // is sourced solely from dispute deterrence. SR4 (game-theory.md
         // §"Court" opening paragraph): the dispute-raise window is a flat
         // 24h.
-        escrowState.createEscrow(
+        uint256 escrowId = escrowState.createEscrow(
             msg.sender,
             listing.publisher,
             address(arbitratorContract),
@@ -524,6 +586,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             uint96(costWei),
             24 hours
         );
+        emit CopyPurchased(msg.sender, listingIdx, escrowId);
 
         uint256 excess = msg.value - costWei;
         if (excess > 0) {
@@ -542,8 +605,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // UnsupportedTierInV1 on Medium/Large). The snapshot already covers
         // the publisher's chosen tier at create time — v2 revisits when
         // cross-tier-at-raise needs a price delta.
-        uint256 totalCost = uint256(listing.snapshotCourtCostWei) +
-            uint256(listing.snapshotDeterrenceWei);
+        uint256 totalCost =
+            uint256(listing.snapshotCourtCostWei) + uint256(listing.snapshotDeterrenceWei);
 
         if (msg.value < totalCost) revert InsufficientFunds();
 
@@ -619,8 +682,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             listing.liveEscrowCount == 0 &&
             listing.stakedWei > 0
         ) {
-            escrowState.pendingWithdrawals[listing.publisher] += listing.stakedWei;
+            uint128 refunded = listing.stakedWei;
+            escrowState.pendingWithdrawals[listing.publisher] += refunded;
             listing.stakedWei = 0;
+            emit StakeRefundedOnSoldOut(escrow.itemIdx, listing.publisher, refunded);
         }
     }
 
@@ -635,6 +700,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 escrowId = disputeToEscrow[_disputeID];
 
         escrowState.resolveDispute(escrowId, msg.sender, _ruling);
+
+        // No-majority verdict → escrow lands in AwaitingRetrial (EscrowLib
+        // .resolveDispute), opening the 24h retrial / tie-appeal window.
+        if (_ruling == 0) {
+            emit RetrialTriggered(escrowId, _disputeID);
+        }
 
         emit Ruling(arbitratorContract, _disputeID, _ruling);
     }
@@ -746,7 +817,15 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             disputeID
         );
 
-        _applyContingentSettlement(escrowId, disputeID, listing, escrowPre.buyer, ruling, majority);
+        _applyContingentSettlement(
+            escrowId,
+            escrowPre.itemIdx,
+            disputeID,
+            listing,
+            escrowPre.buyer,
+            ruling,
+            majority
+        );
 
         _unlockStake(escrowId);
     }
@@ -799,8 +878,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // listing.stakedWei (= initial stake + publisher's appeal own-top-
         // ups, post contingent refunds).
         escrowState.pendingWithdrawals[escrow.buyer] +=
-            uint256(buyerCourtStakeWei[escrowId]) +
-            uint256(listing.snapshotDeterrenceWei);
+            uint256(buyerCourtStakeWei[escrowId]) + uint256(listing.snapshotDeterrenceWei);
         uint128 stake = listing.stakedWei;
         listing.stakedWei = 0;
         escrowState.pendingWithdrawals[escrow.seller] += uint256(stake);
@@ -823,6 +901,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         _unlockStake(escrowId);
 
         emit Ruling(arbitratorContract, disputeID, 0);
+        emit FallbackSettled(escrowId, disputeID);
     }
 
     /// @notice Settle helper: the contingent-refund walk + juror/platform
@@ -831,6 +910,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         the local snapshots.
     function _applyContingentSettlement(
         uint256 escrowId,
+        uint64 listingIdx,
         uint256 disputeID,
         Listing storage listing,
         address buyer,
@@ -858,14 +938,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             // staked listings: the gap to publisherCourtStakeWei is funded
             // by buyer's pre-paid courtCost portion — the SR1 invariant.
             uint256 jurorPool = uint256(publisherCourtStakeWei[escrowId]);
-            uint256 fromStakeJurors = jurorPool > uint256(listing.stakedWei)
-                ? uint256(listing.stakedWei)
-                : jurorPool;
+            uint256 fromStakeJurors =
+                jurorPool > uint256(listing.stakedWei) ? uint256(listing.stakedWei) : jurorPool;
             uint256 stakeLeftAfterJurors = uint256(listing.stakedWei) - fromStakeJurors;
-            uint256 fromStakePlatform = stakeLeftAfterJurors > deterrenceWei
-                ? deterrenceWei
-                : stakeLeftAfterJurors;
+            uint256 fromStakePlatform =
+                stakeLeftAfterJurors > deterrenceWei ? deterrenceWei : stakeLeftAfterJurors;
             listing.stakedWei -= uint128(fromStakeJurors + fromStakePlatform);
+            emit StakeSlashed(listingIdx, escrowId, fromStakeJurors + fromStakePlatform);
 
             // Jurors paid the full publisherCourtStakeWei. The gap (= jurorPool
             // - fromStakeJurors) is funded out of buyer's prepaid courtCost.
@@ -887,9 +966,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             //       (loserContingentRefund — publisher = loser);
             //   (c) the under-staked gap (buyerCourtCostGap) is what the
             //       buyer "loses" funding jurors directly per SR1.
-            uint256 buyerCourtRefund = uint256(buyerCourtStakeWei[escrowId]) -
-                loserContingentRefund -
-                buyerCourtCostGap;
+            uint256 buyerCourtRefund =
+                uint256(buyerCourtStakeWei[escrowId]) - loserContingentRefund - buyerCourtCostGap;
             escrowState.pendingWithdrawals[buyer] += deterrenceWei + buyerCourtRefund;
 
             // Loser contingent refund (publisher) — their contributions to
@@ -920,6 +998,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 escrowState.feeStoreBalanceWei += jurorPool;
             }
             escrowState.feeStoreBalanceWei += deterrenceWei;
+            emit BuyerFeeSlashed(listingIdx, escrowId, jurorPool + deterrenceWei);
 
             // Refund publisher's own appeal top-ups (the portion of
             // publisher-side growth that the publisher actually paid in,
@@ -934,9 +1013,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             //
             // (loserContingentRefund is the buyer-as-loser's contingent
             // contribs that went to publisher's side.)
-            uint256 publisherAppealOwn = uint256(publisherCourtStakeWei[escrowId]) -
-                uint256(listing.snapshotCourtCostWei) -
-                loserContingentRefund;
+            uint256 publisherAppealOwn =
+                uint256(publisherCourtStakeWei[escrowId]) -
+                    uint256(listing.snapshotCourtCostWei) -
+                    loserContingentRefund;
             uint256 stakeDeduction = publisherAppealOwn + loserContingentRefund;
             if (stakeDeduction > uint256(listing.stakedWei))
                 stakeDeduction = uint256(listing.stakedWei);
@@ -988,7 +1068,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         capAtRaiseWei[escrowId] = 0;
 
         _unlockStake(escrowId);
-        emit Ruling(arbitratorContract, 0, 1);
+        emit DefaultFinalized(escrowId);
     }
 
     function getTrustValue(uint64 listingIdx) public view returns (uint256) {

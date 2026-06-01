@@ -113,10 +113,7 @@ async function castVoteViaProxy(
   disputeId: bigint | number,
   vote: bigint,
 ) {
-  const enc = await fhevm
-    .createEncryptedInput(courtAddress, proxyAddr)
-    .add128(vote)
-    .encrypt();
+  const enc = await fhevm.createEncryptedInput(courtAddress, proxyAddr).add128(vote).encrypt();
   const data = court.interface.encodeFunctionData("castVote", [
     disputeId,
     enc.handles[0] as unknown as string,
@@ -379,10 +376,14 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
 
     it("rejects zero address for either slot (InvalidAIVoters)", async () => {
       await expect(
-        courtContract.connect(signers.deployer).setAIVoters(ethers.ZeroAddress, signers.ai2.address),
+        courtContract
+          .connect(signers.deployer)
+          .setAIVoters(ethers.ZeroAddress, signers.ai2.address),
       ).to.be.revertedWithCustomError(courtContract, "InvalidAIVoters");
       await expect(
-        courtContract.connect(signers.deployer).setAIVoters(signers.ai1.address, ethers.ZeroAddress),
+        courtContract
+          .connect(signers.deployer)
+          .setAIVoters(signers.ai1.address, ethers.ZeroAddress),
       ).to.be.revertedWithCustomError(courtContract, "InvalidAIVoters");
     });
 
@@ -413,16 +414,20 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       expect(await courtContract.hasVoted(0, 0, signers.deployer.address)).to.eq(true);
     });
 
-    it("ai1 succeeds", async () => {
-      await castVoteViaProxy(
-        courtContract,
-        courtAddress,
-        ai1Proxy,
-        ai1ProxyAddr,
-        signers.ai1Burner,
-        0,
-        2n,
-      );
+    it("ai1 succeeds (emits JurorVoted with the resolved wallet + round, no vote content)", async () => {
+      await expect(
+        castVoteViaProxy(
+          courtContract,
+          courtAddress,
+          ai1Proxy,
+          ai1ProxyAddr,
+          signers.ai1Burner,
+          0,
+          2n,
+        ),
+      )
+        .to.emit(courtContract, "JurorVoted")
+        .withArgs(0n, signers.ai1.address, 0n);
       expect(await courtContract.hasVoted(0, 0, signers.ai1.address)).to.eq(true);
     });
 
@@ -525,9 +530,13 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
     });
 
     it("≥2 same-side (buyer 2, seller 0) → buyer wins (escrow → AwaitingFinalization for SR5 appeal window)", async () => {
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      await expect(
+        courtContract
+          .connect(signers.deployer)
+          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]),
+      )
+        .to.emit(courtContract, "RulingExecuted")
+        .withArgs(0n, 2n, 0n);
       const escrow = await contract.getEscrow(0);
       // SR5: majority verdicts land in AwaitingFinalization during the 24h
       // appeal window. The final escrow status (DisputeEndedBuyerWon) only
@@ -557,10 +566,14 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
     });
 
-    it("1 buyer + 1 seller + 1 abstention → no-majority (escrow → AwaitingRetrial)", async () => {
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 1, 1, [signers.deployer.address], [signers.ai1.address]);
+    it("1 buyer + 1 seller + 1 abstention → no-majority (escrow → AwaitingRetrial, emits RetrialTriggered)", async () => {
+      await expect(
+        courtContract
+          .connect(signers.deployer)
+          .executeRuling(0, 1, 1, [signers.deployer.address], [signers.ai1.address]),
+      )
+        .to.emit(contract, "RetrialTriggered")
+        .withArgs(0n, 0n);
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.AwaitingRetrial);
     });

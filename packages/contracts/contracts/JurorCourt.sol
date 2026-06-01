@@ -120,6 +120,16 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         either voter slot.
     error InvalidAIVoters();
 
+    // B0 court-progress events (B3 reads these for the live dispute/appeal UI).
+
+    /// @notice A v1 fast-lane voter cast their (encrypted) ballot. Emits only
+    ///         the voter identity + round — NEVER the vote direction, which
+    ///         stays FHE-encrypted.
+    event JurorVoted(uint256 indexed disputeID, address indexed juror, uint8 round);
+    /// @notice A dispute round was tallied. `ruling`: 1 = seller-wins, 2 =
+    ///         buyer-wins, 0 = no-majority. `round` is the appeal round decided.
+    event RulingExecuted(uint256 indexed disputeID, uint256 ruling, uint8 round);
+
     constructor() {
         admin = msg.sender;
     }
@@ -218,6 +228,7 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         if (d.status != DisputeStatus.Waiting) revert NotInVotingPhase();
 
         hasVoted[disputeID][d.appealRound][wallet] = true;
+        emit JurorVoted(disputeID, wallet, d.appealRound);
 
         // FHE Vote Casting
         // Vote = 1 (Seller Wins), Vote = 2 (Buyer Wins)
@@ -307,6 +318,8 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
             disputeJurors[disputeID][round][_votedBuyer[i]] = 2;
             disputeVoters[disputeID][round].push(_votedBuyer[i]);
         }
+
+        emit RulingExecuted(disputeID, winningRuling, round);
 
         // Callback to Escrow
         d.arbitrable.rule(disputeID, winningRuling);
