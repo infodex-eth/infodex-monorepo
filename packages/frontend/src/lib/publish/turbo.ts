@@ -262,7 +262,7 @@ export async function uploadPublicFileFree({
   if (file.size > FREE_UPLOAD_MAX_BYTES) {
     throw new Error(
       `File is ${file.size} bytes; the free tier (and this unfunded test key) ` +
-        `only covers uploads under ${FREE_UPLOAD_MAX_BYTES} bytes.`,
+        `only covers uploads under ${FREE_UPLOAD_MAX_BYTES} bytes.`
     );
   }
   const sdk = await _sdkLoader();
@@ -276,6 +276,7 @@ export async function uploadPublicFileFree({
       ? { tags: [{ name: "Content-Type", value: contentType }] }
       : undefined,
   });
+  console.log(resp);
   return {
     id: resp.id,
     dataCaches: resp.dataCaches,
