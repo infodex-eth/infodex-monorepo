@@ -302,12 +302,12 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
     <div class="border border-base-300 rounded-box p-3 flex flex-col gap-2">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <div class="font-semibold">{title}</div>
-          <div class="text-xs text-base-content/70">
+          <h5>{title}</h5>
+          <div class="text-sm text-base-content/70">
             #{listingIdx.toString()} · stake {stakeEth} ETH · {listing.liveEscrowCount.toString()}{" "}
             live escrow{listing.liveEscrowCount === 1 ? "" : "s"}
             {sentinel === "under-staked" && (
-              <span class="badge badge-warning badge-xs ml-2">under-staked</span>
+              <span class="badge badge-warning badge-sm ml-2">under-staked</span>
             )}
             {uploadChecking ? (
               <span class="ml-2 inline-flex items-center gap-1 text-base-content/60">
@@ -315,7 +315,7 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
               </span>
             ) : (
               uploadUnfinished && (
-                <span class="badge badge-warning badge-xs ml-2">upload unfinished</span>
+                <span class="badge badge-warning badge-sm ml-2">upload unfinished</span>
               )
             )}
           </div>
@@ -353,7 +353,7 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
         </div>
       )}
       {!canDelist && (
-        <p class="text-xs text-base-content/60 m-0">
+        <p class="text-sm text-base-content/60 m-0">
           Cannot delist while {listing.liveEscrowCount.toString()} escrow
           {listing.liveEscrowCount === 1 ? " is" : "s are"} live.
         </p>
@@ -390,9 +390,9 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
           )}
         </button>
       </form>
-      {topUpError && <p class="text-xs text-error m-0">{topUpError}</p>}
+      {topUpError && <p class="text-sm text-error m-0">{topUpError}</p>}
       {actionError && (
-        <div class="alert alert-error text-xs">
+        <div class="alert alert-error text-sm">
           <span>{actionError}</span>
         </div>
       )}
@@ -626,7 +626,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
     <div class="modal modal-open">
       <div class="modal-box max-w-lg">
         <h3 class="font-bold text-lg m-0 mb-2">Re-list with different stake</h3>
-        <p class="text-sm text-base-content/70 m-0 mb-3">
+        <p class="text-sm text-base-content/70 mb-3">
           Delist + create as a single burner-signed tx. Old stake ({oldStakeEth} ETH) refunds to the
           proxy and funds the new listing's <code>msg.value</code> in the same batch.
         </p>
@@ -663,11 +663,11 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
                 "Recover & pre-fill from previous listing"
               )}
             </button>
-            <p class="text-xs text-base-content/60 m-0">
+            <p class="text-sm text-base-content/60 m-0">
               Downloads &amp; decrypts your original file (one wallet signature) — or upload it
               manually below.
             </p>
-            {recoverError && <p class="text-xs text-error m-0">{recoverError}</p>}
+            {recoverError && <p class="text-sm text-error m-0">{recoverError}</p>}
             <PrivateFilePicker file={privateFile} onChange={setPrivateFile} />
           </div>
           <label class="form-control w-full">
@@ -688,7 +688,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
             />
           </label>
           {walletPopupNeeded && (
-            <div class="alert alert-info text-xs">
+            <div class="alert alert-info text-sm">
               <span>
                 New stake exceeds old stake — one wallet popup will top up the burner before the
                 batch.
@@ -696,7 +696,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
             </div>
           )}
           {!walletPopupNeeded && (
-            <div class="alert alert-success text-xs">
+            <div class="alert alert-success text-sm">
               <span>
                 New stake covered by the old-listing refund. A small wallet top-up may still be
                 requested to fund the Arweave re-upload.
@@ -927,7 +927,7 @@ function RecoverUploadModal({
     <div class="modal modal-open">
       <div class="modal-box max-w-lg">
         <h3 class="font-bold text-lg m-0 mb-2">Finish upload</h3>
-        <p class="text-sm text-base-content/70 m-0 mb-3">
+        <p class="text-sm text-base-content/70">
           This listing is committed on-chain but its Arweave bundle never finished uploading.
           Recover the AES key (one wallet signature) and re-supply the <strong>original</strong>{" "}
           markdown + private file to rebuild the exact same bundle and resume the upload.
@@ -951,20 +951,21 @@ function RecoverUploadModal({
                 "Recover key & pre-fill"
               )}
             </button>
-            <p class="text-xs text-base-content/60 m-0">
+            <p class="text-sm text-base-content/60 pt-2">
               One wallet signature. Pre-fills your original file if it reached Arweave — otherwise
               upload it manually below.
             </p>
-            {recoverError && <p class="text-xs text-error m-0">{recoverError}</p>}
+            {recoverError && <p class="text-sm text-error m-0">{recoverError}</p>}
             <PrivateFilePicker file={privateFile} onChange={setPrivateFile} />
           </div>
           <label class="form-control w-full">
             <div class="label">
-              <span class="label-text">Public description (Markdown)</span>
+              <span>Public description (Markdown)</span>
               {publicLoading && (
-                <span class="label-text-alt text-base-content/60">
-                  <span class="loading loading-spinner loading-xs" /> loading…
-                </span>
+                <>
+                  <span class="loading loading-spinner loading-xs" />
+                  <span class="text-base-content/60">loading…</span>
+                </>
               )}
             </div>
             <textarea

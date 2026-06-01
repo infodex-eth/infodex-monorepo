@@ -4,6 +4,7 @@ import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import { useViem } from "../providers/viem-provider";
 import MarkdownViewer from "../markdown-viewer";
+import BuyPanel from "../listings/buy-panel";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
 
 type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -224,7 +225,7 @@ export default function ListingDetailPage({ params }: Props) {
         title={`Stake ${stakeEth} ETH covers court ${courtEth} + deterrence ${deterrenceEth}`}
       >
         <div class="flex items-center gap-2">
-          <span class="font-semibold">Trust</span>
+          <h5>Trust</h5>
           {trustPct === null ? (
             <span class="loading loading-dots loading-xs" aria-label="loading trust value" />
           ) : (
@@ -246,7 +247,7 @@ export default function ListingDetailPage({ params }: Props) {
           </div>
         </div>
         {overCommitted && (
-          <div class="alert alert-warning text-xs">
+          <div class="alert alert-warning text-sm">
             <span>
               Stake is over-committed across {listing.liveEscrowCount.toString()} outstanding buyers
               — a later dispute may slash less than the headline trust value suggests.
@@ -254,6 +255,8 @@ export default function ListingDetailPage({ params }: Props) {
           </div>
         )}
       </section>
+
+      {listingIdx !== null && <BuyPanel listing={listing} listingIdx={listingIdx} />}
 
       <section class="flex flex-col gap-2">
         <h2 class="m-0 text-xl font-semibold">Public preview</h2>
@@ -272,7 +275,7 @@ export default function ListingDetailPage({ params }: Props) {
         {offchainState === "ok" && publicMd !== null && <MarkdownViewer markdown={publicMd} />}
       </section>
 
-      <footer class="text-xs text-base-content/60">
+      <footer class="text-sm text-base-content/60">
         Manifest:{" "}
         <a
           href={manifestGatewayUrl}

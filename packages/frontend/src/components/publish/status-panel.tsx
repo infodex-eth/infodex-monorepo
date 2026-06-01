@@ -126,7 +126,7 @@ export function StatusPanel({ phase }: Props) {
             Loading FHE & Turbo SDKs (≈ 6 MB on first publish, then cached) and signing the four
             ANS-104 data items. This takes a few seconds.
           </p>
-          {phase.substep && <p class="m-0 text-base-content/70 text-xs mt-1">{phase.substep}</p>}
+          {phase.substep && <p class="m-0 text-base-content/70 text-sm mt-1">{phase.substep}</p>}
         </div>
       )}
 
@@ -166,7 +166,7 @@ export function StatusPanel({ phase }: Props) {
             Crediting Turbo balance. Turbo's Payment Service waits for ≥ 5 confirmations (Sepolia ≈
             60–90 s) and then a few seconds to update the balance.
           </p>
-          <p class="m-0 text-xs text-base-content/70 mt-1">
+          <p class="m-0 text-sm text-base-content/70 mt-1">
             Target balance: {phase.expectedBalanceWinc.toString()} winc
             {phase.currentBalanceWinc !== undefined &&
               ` · current: ${phase.currentBalanceWinc.toString()} winc`}

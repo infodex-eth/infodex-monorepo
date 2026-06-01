@@ -39,7 +39,7 @@ async function fileToDataUrl(file: File): Promise<string> {
 function insertAtCursor(
   textarea: HTMLTextAreaElement,
   current: string,
-  insertion: string,
+  insertion: string
 ): { next: string; cursor: number } {
   const start = textarea.selectionStart ?? current.length;
   const end = textarea.selectionEnd ?? start;
@@ -47,7 +47,14 @@ function insertAtCursor(
   return { next, cursor: start + insertion.length };
 }
 
-export function MarkdownEditor({ value, onInput, placeholder, error, images, onInsertImage }: Props) {
+export function MarkdownEditor({
+  value,
+  onInput,
+  placeholder,
+  error,
+  images,
+  onInsertImage,
+}: Props) {
   const [tab, setTab] = useState<Tab>("edit");
   const [warning, setWarning] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -58,7 +65,7 @@ export function MarkdownEditor({ value, onInput, placeholder, error, images, onI
   // not the collapsed-token length shown in the textarea.
   const byteSize = useMemo(
     () => new TextEncoder().encode(expandInlineImages(value, images)).length,
-    [value, images],
+    [value, images]
   );
 
   // Auto-grow the textarea up to a cap. Avoids a tiny scroll-locked box on
@@ -77,7 +84,7 @@ export function MarkdownEditor({ value, onInput, placeholder, error, images, onI
     }
     if (file.size > MAX_IMAGE_BYTES) {
       setWarning(
-        `Image "${file.name}" is ${(file.size / 1024).toFixed(0)} kB — over the ${MAX_IMAGE_BYTES / 1000} kB inline cap.`,
+        `Image "${file.name}" is ${(file.size / 1024).toFixed(0)} kB — over the ${MAX_IMAGE_BYTES / 1000} kB inline cap.`
       );
       return;
     }
@@ -176,7 +183,7 @@ export function MarkdownEditor({ value, onInput, placeholder, error, images, onI
             class="hidden"
             onChange={onPickImage}
           />
-          <span class="text-xs text-base-content/60">{(byteSize / 1024).toFixed(1)} kB</span>
+          <span class="text-sm text-base-content/60">{(byteSize / 1024).toFixed(1)} kB</span>
         </div>
       </div>
 

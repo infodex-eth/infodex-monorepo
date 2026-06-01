@@ -99,7 +99,7 @@ export function DeriveBurnerButton({
 
         {pressed && error && (
           <div className="alert alert-error">
-            <span className="text-xs break-words">{error.message}</span>
+            <span className="text-sm wrap-break-words">{error.message}</span>
           </div>
         )}
       </div>

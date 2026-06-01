@@ -112,7 +112,7 @@ export function AppealCtaPanel(props: AppealCtaPanelProps) {
         <div class="alert alert-warning text-sm">
           <span>{c.winningNotEnoughWarning}</span>
         </div>
-        <p class="text-xs text-base-content/70 m-0">{c.tieAppealNote}</p>
+        <p class="text-sm text-base-content/70 m-0">{c.tieAppealNote}</p>
       </div>
     </div>
   );

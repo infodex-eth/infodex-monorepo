@@ -144,7 +144,9 @@ export function TurboUploadTester() {
 
     const settle = (gateway: string, ok: boolean) => {
       const probe: Probe = { status: ok ? "resolved" : "failed", elapsedMs: sinceStart() };
-      setState((s) => (s.kind === "done" ? { ...s, probes: { ...s.probes, [gateway]: probe } } : s));
+      setState((s) =>
+        s.kind === "done" ? { ...s, probes: { ...s.probes, [gateway]: probe } } : s
+      );
     };
 
     // Each probe uses serve-by-id (`/raw/<id>`) with back-off retry. A healthy
@@ -154,9 +156,9 @@ export function TurboUploadTester() {
       gateways.map((gateway) =>
         fetchByIdRaw(id, { gateway }).then(
           () => settle(gateway, true),
-          () => settle(gateway, false),
-        ),
-      ),
+          () => settle(gateway, false)
+        )
+      )
     );
 
     clearInterval(tick);
@@ -190,7 +192,11 @@ export function TurboUploadTester() {
         <div class="card-actions">
           <button class="btn btn-primary" disabled={!file || tooBig || busy} onClick={onUpload}>
             {busy && <span class="loading loading-spinner loading-sm" />}
-            {state.kind === "uploading" ? "Uploading…" : probing ? "Checking gateways…" : "Upload to Turbo"}
+            {state.kind === "uploading"
+              ? "Uploading…"
+              : probing
+                ? "Checking gateways…"
+                : "Upload to Turbo"}
           </button>
         </div>
 
@@ -225,7 +231,7 @@ export function TurboUploadTester() {
               ))}
             </div>
 
-            <p class="text-xs text-base-content/50">
+            <p class="text-sm text-base-content/50">
               Each row races <code>/raw/&lt;id&gt;</code> against one gateway. turbo-gateway.com is
               the bundler's optimistic cache — instant when healthy, but it 503s / times out when
               degraded; arweave.net is the always-on fallback (serves by id once propagated). A 503

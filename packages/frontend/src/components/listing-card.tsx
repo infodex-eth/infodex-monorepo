@@ -89,74 +89,76 @@ export function ListingCard({ listingIdx, listing, trustValueBps }: ListingCardP
   return (
     <div class="relative flex flex-col gap-2 p-2 border border-base-300 rounded-box hover:shadow-md hover:border-primary transition-all group">
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-      {/* Left Side: Main Listing Info */}
-      <div class="flex flex-col flex-1 gap-1">
-        {/* Title & Card-wide Link */}
-        <h4 class="m-0 text-xl font-bold leading-tight">
-          <Link
-            href={`/listings/${listingIdx}`}
-            class="text-base-content no-underline group-hover:text-primary transition-colors focus:outline-none"
-          >
-            {/* Invisible pseudo-element stretches the link across the entire card */}
-            <span class="absolute inset-0 z-0" aria-hidden="true" />
-            {decodedTitle || "Untitled Listing"}
-          </Link>
-        </h4>
+        {/* Left Side: Main Listing Info */}
+        <div class="flex flex-col flex-1 gap-1">
+          {/* Title & Card-wide Link */}
+          <h4 class="m-0 text-xl font-bold leading-tight">
+            <Link
+              href={`/listings/${listingIdx}`}
+              class="text-base-content no-underline group-hover:text-primary transition-colors focus:outline-none"
+            >
+              {/* Invisible pseudo-element stretches the link across the entire card */}
+              <span class="absolute inset-0 z-0" aria-hidden="true" />
+              {decodedTitle || "Untitled Listing"}
+            </Link>
+          </h4>
 
-        {/* Publisher Info */}
-        <div class="flex flex-wrap items-center gap-1.5 mt-1">
-          <span class="text-sm text-base-content/70">by</span>
-          <Link
-            href={`/user/${listing.publisher}`}
-            class="relative z-10 text-sm hover:text-primary font-mono"
-            title={listing.publisher}
-          >
-            {shortPublisher}
-          </Link>
-          <span class="text-sm text-base-content/70">on {datePosted}</span>
-        </div>
+          {/* Publisher Info */}
+          <div class="flex flex-wrap items-center gap-1.5 mt-1">
+            <span class="text-sm text-base-content/70">by</span>
+            <Link
+              href={`/user/${listing.publisher}`}
+              class="relative z-10 text-sm hover:text-primary font-mono"
+              title={listing.publisher}
+            >
+              {shortPublisher}
+            </Link>
+            <span class="text-sm text-base-content/70">on {datePosted}</span>
+          </div>
 
-        {/* Metadata Badges */}
-        <div class="flex flex-wrap items-center gap-2 mt-1">
-          {!listing.exists && (
-            <span class="badge badge-error badge-sm relative z-10">Unavailable</span>
-          )}
-          <span class="badge badge-ghost badge-sm relative z-10" title="Release Strategy">
-            Strategy: {listing.releaseStrategy}
-          </span>
-          <span class="badge badge-ghost badge-sm relative z-10" title="Status">
-            Status: {listing.status}
-          </span>
-        </div>
-      </div>
-
-      {/* Right Side: Pricing & Inventory & Trust */}
-      <div class="flex flex-row sm:flex-col items-center sm:items-end gap-1 sm:pl-4 sm:border-l sm:border-base-200 w-full sm:w-auto">
-        <div class="text-xl font-bold text-success relative z-10">{formattedPrice}</div>
-        <div class="text-sm sm:hidden text-base-content/60 relative z-10 whitespace-nowrap">/</div>
-        <div class="text-sm text-base-content/60 relative z-10 whitespace-nowrap">
-          {listing.numCopies.toString()} copies available
-        </div>
-        <div
-          class="text-sm relative z-10 whitespace-nowrap"
-          title={`Stake ${stakeEth} ETH covers court ${courtEth} + deterrence ${deterrenceEth}`}
-        >
-          {trustPct === null ? (
-            <span class="loading loading-dots loading-xs" aria-label="loading trust value" />
-          ) : (
-            <span>
-              Trust: <span class="font-semibold">{trustPct}%</span>
+          {/* Metadata Badges */}
+          <div class="flex flex-wrap items-center gap-2 mt-1">
+            {!listing.exists && (
+              <span class="badge badge-error badge-sm relative z-10">Unavailable</span>
+            )}
+            <span class="badge badge-ghost badge-sm relative z-10" title="Release Strategy">
+              Strategy: {listing.releaseStrategy}
             </span>
-          )}
+            <span class="badge badge-ghost badge-sm relative z-10" title="Status">
+              Status: {listing.status}
+            </span>
+          </div>
         </div>
-      </div>
+
+        {/* Right Side: Pricing & Inventory & Trust */}
+        <div class="flex flex-row sm:flex-col items-center sm:items-end gap-1 sm:pl-4 sm:border-l sm:border-base-200 w-full sm:w-auto">
+          <div class="text-xl font-bold text-success relative z-10">{formattedPrice}</div>
+          <div class="text-sm sm:hidden text-base-content/60 relative z-10 whitespace-nowrap">
+            /
+          </div>
+          <div class="text-sm text-base-content/60 relative z-10 whitespace-nowrap">
+            {listing.numCopies.toString()} copies available
+          </div>
+          <div
+            class="text-sm relative z-10 whitespace-nowrap"
+            title={`Stake ${stakeEth} ETH covers court ${courtEth} + deterrence ${deterrenceEth}`}
+          >
+            {trustPct === null ? (
+              <span class="loading loading-dots loading-xs" aria-label="loading trust value" />
+            ) : (
+              <span>
+                Trust: <span class="font-semibold">{trustPct}%</span>
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       {overCommitted && (
-        <div class="alert alert-warning text-xs w-full relative z-10">
+        <div class="alert alert-warning text-sm w-full relative z-10">
           <span>
-            Stake is over-committed across {listing.liveEscrowCount.toString()} outstanding buyers
-            — a later dispute may slash less than the headline trust value suggests.
+            Stake is over-committed across {listing.liveEscrowCount.toString()} outstanding buyers —
+            a later dispute may slash less than the headline trust value suggests.
           </span>
         </div>
       )}

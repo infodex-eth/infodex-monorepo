@@ -76,9 +76,7 @@ function TopHeader() {
 
     async function getPrices(): Promise<[string, string]> {
       // Gas price always works (eth_gasPrice is universal).
-      const gasPricePromise = viem
-        .withCache({ ttlSeconds: pollingIntSec })
-        .getGasPrice();
+      const gasPricePromise = viem.withCache({ ttlSeconds: pollingIntSec }).getGasPrice();
 
       let ethPriceInUSD = "N/A";
       if (ethUsdFeedAddress) {
@@ -135,7 +133,7 @@ function TopHeader() {
         <div className="flex items-center justify-self-start">
           <div className="flex flex-row items-center space-x-8">
             {/* Network status */}
-            <div className="text-xs items-center uppercase pr-2.5">
+            <div className="text-sm items-center uppercase pr-2.5">
               {online ? (
                 <div className="text-success animate-pulse">Live</div>
               ) : (
@@ -154,11 +152,7 @@ function TopHeader() {
                 onChange={(e) => {
                   const id = Number(e.currentTarget.value);
                   const next =
-                    id === mainnet.id
-                      ? mainnet
-                      : id === localhost.id
-                        ? localhost
-                        : sepolia;
+                    id === mainnet.id ? mainnet : id === localhost.id ? localhost : sepolia;
                   setChain(next);
                 }}
               >
