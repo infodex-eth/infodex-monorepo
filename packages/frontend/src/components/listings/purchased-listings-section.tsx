@@ -1,17 +1,21 @@
 // "Purchased" account-page section (B2).
 //
 // Lists every listing the connected wallet has bought (via `findMyPurchases` —
-// CopyPurchased logs grouped by listing), each with its live escrow status. A
-// purchase still awaiting the buyer's decision gets a prominent "Receive /
-// Approve" deep-link to the listing page, where `usePurchaseFlow` restores the
-// exact phase (decrypt / approve) — no duplication of the purchase state
-// machine here. Reads only; buying / receiving happen on the listing page and
-// are Sepolia-only, so this gates on `featuresFor(chainId).fheWritesEnabled`
-// like MyListingsSection (and skips the log scan elsewhere).
+// CopyPurchased logs grouped by listing), each with its live escrow status,
+// the price paid, and — while a purchase is still AwaitingBuyerDecision — a
+// ticking 24h challenge-window countdown. Approve / re-download stay on the
+// listing page: a deep-link hands off to `usePurchaseFlow`, which restores the
+// exact phase, so the buyer state machine is not duplicated here. The "Raise
+// dispute" entry-point is a disabled seam until B3 wires `raiseDispute`.
+//
+// Reads only, and gated to Sepolia via `featuresFor(chainId).fheWritesEnabled`
+// like MyListingsSection (the log scan is skipped elsewhere). Liveness is a
+// client-side countdown (no RPC) plus a one-shot refetch when a window closes
+// and an on-demand Refresh — there is no background polling.
 
-import { useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { Link } from "wouter-preact";
-import { hexToString } from "viem";
+import { formatEther, hexToString } from "viem";
 
 import { featuresFor } from "@/lib/chain-config";
 import {
@@ -25,15 +29,62 @@ import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
 
+/** Current UNIX time in seconds, ticking on `intervalMs`. Pure client clock —
+ *  drives the live countdown without any RPC. */
+function useNow(intervalMs = 1000): number {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+/** `secondsLeft` → "Hh Mm" / "Mm Ss"; non-positive → "window closed". */
+function formatCountdown(secondsLeft: number): string {
+  if (secondsLeft <= 0) return "window closed";
+  const h = Math.floor(secondsLeft / 3600);
+  const m = Math.floor((secondsLeft % 3600) / 60);
+  const s = secondsLeft % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m ${s}s`;
+}
+
+/** DaisyUI badge modifier per escrow status — colour communicates state at a glance. */
+function statusBadgeClass(status: number): string {
+  switch (status) {
+    case ESCROW_STATUS.AwaitingBuyerDecision:
+      return "badge-warning";
+    case ESCROW_STATUS.Reviewed:
+    case ESCROW_STATUS.ChallengePeriodEnded:
+    case ESCROW_STATUS.DisputeEndedBuyerWon:
+      return "badge-success";
+    case ESCROW_STATUS.InDispute:
+      return "badge-error";
+    case ESCROW_STATUS.AwaitingRetrial:
+    case ESCROW_STATUS.AwaitingFinalization:
+      return "badge-info";
+    case ESCROW_STATUS.DisputeEndedPublisherWon:
+    default:
+      return "badge-ghost";
+  }
+}
+
 export function PurchasedListingsSection() {
   const { chain } = useChain();
   const publicClient = useViem();
   const { isConnected, address } = useWallet();
   const features = featuresFor(chain.id);
+  const now = useNow();
 
   const [rows, setRows] = useState<readonly MyPurchaseRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const refetch = useCallback(() => setRefreshNonce((n) => n + 1), []);
+
+  // Escrows whose window already crossed `now` and have triggered their one-shot
+  // refetch — keyed by escrowId so a closed window never refetches twice.
+  const triggered = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     // CopyPurchased logs only exist where buying is enabled (Sepolia). Skip the
@@ -51,7 +102,16 @@ export function PurchasedListingsSection() {
           { walletAddr: address },
           { publicClient, chainId: chain.id }
         );
-        if (!cancelled) setRows(found);
+        if (cancelled) return;
+        setRows(found);
+        // Seed already-closed windows so the zero-crossing effect only fires for
+        // windows that close while the buyer is watching (not on every mount).
+        const t = Math.floor(Date.now() / 1000);
+        for (const row of found) {
+          if (Number(row.escrow.disputeDeadline) <= t) {
+            triggered.current.add(row.escrowId.toString());
+          }
+        }
       } catch (err) {
         console.error("PurchasedListingsSection: read failed", err);
         if (!cancelled) setError("Couldn't load your purchases — try again shortly.");
@@ -62,12 +122,27 @@ export function PurchasedListingsSection() {
     return () => {
       cancelled = true;
     };
-  }, [publicClient, address, chain.id, features.fheWritesEnabled]);
+  }, [publicClient, address, chain.id, features.fheWritesEnabled, refreshNonce]);
+
+  // One-shot refetch the moment an in-window purchase's 24h deadline passes —
+  // captures the window-closed boundary and a seller `claimPassedDeadline` that
+  // often lands right at expiry. (No auto-settle exists on-chain, so the status
+  // may legitimately still read AwaitingBuyerDecision afterwards.)
+  useEffect(() => {
+    for (const row of rows) {
+      if (Number(row.escrow.status) !== ESCROW_STATUS.AwaitingBuyerDecision) continue;
+      const key = row.escrowId.toString();
+      if (now >= Number(row.escrow.disputeDeadline) && !triggered.current.has(key)) {
+        triggered.current.add(key);
+        refetch();
+      }
+    }
+  }, [now, rows, refetch]);
 
   if (!isConnected) {
     return (
       <section>
-        <h4 class="m-0 mb-2">Purchased</h4>
+        <h4 class="m-0 mb-2">Purchased listings</h4>
         <p class="text-sm text-base-content/70 m-0">
           Connect a wallet to view listings you've purchased.
         </p>
@@ -77,7 +152,14 @@ export function PurchasedListingsSection() {
 
   return (
     <section>
-      <h4 class="m-0 mb-2">Purchased</h4>
+      <div class="flex items-center justify-between gap-2 mb-2">
+        <h4 class="m-0">Purchased listings</h4>
+        {features.fheWritesEnabled && (
+          <button type="button" class="btn btn-ghost btn-sm" onClick={refetch} disabled={loading}>
+            {loading ? <span class="loading loading-spinner loading-xs" /> : "Refresh"}
+          </button>
+        )}
+      </div>
       {!features.fheWritesEnabled && (
         <div class="alert alert-warning text-sm mb-2">
           <span>
@@ -88,7 +170,7 @@ export function PurchasedListingsSection() {
       )}
       {features.fheWritesEnabled && (
         <>
-          {loading && <p class="text-sm">Loading…</p>}
+          {loading && rows.length === 0 && <p class="text-sm">Loading…</p>}
           {error && (
             <div class="alert alert-error text-sm">
               <span>{error}</span>
@@ -99,7 +181,7 @@ export function PurchasedListingsSection() {
           )}
           <div class="flex flex-col gap-3">
             {rows.map((row) => (
-              <PurchasedRow key={row.listingIdx.toString()} row={row} />
+              <PurchasedRow key={row.listingIdx.toString()} row={row} now={now} />
             ))}
           </div>
         </>
@@ -108,14 +190,22 @@ export function PurchasedListingsSection() {
   );
 }
 
-function PurchasedRow({ row }: { row: MyPurchaseRow }) {
+function PurchasedRow({ row, now }: { row: MyPurchaseRow; now: number }) {
   const { listingIdx, listing, escrow } = row;
   const href = `/listings/${listingIdx.toString()}`;
   const title = listing
     ? hexToString(listing.title).replace(/\0/g, "") || "Untitled"
     : `Listing #${listingIdx.toString()}`;
   const status = Number(escrow.status);
+  const priceLabel = escrow.amount === 0n ? "Free" : `${formatEther(escrow.amount)} ETH`;
+
   const awaitingDecision = status === ESCROW_STATUS.AwaitingBuyerDecision;
+  const secondsLeft = Number(escrow.disputeDeadline) - now;
+  const windowOpen = awaitingDecision && secondsLeft > 0;
+  // The listing page restores a re-download ("Re-decrypt content") only for these
+  // settled states (`usePurchaseFlow` → `settled`).
+  const settled =
+    status === ESCROW_STATUS.Reviewed || status === ESCROW_STATUS.ChallengePeriodEnded;
 
   return (
     <div class="border border-base-300 rounded-box p-3 flex flex-col gap-2">
@@ -126,16 +216,48 @@ function PurchasedRow({ row }: { row: MyPurchaseRow }) {
               {title}
             </Link>
           </h5>
-          <div class="text-sm text-base-content/70">#{listingIdx.toString()}</div>
+          <div class="text-sm text-base-content/70">
+            #{listingIdx.toString()} · {priceLabel}
+          </div>
         </div>
-        <span class={`badge badge-sm ${awaitingDecision ? "badge-warning" : "badge-ghost"}`}>
+        <span class={`badge badge-sm ${statusBadgeClass(status)}`}>
           {escrowStatusLabel(status)}
         </span>
       </div>
+
       {awaitingDecision && (
-        <Link href={href} class="btn btn-primary btn-sm self-start no-underline">
-          Receive / Approve →
-        </Link>
+        <p class="text-base-content/70 p-0">
+          {secondsLeft > 0 ? (
+            <>
+              You have <span class="font-bold">{formatCountdown(secondsLeft)}</span> to approve or
+              raise a dispute
+            </>
+          ) : (
+            "Challenge window closed — the seller can now claim payment."
+          )}
+        </p>
+      )}
+
+      {(awaitingDecision || (settled && listing)) && (
+        <div class="flex flex-wrap items-center gap-2">
+          {awaitingDecision && (
+            <Link href={href} class="btn btn-primary btn-sm self-start no-underline">
+              Receive / Approve
+            </Link>
+          )}
+          {windowOpen && (
+            <span class="tooltip" data-tip="Disputes ship in B3">
+              <button type="button" class="btn btn-outline btn-sm" disabled>
+                Raise dispute
+              </button>
+            </span>
+          )}
+          {settled && listing && (
+            <Link href={href} class="btn btn-outline btn-sm self-start no-underline">
+              Re-download
+            </Link>
+          )}
+        </div>
       )}
     </div>
   );
