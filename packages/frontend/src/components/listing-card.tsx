@@ -87,28 +87,28 @@ export function ListingCard({ listingIdx, listing, trustValueBps }: ListingCardP
   const overCommitted = isMultiCopy && liveCommitWei > listing.stakedWei;
 
   return (
-    <div class="relative flex flex-col gap-2 p-2 border border-base-300 rounded-box hover:shadow-md hover:border-primary transition-all group">
+    <div class="relative flex flex-col gap-2 p-2 border border-base-300 rounded-box hover:shadow-md transition-all group">
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
         {/* Left Side: Main Listing Info */}
         <div class="flex flex-col flex-1 gap-1">
           {/* Title & Card-wide Link */}
-          <h4 class="m-0 text-xl font-bold leading-tight">
+          <h5 class="m-0">
             <Link
               href={`/listings/${listingIdx}`}
-              class="text-base-content no-underline group-hover:text-primary transition-colors focus:outline-none"
+              class="text-base-content no-underline [.group:hover:not(:has(.hover-opt-out:hover))_&]:text-primary transition-colors focus:outline-none"
             >
               {/* Invisible pseudo-element stretches the link across the entire card */}
               <span class="absolute inset-0 z-0" aria-hidden="true" />
               {decodedTitle || "Untitled Listing"}
             </Link>
-          </h4>
+          </h5>
 
           {/* Publisher Info */}
           <div class="flex flex-wrap items-center gap-1.5 mt-1">
             <span class="text-sm text-base-content/70">by</span>
             <Link
               href={`/user/${listing.publisher}`}
-              class="relative z-10 text-sm hover:text-primary font-mono"
+              class="hover-opt-out relative z-10 text-sm hover:text-primary font-mono"
               title={listing.publisher}
             >
               {shortPublisher}

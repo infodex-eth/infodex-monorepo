@@ -54,6 +54,7 @@ import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { PrivateFilePicker } from "../publish/private-file-picker";
 import { DeriveBurnerButton } from "../wallet/derive-burner-button";
+import { Link } from "wouter-preact";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
 type ListingData = GetListingsReturn[0][number];
@@ -302,7 +303,14 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
     <div class="border border-base-300 rounded-box p-3 flex flex-col gap-2">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <h5>{title}</h5>
+          <h5 class="m-0">
+            <Link
+              href={`/listings/${listingIdx.toString()}`}
+              class="text-base-content no-underline hover:text-primary"
+            >
+              {title}
+            </Link>
+          </h5>
           <div class="text-sm text-base-content/70">
             #{listingIdx.toString()} · stake {stakeEth} ETH · {listing.liveEscrowCount.toString()}{" "}
             live escrow{listing.liveEscrowCount === 1 ? "" : "s"}

@@ -60,9 +60,9 @@ export function MarkdownEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nextImageId = useRef(0);
-  // Optional pixel HEIGHT applied to the next inserted image as a `|H` alt
-  // suffix (`![alt|H](url)`). Width scales to keep aspect ratio, capped to the
-  // container. Empty = intrinsic size.
+  // Optional max display height (px) applied to the next inserted image as a
+  // `|H` alt suffix (`![alt|H](url)`). Width scales to keep aspect ratio, capped
+  // to the container. Empty = intrinsic size.
   const [imgHeight, setImgHeight] = useState("");
 
   // Reflect the true uploaded size (`/public.md` ships the expanded data URLs),
@@ -180,14 +180,14 @@ export function MarkdownEditor({
         <div class="ml-auto flex items-center gap-2 px-2">
           <label
             class="flex items-center gap-1 text-sm text-base-content/60"
-            title="Optional height (px) for the next inserted image. Width scales to keep aspect ratio, capped to the container."
+            title="Optional max height (px) for the next inserted image. Width scales to keep aspect ratio, capped to the container."
           >
-            <span>H</span>
+            <span>Max Height</span>
             <input
               type="number"
               min="1"
               inputmode="numeric"
-              class="input input-bordered input-xs w-16"
+              class="input input-bordered input-sm w-16"
               placeholder="px"
               value={imgHeight}
               onInput={(e) => setImgHeight((e.target as HTMLInputElement).value)}

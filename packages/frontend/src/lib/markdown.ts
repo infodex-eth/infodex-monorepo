@@ -28,6 +28,23 @@ DOMPurify.addHook("afterSanitizeAttributes", function (node) {
       node.removeAttribute("data-internal");
     }
   }
+
+  // Per-image sizing: `![alt|H]` reaches here as `<img height="H">` — a
+  // presentational attr that Tailwind preflight's `img{height:auto}` defeats.
+  // Translate the validated height into an inline `max-height`, which outranks
+  // preflight in every browser (a CSS rule can't, since it can't read the
+  // per-image px value). Width stays auto (preflight supplies `max-width:100%`)
+  // so aspect ratio is preserved and the image caps to its container. The value
+  // is digits-only, so there's no style-injection surface; any author-supplied
+  // `style` was already stripped by FORBID_ATTR (this hook runs after attribute
+  // sanitization, so the `style` we add here sticks).
+  if (node.tagName === "IMG") {
+    const h = node.getAttribute("height");
+    if (h && /^\d+$/.test(h)) {
+      const px = Math.min(parseInt(h, 10), 2000);
+      node.setAttribute("style", `max-height:${px}px`);
+    }
+  }
 });
 
 /** Escape for both HTML text content and double-quoted attribute values. */
@@ -41,11 +58,13 @@ function escapeHtml(s: string): string {
 }
 
 /** Image renderer shared by both modes. Supports `![alt|H](url)` where a
- *  trailing `|<digits>` in the alt is an explicit pixel HEIGHT — width then
- *  scales to keep aspect ratio (capped to the container by `index.css`). The
- *  `|H` suffix is anchored at the end so a literal `|` elsewhere in the alt is
- *  preserved. src/alt/title are HTML-escaped; DOMPurify still sanitizes the
- *  final `src` against its URI allow-list. */
+ *  trailing `|<digits>` in the alt is a max display height in px, emitted here
+ *  as a `height` attribute and turned into an inline `max-height` by the
+ *  `afterSanitizeAttributes` hook above (width stays auto so aspect ratio is
+ *  preserved and the image caps to its container). The `|H` suffix is anchored
+ *  at the end so a literal `|` elsewhere in the alt is preserved. src/alt/title
+ *  are HTML-escaped; DOMPurify still sanitizes the final `src` against its URI
+ *  allow-list. */
 function imageRenderer({ href, title, text }: Tokens.Image): string {
   let alt = text ?? "";
   let height: string | null = null;

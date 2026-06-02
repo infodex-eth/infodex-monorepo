@@ -89,4 +89,28 @@ describe("processMarkdown — image height (`![alt|H]`, both modes)", () => {
     const html = processMarkdown('<img src="https://img.example/a.png" style="position:fixed">');
     expect(html).not.toContain("style=");
   });
+
+  it("applies the size as an inline max-height (this is what actually sizes the image)", () => {
+    const html = processMarkdown("![diagram|240](https://img.example/a.png)");
+    expect(html).toMatch(/style="[^"]*max-height:\s*240px/);
+  });
+
+  it("applies the inline max-height in safe mode too", () => {
+    const html = processMarkdown("![diagram|240](https://img.example/a.png)", { safe: true });
+    expect(html).toMatch(/style="[^"]*max-height:\s*240px/);
+  });
+
+  it("clamps an absurd height to the 2000px ceiling", () => {
+    const html = processMarkdown("![diagram|99999](https://img.example/a.png)");
+    expect(html).toMatch(/max-height:\s*2000px/);
+    expect(html).not.toContain("99999px");
+  });
+
+  it("never derives an inline style from a non-numeric height attr", () => {
+    // Raw-HTML path: a forged, non-digits `height` can't smuggle CSS through the
+    // sizing hook (the hook only acts on `/^\d+$/`), and FORBID_ATTR already
+    // stripped any author `style`.
+    const html = processMarkdown('<img src="https://img.example/a.png" height="9px;position:fixed">');
+    expect(html).not.toContain("style=");
+  });
 });

@@ -57,8 +57,9 @@ export const PRIMARY_ARWEAVE_GATEWAY = "https://arweave.net";
 export const SERVE_BY_ID_GATEWAYS = ["https://turbo-gateway.com", "https://arweave.net"] as const;
 
 /** Per-attempt fetch timeout (ms) before a gateway request is aborted. Bounds
- *  a hung gateway so the raced legs still get a chance. */
-export const ARWEAVE_GATEWAY_TIMEOUT_MS = 4000;
+ *  a hung gateway so the raced legs still get a chance.
+ *  From my tests: immediately after an upload resolves in under 8s. */
+export const ARWEAVE_GATEWAY_TIMEOUT_MS = 8000;
 
 /** How many times a serve-by-id request is retried before giving up. Covers the
  *  post-upload window where the optimistic cache is still warming (503) or the
