@@ -190,3 +190,21 @@ export async function buildSignedBundle(args: BuildSignedBundleArgs): Promise<Si
     manifestJson,
   };
 }
+
+/** Sign a single ANS-104 data item (loads the arbundles SDK on demand). The
+ *  publish flow's four-item bundle is built by `buildSignedBundle`; B3's buyer
+ *  evidence flow reuses this lighter primitive to sign the evidence artifact
+ *  and its ERC-1497 JSON wrapper independently — no manifest, no four-item
+ *  ordering. Same `signItem` core, so the determinism properties carry over. */
+export async function signSingleDataItem({
+  signer,
+  data,
+  contentType,
+}: {
+  signer: BurnerEthereumSigner;
+  data: Uint8Array;
+  contentType: string;
+}): Promise<SignedDataItem> {
+  const sdk = await _arbundlesLoader();
+  return signItem(sdk, signer, data, contentType);
+}

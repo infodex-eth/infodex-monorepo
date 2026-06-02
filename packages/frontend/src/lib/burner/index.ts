@@ -59,3 +59,12 @@ export {
   createBurnerBroadcaster,
   type BurnerBroadcaster,
 } from "./sign-and-broadcast";
+
+export {
+  ensureBurnerStack,
+  ENSURE_DEPLOY_PROXY_GAS_LIMIT,
+  ENSURE_STACK_WALLET_BUFFER_WEI,
+  type EnsureBurnerStackDeps,
+  type EnsureBurnerStackResult,
+  type EnsureStackPhase,
+} from "./ensure-stack";

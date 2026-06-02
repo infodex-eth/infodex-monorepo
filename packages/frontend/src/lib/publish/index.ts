@@ -59,6 +59,8 @@ export {
 export {
   buildMetaEvidence,
   metaEvidenceToBytes,
+  buildEvidence,
+  evidenceToBytes,
   META_EVIDENCE_FILENAME,
   PRIVATE_ENC_FILENAME,
   PUBLIC_MD_FILENAME,
@@ -68,10 +70,13 @@ export {
   type MetaEvidence,
   type InfodexMetaEvidenceFields,
   type BuildMetaEvidenceArgs,
+  type Evidence,
+  type BuildEvidenceArgs,
 } from "./erc1497";
 
 export {
   buildSignedBundle,
+  signSingleDataItem,
   MANIFEST_FILENAME,
   ARWEAVE_MANIFEST_CONTENT_TYPE,
   ARWEAVE_MANIFEST_VERSION,

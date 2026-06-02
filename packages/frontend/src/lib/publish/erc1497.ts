@@ -115,3 +115,39 @@ export function buildMetaEvidence(args: BuildMetaEvidenceArgs): MetaEvidence {
 export function metaEvidenceToBytes(me: MetaEvidence): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(me));
 }
+
+/** ERC-1497 evidence object (the buyer/seller-submitted artifact descriptor,
+ *  distinct from the listing's metaEvidence). The on-chain
+ *  `submitEvidence(escrowId, evidenceURI)` string points at one of these,
+ *  uploaded to Arweave — jurors read `description` and follow `fileURI` to the
+ *  attached artifact. B3's buyer dispute flow builds it. */
+export interface Evidence {
+  /** Short label shown in the evidence list. */
+  readonly name: string;
+  /** Free-text statement the submitter wants the jurors to weigh. */
+  readonly description: string;
+  /** URI to the attached artifact (an `https://arweave.net/<id>` upload). */
+  readonly fileURI: string;
+}
+
+export interface BuildEvidenceArgs {
+  name: string;
+  description: string;
+  fileURI: string;
+}
+
+/** Build the ERC-1497 evidence object. Field-order stable (mirrors
+ *  `buildMetaEvidence`), so identical inputs serialise byte-identically. */
+export function buildEvidence(args: BuildEvidenceArgs): Evidence {
+  return {
+    name: args.name,
+    description: args.description,
+    fileURI: args.fileURI,
+  };
+}
+
+/** Serialise the evidence object to UTF-8 bytes — the exact byte string the
+ *  ANS-104 evidence data item is built from. */
+export function evidenceToBytes(e: Evidence): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(e));
+}

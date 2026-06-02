@@ -1,6 +1,6 @@
 // Barrel for `src/lib/purchase/` — the buyer-side counterpart to
-// `src/lib/publish/`. Single import point for the B1 buy + receive flow.
-// (`dispute.ts` / B3 and `purchases.ts` / B2 are out of this milestone's scope.)
+// `src/lib/publish/`. Single import point for the buy + receive (B1),
+// purchases-enumeration (B2), and dispute + appeal (B3) flows.
 
 export { costWeiFor, buyListing } from "./buy";
 export type { PurchaseWriteDeps, BuyListingArgs, BuyListingResult } from "./buy";
@@ -35,6 +35,39 @@ export type { MyPurchaseRow } from "./purchases";
 
 export { usePurchaseFlow } from "./use-purchase-flow";
 export type { BuyerPhase, UsePurchaseFlow } from "./use-purchase-flow";
+
+export {
+  CourtTier,
+  RULING,
+  raiseDispute,
+  submitEvidenceWrite,
+  finalizeIfAppealWindowClosed,
+  executeAppealFallback,
+  triggerDefaultFinalization,
+  encodeAppealCall,
+  appealAsBuyer,
+  uploadEvidenceArtifact,
+  findDisputeId,
+  readCourtState,
+  availableAction,
+  canSubmitEvidence,
+  appealValueFor,
+  disputeOutcomeLabel,
+  friendlyDisputeError,
+} from "./dispute";
+export type {
+  RaiseDisputeArgs,
+  BurnerUploadDeps,
+  EvidenceUploadPhase,
+  UploadEvidenceArgs,
+  CourtState,
+  RulingHistoryEntry,
+  DisputeAction,
+  AvailableActionInput,
+} from "./dispute";
+
+export { useDisputeFlow } from "./use-dispute-flow";
+export type { DisputePhase, UseDisputeFlow, SubmitEvidenceInput } from "./use-dispute-flow";
 
 // Re-exported for convenience: the receive pipeline the buyer reuses verbatim.
 export { recoverPrivateFile } from "@/lib/publish";

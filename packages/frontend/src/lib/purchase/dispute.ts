@@ -1,0 +1,681 @@
+// Buyer-side dispute & appeal (B3).
+//
+// The court lifecycle the buyer drives: raise → submit evidence → follow the
+// verdict → appeal → finalize. Built against the SR4/SR5 `{admin, ai1, ai2}`
+// fast-lane; no Solidity changes. Two write tiers:
+//
+//   - WALLET-DIRECT (mirrors `buy.ts`): `raiseDispute`, the `submitEvidence`
+//     write, and the "anyone can call" finalizers (`finalizeIfAppealWindowClosed`
+//     / `executeAppealFallback` / `triggerDefaultFinalization`). One popup each.
+//   - BURNER-ROUTED: the evidence ARTIFACT upload (funded burner Turbo balance,
+//     `uploadEvidenceArtifact`) and the `appeal` write (`appealAsBuyer` via
+//     `BurnerProxy.executeBatch`, because `FHEListingsGate.appeal` resolves the
+//     appellant through `_resolveWallet()` — a registered proxy is required).
+//     The buyer onboards that proxy via `ensureBurnerStack` (lib/burner).
+//
+// Pure helpers (`availableAction`, `canSubmitEvidence`, `disputeOutcomeLabel`,
+// cost math) are unit-tested. The impure writes / reads run against a live
+// chain and are covered by the manual Sepolia flow / M16.
+
+import { encodeFunctionData, parseAbiItem, parseEventLogs } from "viem";
+import type { Address, Hex } from "viem";
+
+import { FHEListingsGate, JurorCourt } from "@/contracts";
+import {
+  createBurnerBroadcaster,
+  type Burner,
+  type ProxyCall,
+} from "@/lib/burner";
+import {
+  executeBurnerBatch,
+  DEFAULT_STAKE_WALLET_BUFFER_WEI,
+  STAKE_BATCH_GAS_LIMIT,
+  type StakeOpDeps,
+  type StakeOpPhase,
+  type StakeOpResult,
+} from "@/lib/listings/manage";
+import {
+  buildEvidence,
+  buildTopUpTx,
+  evidenceToBytes,
+  getBalance,
+  getCost,
+  getTurboPaymentWallet,
+  signSingleDataItem,
+  submitFundTransaction,
+  uploadDataItem,
+  wincToWei,
+} from "@/lib/publish";
+
+import type { PurchaseWriteDeps } from "./buy";
+import { COPY_PURCHASED_FROM_BLOCK, ESCROW_STATUS, readEscrow } from "./escrow";
+
+/** v1 court tiers. Only `Small` is live on-chain — Medium/Large revert
+ *  `UnsupportedTierInV1`, so every dispute/appeal the UI sends is `Small`. */
+export const CourtTier = { Small: 0, Medium: 1, Large: 2 } as const;
+
+/** Ruling codes from `IArbitrator.currentRuling`: 0 = no majority / undecided,
+ *  1 = seller wins (buyer is the loser), 2 = buyer wins (publisher is loser). */
+export const RULING = { None: 0, SellerWins: 1, BuyerWins: 2 } as const;
+
+// ---------------------------------------------------------------------------
+// Event ABI items (the dispute lifecycle spans two contracts: FHEListingsGate
+// emits the Kleros-arbitrable events, JurorCourt the juror/appeal ones).
+// ---------------------------------------------------------------------------
+
+const DISPUTE_EVENT = parseAbiItem(
+  "event Dispute(address indexed _arbitrator, uint256 indexed _disputeID, uint256 _metaEvidenceID, uint256 _evidenceGroupID)"
+);
+const JUROR_VOTED_EVENT = parseAbiItem(
+  "event JurorVoted(uint256 indexed disputeID, address indexed juror, uint8 round)"
+);
+const RULING_EXECUTED_EVENT = parseAbiItem(
+  "event RulingExecuted(uint256 indexed disputeID, uint256 ruling, uint8 round)"
+);
+const FALLBACK_SETTLED_EVENT = parseAbiItem(
+  "event FallbackSettled(uint256 indexed escrowId, uint256 indexed disputeId)"
+);
+
+// ---------------------------------------------------------------------------
+// Wallet-direct writes (no burner).
+// ---------------------------------------------------------------------------
+
+export interface RaiseDisputeArgs {
+  readonly escrowId: bigint;
+  /** From `getListing`: the buyer forwards `snapshotCourtCostWei +
+   *  snapshotDeterrenceWei` (contract refunds any excess). */
+  readonly snapshotCourtCostWei: bigint;
+  readonly snapshotDeterrenceWei: bigint;
+}
+
+/** Raise a dispute on the Small fast-lane. One wallet popup; waits the receipt
+ *  and reads the `disputeId` from the `Dispute` event. */
+export async function raiseDispute(
+  args: RaiseDisputeArgs,
+  deps: PurchaseWriteDeps
+): Promise<{ txHash: Hex; disputeId: bigint | null }> {
+  const value = args.snapshotCourtCostWei + args.snapshotDeterrenceWei;
+  const txHash = await deps.walletClient.writeContract({
+    address: FHEListingsGate.address,
+    abi: FHEListingsGate.abi,
+    functionName: "raiseDispute",
+    args: [args.escrowId, CourtTier.Small],
+    value,
+    account: deps.walletAddr,
+    chain: deps.walletChain,
+  });
+  const receipt = await deps.publicClient.waitForTransactionReceipt({ hash: txHash });
+  const logs = parseEventLogs({ abi: FHEListingsGate.abi, logs: receipt.logs, eventName: "Dispute" });
+  const mine = logs.find((log) => (log.args._evidenceGroupID as bigint) === args.escrowId);
+  return { txHash, disputeId: mine ? (mine.args._disputeID as bigint) : null };
+}
+
+/** Submit an ERC-1497 evidence URI. Wallet-direct — the contract only checks
+ *  `msg.sender ∈ {buyer, seller}`. The URI is produced by
+ *  `uploadEvidenceArtifact` (burner-funded) or pasted by the buyer. */
+export async function submitEvidenceWrite(
+  args: { escrowId: bigint; evidenceURI: string },
+  deps: PurchaseWriteDeps
+): Promise<{ txHash: Hex }> {
+  const txHash = await deps.walletClient.writeContract({
+    address: FHEListingsGate.address,
+    abi: FHEListingsGate.abi,
+    functionName: "submitEvidence",
+    args: [args.escrowId, args.evidenceURI],
+    account: deps.walletAddr,
+    chain: deps.walletChain,
+  });
+  await deps.publicClient.waitForTransactionReceipt({ hash: txHash });
+  return { txHash };
+}
+
+type AnyoneFn =
+  | "finalizeIfAppealWindowClosed"
+  | "executeAppealFallback"
+  | "triggerDefaultFinalization";
+
+/** The three "callable by anyone" terminators all share `(escrowId)` and no
+ *  return — one wallet-direct popup each. */
+async function gateAnyoneWrite(
+  functionName: AnyoneFn,
+  escrowId: bigint,
+  deps: PurchaseWriteDeps
+): Promise<{ txHash: Hex }> {
+  const txHash = await deps.walletClient.writeContract({
+    address: FHEListingsGate.address,
+    abi: FHEListingsGate.abi,
+    functionName,
+    args: [escrowId],
+    account: deps.walletAddr,
+    chain: deps.walletChain,
+  });
+  await deps.publicClient.waitForTransactionReceipt({ hash: txHash });
+  return { txHash };
+}
+
+/** Settle a majority verdict whose 24h appeal window has closed. */
+export const finalizeIfAppealWindowClosed = (escrowId: bigint, deps: PurchaseWriteDeps) =>
+  gateAnyoneWrite("finalizeIfAppealWindowClosed", escrowId, deps);
+
+/** Round-2 no-majority terminus: 50/50 split, all court stakes refunded. */
+export const executeAppealFallback = (escrowId: bigint, deps: PurchaseWriteDeps) =>
+  gateAnyoneWrite("executeAppealFallback", escrowId, deps);
+
+/** Round-0 tie abandoned: default-to-seller finalization. */
+export const triggerDefaultFinalization = (escrowId: bigint, deps: PurchaseWriteDeps) =>
+  gateAnyoneWrite("triggerDefaultFinalization", escrowId, deps);
+
+// ---------------------------------------------------------------------------
+// Appeal (burner-routed via BurnerProxy.executeBatch).
+// ---------------------------------------------------------------------------
+
+/** Inner `appeal(escrowId, Small)` call. `appealValueWei` is the stake the proxy
+ *  forwards as `msg.value` — `JurorCourt.appealCost` (2×/4× courtCost) for a
+ *  majority-loser appeal, `0n` for the buyer-only tie appeal. */
+export function encodeAppealCall({
+  escrowId,
+  appealValueWei,
+}: {
+  escrowId: bigint;
+  appealValueWei: bigint;
+}): ProxyCall {
+  return {
+    to: FHEListingsGate.address as Address,
+    value: appealValueWei,
+    data: encodeFunctionData({
+      abi: FHEListingsGate.abi,
+      functionName: "appeal",
+      args: [escrowId, CourtTier.Small],
+    }),
+  };
+}
+
+/** File an appeal as the buyer. Routes `appeal` through the buyer's
+ *  `BurnerProxy.executeBatch` (the proxy must already exist — call
+ *  `ensureBurnerStack` first). Sizes the wallet top-up like
+ *  `topUpListingStake`: silent when the burner already covers
+ *  `appealValueWei + gas`, otherwise one popup. */
+export async function appealAsBuyer(
+  args: {
+    escrowId: bigint;
+    appealValueWei: bigint;
+    walletBufferWei?: bigint;
+    onPhase?: (phase: StakeOpPhase) => void;
+  },
+  deps: StakeOpDeps
+): Promise<StakeOpResult> {
+  const walletBufferWei = args.walletBufferWei ?? DEFAULT_STAKE_WALLET_BUFFER_WEI;
+
+  const fees = await deps.publicClient.estimateFeesPerGas();
+  const { maxFeePerGas } = fees;
+  if (typeof maxFeePerGas !== "bigint") {
+    throw new Error("appealAsBuyer: estimateFeesPerGas did not return EIP-1559 fees");
+  }
+  const burnerBalanceWei = await deps.publicClient.getBalance({ address: deps.burner.address });
+  const gasCeilingWei = maxFeePerGas * STAKE_BATCH_GAS_LIMIT;
+  const required = args.appealValueWei + gasCeilingWei;
+  const walletTopUpWei =
+    burnerBalanceWei >= required ? 0n : required - burnerBalanceWei + walletBufferWei;
+
+  return executeBurnerBatch(
+    {
+      calls: [encodeAppealCall({ escrowId: args.escrowId, appealValueWei: args.appealValueWei })],
+      executeBatchValueWei: args.appealValueWei,
+      walletTopUpWei,
+      onPhase: args.onPhase,
+    },
+    deps
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Evidence artifact upload (funded burner Turbo balance).
+// ---------------------------------------------------------------------------
+
+/** Gas ceiling for the burner's standalone Turbo top-up tx. Mirrors the publish
+ *  flow's `BURNER_TOPUP_GAS_LIMIT`. */
+const EVIDENCE_TURBO_TOPUP_GAS_LIMIT = 60_000n;
+const TURBO_CREDIT_POLL_INTERVAL_MS = 5_000;
+const TURBO_CREDIT_POLL_MAX_ATTEMPTS = 48; // ~4 minutes
+
+export interface BurnerUploadDeps extends PurchaseWriteDeps {
+  readonly burner: Burner;
+}
+
+export type EvidenceUploadPhase = "signing" | "funding" | "crediting" | "uploading";
+
+export interface UploadEvidenceArgs {
+  readonly fileBytes: Uint8Array;
+  readonly fileName: string;
+  readonly contentType: string;
+  /** The buyer's free-text statement (the evidence JSON `description`). */
+  readonly statement: string;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Top up the burner's Turbo balance to cover `neededWinc` (+10% headroom),
+ *  funding the burner's L1 ETH from the wallet first when short. Only called
+ *  when `getCost` > 0 — sub-free-tier evidence uploads need no funding. */
+async function fundBurnerTurbo(
+  neededWinc: bigint,
+  deps: BurnerUploadDeps,
+  onPhase: (p: EvidenceUploadPhase) => void
+): Promise<void> {
+  const burnerPrivateKeyHex = deps.burner.privateKeyHex;
+  const targetWinc = (neededWinc * 11n + 9n) / 10n;
+
+  const { winc: balanceWinc } = await getBalance({
+    burnerAddress: deps.burner.address,
+    burnerPrivateKeyHex,
+    chainId: deps.chainId,
+  });
+  if (balanceWinc >= targetWinc) return;
+
+  const amountWei = await wincToWei({
+    winc: targetWinc - balanceWinc,
+    burnerPrivateKeyHex,
+    chainId: deps.chainId,
+  });
+
+  onPhase("funding");
+  const fees = await deps.publicClient.estimateFeesPerGas();
+  const { maxFeePerGas } = fees;
+  if (typeof maxFeePerGas !== "bigint") {
+    throw new Error("fundBurnerTurbo: estimateFeesPerGas did not return EIP-1559 fees");
+  }
+  const topUpGasWei = maxFeePerGas * EVIDENCE_TURBO_TOPUP_GAS_LIMIT;
+  const burnerEthWei = await deps.publicClient.getBalance({ address: deps.burner.address });
+  const requiredEthWei = amountWei + topUpGasWei;
+  if (burnerEthWei < requiredEthWei) {
+    const fundHash = await deps.walletClient.sendTransaction({
+      account: deps.walletAddr,
+      chain: deps.walletChain,
+      to: deps.burner.address,
+      value: requiredEthWei - burnerEthWei + DEFAULT_STAKE_WALLET_BUFFER_WEI,
+    });
+    await deps.publicClient.waitForTransactionReceipt({ hash: fundHash });
+  }
+
+  const paymentWallet = await getTurboPaymentWallet({ chainId: deps.chainId });
+  const topUp = buildTopUpTx({
+    amountWei,
+    destinationAddress: deps.burner.address,
+    paymentWallet: paymentWallet.ethereum,
+  });
+  const broadcaster = await createBurnerBroadcaster({
+    burner: deps.burner,
+    publicClient: deps.publicClient,
+    chainId: deps.chainId,
+  });
+  const { hash } = await broadcaster.send({
+    to: topUp.to,
+    value: topUp.value,
+    data: topUp.data,
+    gas: EVIDENCE_TURBO_TOPUP_GAS_LIMIT,
+  });
+  await submitFundTransaction({ txId: hash, burnerPrivateKeyHex, chainId: deps.chainId });
+
+  onPhase("crediting");
+  for (let i = 0; i < TURBO_CREDIT_POLL_MAX_ATTEMPTS; i++) {
+    const { winc } = await getBalance({
+      burnerAddress: deps.burner.address,
+      burnerPrivateKeyHex,
+      chainId: deps.chainId,
+    });
+    if (winc >= targetWinc) return;
+    await sleep(TURBO_CREDIT_POLL_INTERVAL_MS);
+  }
+  throw new Error(
+    "Turbo credit didn't arrive in time — the top-up is on-chain; retry the upload shortly."
+  );
+}
+
+/** Upload an evidence artifact + its ERC-1497 evidence JSON to Arweave via the
+ *  burner's Turbo balance, returning the `evidenceURI` to pass to
+ *  `submitEvidenceWrite`. Small evidence (< Turbo's ~100 KiB free tier) uploads
+ *  with no *funding* popup; larger evidence triggers a one-popup burner top-up.
+ *  (The burner-derive and the separate `submitEvidence` write are wallet
+ *  interactions regardless — both happen outside this function.) */
+export async function uploadEvidenceArtifact(
+  args: UploadEvidenceArgs,
+  deps: BurnerUploadDeps,
+  onPhase: (p: EvidenceUploadPhase) => void = () => undefined
+): Promise<{ evidenceURI: string; fileURI: string }> {
+  const burnerPrivateKeyHex = deps.burner.privateKeyHex;
+  const signer = deps.burner.ethereumSigner;
+
+  onPhase("signing");
+  const artifact = await signSingleDataItem({
+    signer,
+    data: args.fileBytes,
+    contentType: args.contentType,
+  });
+  const fileURI = `https://arweave.net/${artifact.id}`;
+  const evidenceItem = await signSingleDataItem({
+    signer,
+    data: evidenceToBytes(buildEvidence({ name: args.fileName, description: args.statement, fileURI })),
+    contentType: "application/json",
+  });
+  const evidenceURI = `https://arweave.net/${evidenceItem.id}`;
+
+  const { winc: costWinc } = await getCost({
+    items: [{ byteCount: artifact.byteCount }, { byteCount: evidenceItem.byteCount }],
+    burnerPrivateKeyHex,
+    chainId: deps.chainId,
+  });
+  if (costWinc > 0n) {
+    await fundBurnerTurbo(costWinc, deps, onPhase);
+  }
+
+  onPhase("uploading");
+  await uploadDataItem({ signedBytes: artifact.signedBytes, burnerPrivateKeyHex, chainId: deps.chainId });
+  await uploadDataItem({ signedBytes: evidenceItem.signedBytes, burnerPrivateKeyHex, chainId: deps.chainId });
+
+  return { evidenceURI, fileURI };
+}
+
+// ---------------------------------------------------------------------------
+// Court-state reads.
+// ---------------------------------------------------------------------------
+
+export interface RulingHistoryEntry {
+  readonly round: number;
+  readonly ruling: number;
+}
+
+export interface CourtState {
+  readonly escrowId: bigint;
+  readonly status: number;
+  /** Unix seconds — the 24h raise window (only meaningful pre-dispute). */
+  readonly disputeDeadline: number;
+  /** Unix seconds — the 24h appeal/retrial window (post-verdict). */
+  readonly retrialDeadline: number;
+  readonly buyer: Address;
+  readonly seller: Address;
+  readonly amountWei: bigint;
+  readonly disputeId: bigint | null;
+  /** 0 = undecided/no-majority, 1 = seller wins, 2 = buyer wins. */
+  readonly currentRuling: number;
+  /** 0 = original dispute, 1 = first appeal, 2 = second appeal. */
+  readonly appealRound: number;
+  /** `JurorCourt.appealCost` — the exact stake the next appeal needs (0 for a
+   *  tie appeal). */
+  readonly appealCostWei: bigint;
+  /** How many of {admin, ai1, ai2} have voted in the CURRENT round. The vote
+   *  direction is FHE-encrypted and never observable pre-ruling. */
+  readonly votedThisRound: number;
+  /** Decrypted per-round outcomes (post-`RulingExecuted` only). */
+  readonly rulingHistory: readonly RulingHistoryEntry[];
+  /** True once `executeAppealFallback` ran — the status reads
+   *  `DisputeEndedPublisherWon` but it's actually a 50/50 split. */
+  readonly isFallback: boolean;
+}
+
+/** Recover the `disputeId` for an escrow from the `Dispute` event (no on-chain
+ *  forward getter; `_evidenceGroupID` carries the escrowId but isn't indexed,
+ *  so filter client-side). One dispute per escrow, so the first match wins. */
+export async function findDisputeId(
+  escrowId: bigint,
+  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
+): Promise<bigint | null> {
+  const logs = await deps.publicClient.getLogs({
+    address: FHEListingsGate.address,
+    event: DISPUTE_EVENT,
+    fromBlock: COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n,
+    toBlock: "latest",
+  });
+  const match = logs.find((log) => (log.args._evidenceGroupID as bigint) === escrowId);
+  return match ? (match.args._disputeID as bigint) : null;
+}
+
+/** Assemble everything the dispute UI renders for one escrow. View reads
+ *  collapse into one multicall (the cached SDK batches); the three log scans
+ *  run concurrently. */
+export async function readCourtState(
+  escrowId: bigint,
+  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
+): Promise<CourtState> {
+  const escrow = await readEscrow(escrowId, deps);
+  const status = Number(escrow.status);
+  const fromBlock = COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n;
+
+  let disputeId: bigint | null = null;
+  let currentRuling = 0;
+  let appealRound = 0;
+  let appealCostWei = 0n;
+  let votedThisRound = 0;
+  let rulingHistory: RulingHistoryEntry[] = [];
+  let isFallback = false;
+
+  // InDispute(3) .. AwaitingFinalization(7) — every state that has a dispute.
+  if (status >= ESCROW_STATUS.InDispute) {
+    disputeId = await findDisputeId(escrowId, deps);
+    if (disputeId !== null) {
+      const [ruling, round, cost] = await Promise.all([
+        deps.publicClient.readContract({
+          address: JurorCourt.address,
+          abi: JurorCourt.abi,
+          functionName: "currentRuling",
+          args: [disputeId],
+        }),
+        deps.publicClient.readContract({
+          address: JurorCourt.address,
+          abi: JurorCourt.abi,
+          functionName: "getAppealRound",
+          args: [disputeId],
+        }),
+        deps.publicClient.readContract({
+          address: JurorCourt.address,
+          abi: JurorCourt.abi,
+          functionName: "appealCost",
+          args: [disputeId, "0x"],
+        }),
+      ]);
+      currentRuling = Number(ruling);
+      appealRound = Number(round);
+      appealCostWei = cost as bigint;
+
+      const [votedLogs, ruleLogs, fallbackLogs] = await Promise.all([
+        deps.publicClient.getLogs({
+          address: JurorCourt.address,
+          event: JUROR_VOTED_EVENT,
+          args: { disputeID: disputeId },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        deps.publicClient.getLogs({
+          address: JurorCourt.address,
+          event: RULING_EXECUTED_EVENT,
+          args: { disputeID: disputeId },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        deps.publicClient.getLogs({
+          address: FHEListingsGate.address,
+          event: FALLBACK_SETTLED_EVENT,
+          args: { escrowId },
+          fromBlock,
+          toBlock: "latest",
+        }),
+      ]);
+
+      const voters = new Set<string>();
+      for (const log of votedLogs) {
+        if (Number(log.args.round) === appealRound) voters.add((log.args.juror as Address).toLowerCase());
+      }
+      votedThisRound = voters.size;
+      rulingHistory = ruleLogs
+        .map((log) => ({ round: Number(log.args.round), ruling: Number(log.args.ruling) }))
+        .sort((a, b) => a.round - b.round);
+      isFallback = fallbackLogs.length > 0;
+    }
+  }
+
+  return {
+    escrowId,
+    status,
+    disputeDeadline: Number(escrow.disputeDeadline),
+    retrialDeadline: Number(escrow.retrialDeadline),
+    buyer: escrow.buyer as Address,
+    seller: escrow.seller as Address,
+    amountWei: escrow.amount as bigint,
+    disputeId,
+    currentRuling,
+    appealRound,
+    appealCostWei,
+    votedThisRound,
+    rulingHistory,
+    isFallback,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Guard logic — "the UI never offers an action that would revert".
+// ---------------------------------------------------------------------------
+
+/** The single PRIMARY action available for an escrow. Evidence submission is a
+ *  SECONDARY action handled by `canSubmitEvidence` (it coexists with several of
+ *  these). */
+export type DisputeAction =
+  | "raise"
+  | "appealLoser"
+  | "appealTieBuyer"
+  | "finalize"
+  | "fallback"
+  | "triggerDefault"
+  | "none";
+
+export interface AvailableActionInput {
+  readonly status: number;
+  readonly appealRound: number;
+  readonly currentRuling: number;
+  readonly nowSec: number;
+  readonly disputeDeadline: number;
+  readonly retrialDeadline: number;
+  /** Whether the connected wallet is `escrow.buyer`. */
+  readonly isBuyer: boolean;
+}
+
+/** Pure derivation of the primary CTA. Encodes the SR4/SR5 contract guards so
+ *  no offered action can revert (wrong role, closed/open window, exhausted
+ *  rounds, winner-self-appeal, wrong appealRound for the terminator). */
+export function availableAction(input: AvailableActionInput): DisputeAction {
+  const { status, appealRound, currentRuling, nowSec, disputeDeadline, retrialDeadline, isBuyer } =
+    input;
+  const appealWindowOpen = nowSec <= retrialDeadline;
+  const canStillAppeal = appealRound < 2;
+
+  switch (status) {
+    case ESCROW_STATUS.AwaitingBuyerDecision:
+      return isBuyer && nowSec < disputeDeadline ? "raise" : "none";
+
+    case ESCROW_STATUS.InDispute:
+      // Voting in progress — only evidence (secondary). Nothing to appeal yet.
+      return "none";
+
+    case ESCROW_STATUS.AwaitingFinalization:
+      // A majority verdict (ruling 1 or 2) is in its 24h appeal window.
+      if (!appealWindowOpen) return "finalize";
+      if (!canStillAppeal) return "none";
+      // ruling 1 = seller wins → buyer is the loser and may appeal.
+      // ruling 2 = buyer wins → buyer is the winner (publisher appeals, not us).
+      return currentRuling === RULING.SellerWins && isBuyer ? "appealLoser" : "none";
+
+    case ESCROW_STATUS.AwaitingRetrial:
+      // A no-majority round. Buyer-only free appeal while the window is open.
+      if (appealWindowOpen) {
+        return canStillAppeal && isBuyer ? "appealTieBuyer" : "none";
+      }
+      // Window closed without a further appeal:
+      if (appealRound >= 2) return "fallback"; // round-2 no-majority → 50/50
+      if (appealRound === 0) return "triggerDefault"; // round-0 tie abandoned → default
+      // appealRound === 1 abandoned has no on-chain terminator in v1 (contract
+      // gap) — offer nothing rather than a reverting tx.
+      return "none";
+
+    default:
+      // Reviewed / ChallengePeriodEnded / DisputeEnded* — terminal, no action.
+      return "none";
+  }
+}
+
+/** Evidence is meaningful only while a dispute is live (any of the three active
+ *  dispute statuses). The contract itself only gates on party identity, but the
+ *  UI hides evidence outside an active dispute so it never reads as useful in a
+ *  terminal/pre-dispute state. */
+export function canSubmitEvidence(status: number): boolean {
+  return (
+    status === ESCROW_STATUS.InDispute ||
+    status === ESCROW_STATUS.AwaitingRetrial ||
+    status === ESCROW_STATUS.AwaitingFinalization
+  );
+}
+
+/** The `appealValueWei` for the offered appeal: the contract's `appealCost`
+ *  (2×/4× courtCost) for a majority-loser appeal, `0n` for the buyer tie
+ *  appeal. (`appealCost` already returns 0 on the tie path, so this is belt +
+ *  suspenders.) */
+export function appealValueFor(action: DisputeAction, appealCostWei: bigint): bigint {
+  return action === "appealLoser" ? appealCostWei : 0n;
+}
+
+/** Terminal-outcome label that disambiguates the 50/50 fallback (which lands in
+ *  the `DisputeEndedPublisherWon` status) from a genuine publisher win. */
+export function disputeOutcomeLabel(status: number, isFallback: boolean): string | null {
+  if (status === ESCROW_STATUS.DisputeEndedBuyerWon) return "Dispute resolved — you were refunded";
+  if (status === ESCROW_STATUS.DisputeEndedPublisherWon) {
+    return isFallback ? "Settled 50/50 — no majority after appeals" : "Dispute resolved — publisher won";
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Error mapping.
+// ---------------------------------------------------------------------------
+
+function errMessage(err: unknown): string {
+  return (
+    (err as { shortMessage?: string; message?: string })?.shortMessage ||
+    (err as { message?: string })?.message ||
+    String(err)
+  );
+}
+
+/** Map a dispute/appeal/evidence revert to buyer-facing copy. Covers the SR4/SR5
+ *  custom errors plus the burner-onboarding ones the appeal path can surface. */
+export function friendlyDisputeError(err: unknown): string {
+  const msg = errMessage(err);
+  if (/user rejected|user denied|rejected the request|\b4001\b/i.test(msg)) {
+    return "Transaction declined in your wallet.";
+  }
+  if (/OnlyLosingPartyMayAppeal/i.test(msg)) return "Only the losing side can appeal this verdict.";
+  if (/OnlyBuyerCanAppealTie/i.test(msg)) return "Only the buyer can appeal a tied (no-majority) round.";
+  if (/AppealWindowClosed/i.test(msg)) return "The appeal window has closed.";
+  if (/AppealWindowStillOpen/i.test(msg)) {
+    return "The appeal window is still open — you can finalize once it closes.";
+  }
+  if (/NotInAppealableState/i.test(msg)) return "This dispute isn't in an appealable state right now.";
+  if (/InvalidAppealStake/i.test(msg)) {
+    return "The appeal stake didn't match the required amount — refresh and retry.";
+  }
+  if (/AppealRoundsExhausted/i.test(msg)) {
+    return "Appeals are exhausted (2 rounds max) — the verdict is final.";
+  }
+  if (/NotAtFallbackTrigger/i.test(msg)) return "The 50/50 fallback isn't available for this dispute yet.";
+  if (/DefaultFinalizationOnlyIfNoDispute/i.test(msg)) {
+    return "Default finalization only applies to an abandoned first-round dispute.";
+  }
+  if (/UnsupportedTierInV1/i.test(msg)) return "Only the Small court tier is available in v1.";
+  if (/NotAParty/i.test(msg)) return "Only the buyer or seller of this escrow can submit evidence.";
+  if (/BurnerNotRegistered/i.test(msg)) {
+    return "Your burner isn't registered yet — finish burner setup and retry.";
+  }
+  if (/InvalidBurnerSignature|AlreadyRegistered|FundForwardFailed/i.test(msg)) {
+    return "Burner setup failed — retry.";
+  }
+  if (/InsufficientFunds|insufficient funds/i.test(msg)) {
+    return "Your wallet doesn't have enough ETH for the dispute stake + gas.";
+  }
+  return msg;
+}

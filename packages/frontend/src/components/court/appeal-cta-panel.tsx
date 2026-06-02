@@ -1,9 +1,9 @@
 // v1 appeal-CTA copy panel (M13.1).
 //
-// MOUNTED BY: future dispute UI (M14+) — the host surface that lets a
-// losing party of a majority verdict file an appeal does not exist in
-// the frontend yet. The component is exported so that surface can drop
-// it in without re-deriving the v1 court mechanics prose.
+// MOUNTED BY: `appeal-modal.tsx` (B3) — the buyer's appeal modal embeds this
+// panel so a majority-loser's appeal CTA carries the v1 court mechanics prose
+// without re-deriving it. (Written ahead of that surface in M13.1; exported
+// precisely so the dispute UI could drop it in, which B3 now does.)
 //
 // The copy is authoritative against `game-theory.md` (court spec) and
 // M13.1's "v1 appeal CTA copy" bullet. It explains:

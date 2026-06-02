@@ -5,8 +5,8 @@
 // the price paid, and — while a purchase is still AwaitingBuyerDecision — a
 // ticking 24h challenge-window countdown. Approve / re-download stay on the
 // listing page: a deep-link hands off to `usePurchaseFlow`, which restores the
-// exact phase, so the buyer state machine is not duplicated here. The "Raise
-// dispute" entry-point is a disabled seam until B3 wires `raiseDispute`.
+// exact phase, so the buyer state machine is not duplicated here. Dispute &
+// appeal actions (B3) are handled per-row by `DisputeRowActions`.
 //
 // Reads only, and gated to Sepolia via `featuresFor(chainId).fheWritesEnabled`
 // like MyListingsSection (the log scan is skipped elsewhere). Liveness is a
@@ -25,6 +25,7 @@ import {
   type MyPurchaseRow,
 } from "@/lib/purchase";
 
+import { DisputeRowActions } from "../court/dispute-row-actions";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
@@ -155,7 +156,7 @@ export function PurchasedListingsSection() {
       <div class="flex items-center justify-between gap-2 mb-2">
         <h4 class="m-0">Purchased listings</h4>
         {features.fheWritesEnabled && (
-          <button type="button" class="btn btn-ghost btn-sm" onClick={refetch} disabled={loading}>
+          <button type="button" class="btn btn-sm" onClick={refetch} disabled={loading}>
             {loading ? <span class="loading loading-spinner loading-xs" /> : "Refresh"}
           </button>
         )}
@@ -181,7 +182,12 @@ export function PurchasedListingsSection() {
           )}
           <div class="flex flex-col gap-3">
             {rows.map((row) => (
-              <PurchasedRow key={row.listingIdx.toString()} row={row} now={now} />
+              <PurchasedRow
+                key={row.listingIdx.toString()}
+                row={row}
+                now={now}
+                refreshNonce={refreshNonce}
+              />
             ))}
           </div>
         </>
@@ -190,7 +196,15 @@ export function PurchasedListingsSection() {
   );
 }
 
-function PurchasedRow({ row, now }: { row: MyPurchaseRow; now: number }) {
+function PurchasedRow({
+  row,
+  now,
+  refreshNonce,
+}: {
+  row: MyPurchaseRow;
+  now: number;
+  refreshNonce: number;
+}) {
   const { listingIdx, listing, escrow } = row;
   const href = `/listings/${listingIdx.toString()}`;
   const title = listing
@@ -206,6 +220,9 @@ function PurchasedRow({ row, now }: { row: MyPurchaseRow; now: number }) {
   // settled states (`usePurchaseFlow` → `settled`).
   const settled =
     status === ESCROW_STATUS.Reviewed || status === ESCROW_STATUS.ChallengePeriodEnded;
+  // Mount the dispute surface when the buyer can raise (open challenge window)
+  // or whenever the escrow is in / past a dispute (status ≥ InDispute).
+  const showDispute = (awaitingDecision && windowOpen) || status >= ESCROW_STATUS.InDispute;
 
   return (
     <div class="border border-base-300 rounded-box p-3 flex flex-col gap-2">
@@ -245,13 +262,6 @@ function PurchasedRow({ row, now }: { row: MyPurchaseRow; now: number }) {
               Receive / Approve
             </Link>
           )}
-          {windowOpen && (
-            <span class="tooltip" data-tip="Disputes ship in B3">
-              <button type="button" class="btn btn-outline btn-sm" disabled>
-                Raise dispute
-              </button>
-            </span>
-          )}
           {settled && listing && (
             <Link href={href} class="btn btn-outline btn-sm self-start no-underline">
               Re-download
@@ -259,6 +269,8 @@ function PurchasedRow({ row, now }: { row: MyPurchaseRow; now: number }) {
           )}
         </div>
       )}
+
+      {showDispute && <DisputeRowActions row={row} now={now} refreshNonce={refreshNonce} />}
     </div>
   );
 }
