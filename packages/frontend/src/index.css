@@ -76,7 +76,7 @@
 
   figcaption {
     /* Image / figure captions — same style as small */
-    @apply text-sm text-base-content/70 mt-2;
+    @apply text-sm text-base-content/75 mt-2;
   }
 
   /* =============================================
@@ -157,5 +157,22 @@
 
   pre {
     @apply bg-base-200 p-3 rounded-lg overflow-auto my-6 text-sm font-mono;
+  }
+
+  /* =============================================
+     IMAGES (rendered markdown / .prose)
+     ============================================= */
+
+  /* `![alt|H](url)` emits an explicit `height` attr — let it win inside prose
+     while width scales to keep aspect ratio, capped to the container. */
+  .prose img[height] {
+    height: revert;
+    width: auto;
+    max-width: 100%;
+  }
+
+  /* Safety net: an un-sized very tall image can't blow out the layout. */
+  .prose img:not([height]) {
+    max-height: 80vh;
   }
 }

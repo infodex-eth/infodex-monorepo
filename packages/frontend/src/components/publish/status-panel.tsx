@@ -241,7 +241,7 @@ export function StatusPanel({ phase }: Props) {
 
       {isError && (
         <div class="alert alert-error">
-          <span class="break-words text-sm">{phase.message}</span>
+          <span class="wrap-break-words text-sm">{phase.message}</span>
         </div>
       )}
     </div>

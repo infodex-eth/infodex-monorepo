@@ -196,6 +196,7 @@ export async function stageRecoveryUpload(
         value: topUpFields.value,
         data: topUpFields.data,
         expectedBalanceWinc,
+        costWinc: cost.winc,
       },
       turboTopUpWei,
     },

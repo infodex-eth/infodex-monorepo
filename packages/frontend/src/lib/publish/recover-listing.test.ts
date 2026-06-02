@@ -233,12 +233,21 @@ describe("stageRecoveryUpload", () => {
     expect((row!.dataItems.manifest as Blob).size).toBe(bundle.manifest.byteCount);
 
     const fa = row?.formArgs as {
-      topUp: { to: string; value: bigint; data: string; expectedBalanceWinc: bigint };
+      topUp: {
+        to: string;
+        value: bigint;
+        data: string;
+        expectedBalanceWinc: bigint;
+        costWinc: bigint;
+      };
       turboTopUpWei: bigint;
     };
     // ceil(1_000_000 * 11 / 10) = 1_100_000
     expect(fa.topUp.expectedBalanceWinc).toBe(1_100_000n);
     expect(typeof fa.topUp.expectedBalanceWinc).toBe("bigint");
+    // The un-buffered cost is persisted so resume's credit wait keys on it.
+    expect(fa.topUp.costWinc).toBe(1_000_000n);
+    expect(typeof fa.topUp.costWinc).toBe("bigint");
     expect(fa.turboTopUpWei).toBe(42_000_000_000n);
     expect(typeof fa.turboTopUpWei).toBe("bigint");
     expect(fa.topUp.to).toBe(TURBO_HOSTED);

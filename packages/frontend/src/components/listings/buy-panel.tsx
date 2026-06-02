@@ -5,6 +5,7 @@
 // is in `lib/purchase/`.
 
 import { useEffect, useMemo, useState } from "preact/hooks";
+import { Link } from "wouter-preact";
 import { formatEther, type ReadContractReturnType } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
@@ -54,7 +55,7 @@ function PurchasedContent({ content, listingIdx }: { content: Uint8Array; listin
       </div>
       {text !== null ? (
         <div class="border border-base-300 rounded-box p-3">
-          <MarkdownViewer markdown={text} />
+          <MarkdownViewer markdown={text} safe />
         </div>
       ) : (
         <div class="alert alert-info text-sm">
@@ -229,7 +230,11 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
           <div class="alert alert-info text-sm">
             <span>
               You have an active escrow for this listing (status: {escrowStatusLabel(phase.status)}
-              ). Manage it from your purchases — coming soon.
+              ). Manage it from the{" "}
+              <Link href="/account" class="link">
+                Purchased tab in your account
+              </Link>
+              .
             </span>
           </div>
         );

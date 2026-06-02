@@ -60,6 +60,10 @@ export function MarkdownEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nextImageId = useRef(0);
+  // Optional pixel HEIGHT applied to the next inserted image as a `|H` alt
+  // suffix (`![alt|H](url)`). Width scales to keep aspect ratio, capped to the
+  // container. Empty = intrinsic size.
+  const [imgHeight, setImgHeight] = useState("");
 
   // Reflect the true uploaded size (`/public.md` ships the expanded data URLs),
   // not the collapsed-token length shown in the textarea.
@@ -89,7 +93,12 @@ export function MarkdownEditor({
       return;
     }
     const dataUrl = await fileToDataUrl(file);
-    const alt = file.name.replace(/\.[^.]+$/, "") || "image";
+    const baseAlt = file.name.replace(/\.[^.]+$/, "") || "image";
+    // A set height field becomes a `|H` alt suffix → `![alt|H](url)`. The
+    // `|H` lives in the alt (outside the `(...)` URL), so `expandInlineImages`
+    // / `TOKEN_RE` (which only match inside `(...)`) are unaffected.
+    const h = imgHeight.trim();
+    const alt = /^[1-9]\d*$/.test(h) ? `${baseAlt}|${h}` : baseAlt;
     // Collapse the (multi-KB) data URL to a short token in the editor text and
     // stash the real URL in the parent's side-map under the same id, so it can
     // be expanded back for preview + upload.
@@ -169,6 +178,21 @@ export function MarkdownEditor({
           Preview
         </button>
         <div class="ml-auto flex items-center gap-2 px-2">
+          <label
+            class="flex items-center gap-1 text-sm text-base-content/60"
+            title="Optional height (px) for the next inserted image. Width scales to keep aspect ratio, capped to the container."
+          >
+            <span>H</span>
+            <input
+              type="number"
+              min="1"
+              inputmode="numeric"
+              class="input input-bordered input-xs w-16"
+              placeholder="px"
+              value={imgHeight}
+              onInput={(e) => setImgHeight((e.target as HTMLInputElement).value)}
+            />
+          </label>
           <button
             type="button"
             class="btn btn-xs btn-ghost"
@@ -202,11 +226,11 @@ export function MarkdownEditor({
           onDragOver={onDragOver}
         />
       ) : (
-        <div class="border border-base-300 rounded-box p-4 min-h-[12rem] prose max-w-none">
+        <div class="border border-base-300 rounded-box p-4 min-h-48 prose max-w-none">
           {value.trim().length === 0 ? (
             <p class="text-base-content/60">Nothing to preview yet.</p>
           ) : (
-            <MarkdownViewer markdown={expandInlineImages(value, images)} />
+            <MarkdownViewer markdown={expandInlineImages(value, images)} safe />
           )}
         </div>
       )}

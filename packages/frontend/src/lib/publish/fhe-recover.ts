@@ -11,6 +11,8 @@
 // pin which variant euint128 takes, so `decryptResultToKey16` handles
 // both defensively and zero-pads to 16 bytes.
 
+import { getAddress } from "viem";
+
 import { AES_KEY_BYTES } from "./aes";
 import { assertFheWritesEnabled, getFhevmInstance, type FheNetwork } from "./fhe";
 import { callFheWorker, fheWorkerAvailable } from "./fhe-worker-client";
@@ -152,14 +154,21 @@ export async function runDecryptFinish({
   network: FheNetwork;
   chainId: number;
 }): Promise<Uint8Array> {
+  // Canonicalize to EIP-55 at the SDK boundary. The relayer SDK's bundled
+  // ethers `getAddress` throws "bad address checksum" on a mixed-case but
+  // mis-checksummed address; viem's `getAddress` repairs any valid-hex
+  // casing to canonical EIP-55. Reachable directly from the worker client,
+  // so guard here too (no-op when already canonical).
+  const c = getAddress(contractAddress);
+  const w = getAddress(wallet);
   const instance = await getFhevmInstance({ network, chainId });
   const results = (await instance.userDecrypt(
-    [{ handle, contractAddress }],
+    [{ handle, contractAddress: c }],
     privateKey,
     publicKey,
     signature,
-    [contractAddress],
-    wallet,
+    [c],
+    w,
     startTimestamp,
     durationDays,
   )) as Record<string, bigint | boolean | `0x${string}`>;
@@ -202,14 +211,23 @@ export async function userDecrypt({
 }): Promise<Uint8Array> {
   assertFheWritesEnabled(chainId);
 
+  // Normalize to canonical EIP-55 before any value crosses into the relayer
+  // SDK (whose bundled ethers `getAddress` rejects mis-checksummed mixed
+  // case with "bad address checksum"). viem's `getAddress` accepts any-case
+  // valid hex and emits canonical EIP-55, repairing the input. The wallet
+  // `address` from `useWallet()` can be lowercased (provider account-switch
+  // path) or non-canonical (some injected providers).
+  const w = getAddress(wallet);
+  const c = getAddress(contractAddress);
+
   const prep = fheWorkerAvailable()
     ? await callFheWorker<DecryptPrepareResult>("decrypt-prepare", {
-        contractAddress,
+        contractAddress: c,
         network,
         chainId,
         durationDays,
       })
-    : await runDecryptPrepare({ contractAddress, network, chainId, durationDays });
+    : await runDecryptPrepare({ contractAddress: c, network, chainId, durationDays });
 
   // viem rebuilds EIP712Domain from the `domain` shape; passing the SDK's
   // EIP712Domain entry alongside the message-type causes a duplicate-domain
@@ -217,7 +235,7 @@ export async function userDecrypt({
   const { EIP712Domain: _omit, ...messageTypes } = prep.eip712.types;
 
   const signature = await signTypedData({
-    account: wallet,
+    account: w,
     domain: prep.eip712.domain,
     types: messageTypes,
     primaryType: prep.eip712.primaryType,
@@ -226,11 +244,11 @@ export async function userDecrypt({
 
   const finishArgs = {
     handle,
-    contractAddress,
+    contractAddress: c,
     publicKey: prep.publicKey,
     privateKey: prep.privateKey,
     signature,
-    wallet,
+    wallet: w,
     startTimestamp: prep.startTimestamp,
     durationDays,
     network,

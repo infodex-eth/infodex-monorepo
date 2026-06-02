@@ -44,4 +44,13 @@ describe("expandInlineImages", () => {
     const md = `prose ![real](${PNG}) more`;
     expect(expandInlineImages(md, { "1": SVG })).toBe(md);
   });
+
+  it("ignores a |height suffix in the alt — only the (...) token is expanded", () => {
+    // The editor's height feature writes `![alt|H](token)`; the `|H` lives in
+    // the alt, OUTSIDE the `(...)` URL that TOKEN_RE matches, so expansion is
+    // unaffected and the suffix is preserved verbatim.
+    const images: InlineImageMap = { "1": PNG };
+    const md = `![chart|240](${inlineImageToken(1, "image/png")})`;
+    expect(expandInlineImages(md, images)).toBe(`![chart|240](${PNG})`);
+  });
 });

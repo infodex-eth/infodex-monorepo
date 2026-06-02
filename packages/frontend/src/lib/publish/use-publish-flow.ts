@@ -161,6 +161,12 @@ export interface PreflightTopUp {
   /** Threshold the burner's Turbo balance (in winc) must reach before M14
    *  starts uploading. `cost * 1.1` ceil-rounded. */
   readonly expectedBalanceWinc: bigint;
+  /** The UN-buffered upload cost in winc (no 1.1× headroom). The credit-wait
+   *  EXIT compares against this while funding still targets the buffered
+   *  `expectedBalanceWinc`: a balance landing a few winc short of the buffer
+   *  (lossy winc→wei→winc round-trip) still clears the real cost, so the wait
+   *  can't hang on that gap. `0n` when every item fits Turbo's free tier. */
+  readonly costWinc: bigint;
 }
 
 export interface PreflightOutput {
@@ -379,6 +385,7 @@ export async function runPreflight(
     value: topUpFields.value,
     data: topUpFields.data,
     expectedBalanceWinc,
+    costWinc: costResp.winc,
   };
 
   const formArgs: PreflightCreateListingArgs = {

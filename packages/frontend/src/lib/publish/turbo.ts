@@ -40,12 +40,15 @@ export function _setSdkLoaderForTesting(loader: () => Promise<SdkModule>): void 
   _sdkLoader = loader;
   _authClientCache = null;
   _paymentWalletCache.clear();
+  _freeUploadLimitCache = null;
 }
 
-/** Test seam — clears only the auth-client and payment-wallet caches. */
+/** Test seam — clears the auth-client, payment-wallet, and free-upload-limit
+ *  caches. */
 export function _resetTurboCachesForTesting(): void {
   _authClientCache = null;
   _paymentWalletCache.clear();
+  _freeUploadLimitCache = null;
 }
 
 function paymentBaseFor(chainId: number): string {
@@ -120,9 +123,57 @@ export async function warmTurboSdk({ chainId }: { chainId: number }): Promise<vo
   await getTurboPaymentWallet({ chainId }).catch(() => undefined);
 }
 
-/** Sum the upload-cost winc for a set of data items. M11 calls this with
- *  the four pre-signed data items' byte lengths to compute
- *  `costPlusBufferWinc`. */
+/** Turbo upload service `/info`. Both chains use the default upload service
+ *  (`getAuthenticated` leaves `uploadServiceConfig` empty), so the free-tier
+ *  ceiling is read from here regardless of chainId. */
+const UPLOAD_INFO_URL = "https://upload.ardrive.io/info";
+
+/** Conservative fallback when `/info` can't be read. Smaller than the live
+ *  `freeUploadLimitBytes` (107520 at time of writing), so a transient fetch
+ *  failure only ever funds MORE often — never WRONGLY skips funding. */
+const FREE_UPLOAD_LIMIT_FALLBACK_BYTES = 100 * 1024;
+
+/** Shave a margin off the advertised free limit so an item sitting right on
+ *  the boundary (or a few bytes of size drift) is funded rather than
+ *  optimistically skipped. */
+const FREE_TIER_SAFETY_MARGIN_BYTES = 1024;
+
+let _freeUploadLimitCache: Promise<number> | null = null;
+
+/** The upload service's advertised free-tier ceiling in bytes
+ *  (`freeUploadLimitBytes` from `/info`). Memoised per session. On ANY failure
+ *  resolves to `FREE_UPLOAD_LIMIT_FALLBACK_BYTES` and does NOT cache the
+ *  fallback (so the next caller retries). The free tier is honoured for the
+ *  authenticated `uploadSignedDataItem` path the publish flow uses, so an item
+ *  below this needs no Turbo balance at all. */
+export async function getFreeUploadLimitBytes({ chainId }: { chainId: number }): Promise<number> {
+  void chainId; // both chains use the default upload service today
+  if (_freeUploadLimitCache) return _freeUploadLimitCache;
+  const promise = (async () => {
+    const resp = await fetch(UPLOAD_INFO_URL);
+    if (!resp.ok) throw new Error(`Turbo upload /info -> HTTP ${resp.status}`);
+    const data = (await resp.json()) as { freeUploadLimitBytes?: unknown };
+    const limit = data?.freeUploadLimitBytes;
+    if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) {
+      throw new Error(`Turbo upload /info missing freeUploadLimitBytes`);
+    }
+    return limit;
+  })().catch(() => {
+    // Don't cache the fallback — a transient failure should retry next call.
+    _freeUploadLimitCache = null;
+    return FREE_UPLOAD_LIMIT_FALLBACK_BYTES;
+  });
+  _freeUploadLimitCache = promise;
+  return promise;
+}
+
+/** Sum the upload-cost winc for a set of data items, charging ONLY for items
+ *  that exceed the free-tier gate. `getUploadCosts` returns GROSS winc with no
+ *  free-tier awareness, so a naive sum funds even sub-limit listings; Turbo
+ *  honours the free tier on the authenticated upload path the publish flow
+ *  uses, so items at or below the gate cost nothing. When every item fits free
+ *  this returns `{ winc: 0n }` with NO network call → no top-up tx, no credit
+ *  poll. M11 calls this with the four pre-signed data items' byte lengths. */
 export async function getCost({
   items,
   burnerPrivateKeyHex,
@@ -132,8 +183,12 @@ export async function getCost({
   burnerPrivateKeyHex: `0x${string}`;
   chainId: number;
 }): Promise<{ winc: bigint }> {
+  const freeLimit = await getFreeUploadLimitBytes({ chainId });
+  const gate = freeLimit - FREE_TIER_SAFETY_MARGIN_BYTES;
+  const billable = items.filter((i) => i.byteCount > gate);
+  if (billable.length === 0) return { winc: 0n };
   const client = await getAuthenticated({ burnerPrivateKeyHex, chainId });
-  const responses = await client.getUploadCosts({ bytes: items.map((i) => i.byteCount) });
+  const responses = await client.getUploadCosts({ bytes: billable.map((i) => i.byteCount) });
   const total = responses.reduce((sum, r) => sum + BigInt(r.winc), 0n);
   return { winc: total };
 }

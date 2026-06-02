@@ -48,24 +48,32 @@ const DEFAULT_POLL_MS = 5_000;
  *  (idempotent on the Payment Service side) to dislodge an unattributed
  *  top-up tx. M14 scope says "5 min, configurable". */
 const DEFAULT_NUDGE_MS = 5 * 60 * 1_000;
+/** Hard ceiling on the credit-poll wait. Genuine underfunding never clears the
+ *  bar; bail with a recoverable error (the row stays `uploading`, so the banner
+ *  / "Finish upload" can retry) rather than spin forever. */
+const DEFAULT_MAX_CREDIT_WAIT_MS = 10 * 60 * 1_000;
 
 let _pollIntervalMs = DEFAULT_POLL_MS;
 let _nudgeIntervalMs = DEFAULT_NUDGE_MS;
+let _maxCreditWaitMs = DEFAULT_MAX_CREDIT_WAIT_MS;
 
-/** Test-only — shorten the credit-poll / submitFundTransaction-nudge
- *  cadence so vitest doesn't have to play tricks with `vi.useFakeTimers()`.
- *  Production callers never invoke this. */
+/** Test-only — shorten the credit-poll / submitFundTransaction-nudge cadence
+ *  (and the max-wait ceiling) so vitest doesn't have to play tricks with
+ *  `vi.useFakeTimers()`. Production callers never invoke this. */
 export function _setIntervalsForTesting(opts: {
   pollMs?: number;
   nudgeMs?: number;
+  maxWaitMs?: number;
 }): void {
   if (opts.pollMs !== undefined) _pollIntervalMs = opts.pollMs;
   if (opts.nudgeMs !== undefined) _nudgeIntervalMs = opts.nudgeMs;
+  if (opts.maxWaitMs !== undefined) _maxCreditWaitMs = opts.maxWaitMs;
 }
 
 export function _resetIntervalsForTesting(): void {
   _pollIntervalMs = DEFAULT_POLL_MS;
   _nudgeIntervalMs = DEFAULT_NUDGE_MS;
+  _maxCreditWaitMs = DEFAULT_MAX_CREDIT_WAIT_MS;
 }
 
 /** Indices in the four-item spec order. Lets the status panel render
@@ -114,6 +122,9 @@ interface StoredFormArgs {
     readonly value: bigint;
     readonly data: Hex;
     readonly expectedBalanceWinc: bigint;
+    /** UN-buffered upload cost in winc — the bar the credit wait exits on.
+     *  Absent on legacy rows; `readFormArgs` back-fills it. */
+    readonly costWinc: bigint;
   };
   readonly turboTopUpWei: bigint;
   readonly topUpTxId?: Hex;
@@ -131,6 +142,16 @@ function readFormArgs(row: PendingUpload): StoredFormArgs {
     throw new Error(
       `upload: row ${JSON.stringify(row.id)} has non-bigint formArgs.turboTopUpWei`,
     );
+  }
+  // Legacy rows persisted before `costWinc` was added to the topUp shape.
+  // `expectedBalanceWinc` is `ceil(cost * 1.1)`, so the inverse `* 10 / 11`
+  // (floor) lands at or just below the true cost — the correct, slightly
+  // conservative bar for the credit-wait exit. No store-version bump needed.
+  if (typeof fa.topUp.costWinc !== "bigint") {
+    return {
+      ...fa,
+      topUp: { ...fa.topUp, costWinc: (fa.topUp.expectedBalanceWinc * 10n) / 11n },
+    } as StoredFormArgs;
   }
   return fa as StoredFormArgs;
 }
@@ -226,6 +247,13 @@ export async function resumeUpload(
   }
   const fa = readFormArgs(row);
   const expectedBalanceWinc = fa.topUp.expectedBalanceWinc;
+  // Fund toward the buffered target but gate the wait on the UN-buffered cost:
+  // the credited balance lands a few winc short of the buffer (lossy
+  // winc→wei→winc round-trip), yet still covers the real cost. Gating on the
+  // buffer is what hard-locked rows at "X/X+1 winc". An already-stuck row
+  // (credited ≈ buffer−1 ≥ cost) now skips the fund/poll block entirely and
+  // goes straight to the uploads.
+  const costWinc = fa.topUp.costWinc;
 
   checkAborted(signal);
   onPhase?.({ kind: "checkingBalance" });
@@ -235,7 +263,7 @@ export async function resumeUpload(
     chainId,
   });
 
-  if (bal.winc < expectedBalanceWinc) {
+  if (bal.winc < costWinc) {
     // Sub-case A: a top-up tx was broadcast at commit time. Nudge the
     // Payment Service and check the mempool.
     let effectiveTxId: Hex | undefined = fa.topUpTxId;
@@ -288,11 +316,19 @@ export async function resumeUpload(
       });
     }
 
-    // Poll until balance clears the bar, with periodic nudges + mempool
-    // recovery. Indefinite by design — banner cancels via `signal`.
-    let lastNudgeAt = Date.now();
+    // Poll until balance clears the (un-buffered) cost bar, with periodic
+    // nudges + mempool recovery. Bounded by `_maxCreditWaitMs` so genuine
+    // underfunding throws (the row stays `uploading`, banner retries) instead
+    // of spinning forever; the banner can also cancel sooner via `signal`.
+    const startedAt = Date.now();
+    let lastNudgeAt = startedAt;
     let mempoolCheckedAt = 0;
-    while (bal.winc < expectedBalanceWinc) {
+    while (bal.winc < costWinc) {
+      if (Date.now() - startedAt >= _maxCreditWaitMs) {
+        throw new Error(
+          "Turbo credit didn't arrive within the time limit — the top-up may still be confirming. Resume again once it lands.",
+        );
+      }
       onPhase?.({
         kind: "creditingWait",
         expectedBalanceWinc,

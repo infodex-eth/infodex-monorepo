@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { Marked, type Tokens } from "marked";
 import DOMPurify from "dompurify";
 import { getLocalMarkdown } from "./content-registry";
 
@@ -30,7 +30,64 @@ DOMPurify.addHook("afterSanitizeAttributes", function (node) {
   }
 });
 
-export function processMarkdown(rawText: string): string {
+/** Escape for both HTML text content and double-quoted attribute values. */
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Image renderer shared by both modes. Supports `![alt|H](url)` where a
+ *  trailing `|<digits>` in the alt is an explicit pixel HEIGHT — width then
+ *  scales to keep aspect ratio (capped to the container by `index.css`). The
+ *  `|H` suffix is anchored at the end so a literal `|` elsewhere in the alt is
+ *  preserved. src/alt/title are HTML-escaped; DOMPurify still sanitizes the
+ *  final `src` against its URI allow-list. */
+function imageRenderer({ href, title, text }: Tokens.Image): string {
+  let alt = text ?? "";
+  let height: string | null = null;
+  const m = alt.match(/\|(\d+)$/);
+  if (m && m.index !== undefined) {
+    height = m[1];
+    alt = alt.slice(0, m.index);
+  }
+  const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+  const heightAttr = height ? ` height="${height}"` : "";
+  return `<img src="${escapeHtml(href ?? "")}" alt="${escapeHtml(alt)}"${titleAttr}${heightAttr}>`;
+}
+
+/** Safe-mode link renderer: render untrusted publisher links as NON-clickable
+ *  `label (url)` plain text instead of an `<a>`. gfm autolinks (where
+ *  `text === href`) collapse to just the URL once. */
+function safeLinkRenderer({ href, text }: Tokens.Link): string {
+  const url = href ?? "";
+  if (text === url) return escapeHtml(url);
+  return `${escapeHtml(text ?? "")} (${escapeHtml(url)})`;
+}
+
+const MARKED_OPTS = { breaks: true, gfm: true } as const;
+
+// Two parser instances sharing the image override. The default (trusted)
+// parser keeps clickable links; the safe parser defangs them to text. Built
+// once at module load.
+const markedDefault = new Marked(MARKED_OPTS);
+markedDefault.use({ renderer: { image: imageRenderer } });
+
+const markedSafe = new Marked(MARKED_OPTS);
+markedSafe.use({ renderer: { image: imageRenderer, link: safeLinkRenderer } });
+
+/** Render markdown to sanitized HTML.
+ *
+ *  `opts.safe` (default false) is for UNTRUSTED publisher content: links are
+ *  rendered as non-clickable `label (url)` text (both `[md](links)` and
+ *  `[[wikilinks]]`), and a `FORBID_TAGS:["a"]` pass unwraps any stray anchor
+ *  (raw HTML in the source) while keeping its text. Trusted local notes use
+ *  the default permissive mode with live links. */
+export function processMarkdown(rawText: string, opts: { safe?: boolean } = {}): string {
+  const safe = opts.safe ?? false;
   let text = rawText;
 
   // 1. Convert Obsidian block ids: "Some text ^12345" -> "Some text <span id="block-12345"></span>"
@@ -40,28 +97,31 @@ export function processMarkdown(rawText: string): string {
   // 2. Convert [[Page#^blockid|Alias]] or [[Page]]
   text = text.replace(/\[\[([^\]]+)\]\]/g, (_match, inner) => {
     const [linkTarget, display] = inner.split("|");
-    let [page, hash] = linkTarget.split("#");
-
-    let cleanHash = hash ? hash.replace("^", "") : "";
-
+    const [page, hash] = linkTarget.split("#");
+    const cleanHash = hash ? hash.replace("^", "") : "";
     const textDisplay = display || linkTarget;
     // Prevents breaking out of the href attribute
     const href = encodeURI(`/notes/${page}`);
 
+    if (safe) {
+      // Untrusted source: emit non-clickable `label (url)` text, never an <a>.
+      return `${textDisplay} (${href})`;
+    }
+
     // Prevents breaking out of the data-block attribute
     const safeHash = cleanHash.replace(/"/g, "&quot;");
-
     // Prefix the target lookup to match our safe block IDs
     const blockAttr = safeHash ? `data-block="block-${safeHash}"` : "";
 
     return `<a href="${href}" data-internal="true" ${blockAttr}>${textDisplay}</a>`;
   });
 
-  const rawHtml = marked.parse(text, { breaks: true, gfm: true }) as string;
+  const rawHtml = (safe ? markedSafe : markedDefault).parse(text) as string;
 
   return DOMPurify.sanitize(rawHtml, {
-    ADD_ATTR: ["data-internal", "data-block", "id"],
+    ADD_ATTR: ["data-internal", "data-block", "id", "width", "height"],
     FORBID_ATTR: ["style"], // Prevent CSS overlay injection (Phishing/UI Redressing)
+    ...(safe ? { FORBID_TAGS: ["a"] } : {}),
   });
 }
 

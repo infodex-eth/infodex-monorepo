@@ -72,8 +72,11 @@ function makeRow(overrides: Partial<PendingUpload> = {}): PendingUpload {
       topUp: {
         to: TURBO_HOSTED,
         value: 100_000_000n,
+        // Buffer = ceil(cost * 1.1). The credit wait exits on `costWinc`; funding
+        // targets the larger `expectedBalanceWinc`.
+        expectedBalanceWinc: 1_100_000n,
+        costWinc: 1_000_000n,
         data: "0x6d656d6f" as Hex,
-        expectedBalanceWinc: 1_000_000n,
       },
       turboTopUpWei: 100_000_000n,
       topUpTxId: "0xdeadbeef" as Hex,
@@ -297,5 +300,96 @@ describe("resumeUpload", () => {
         { burner, chainId: CHAIN_ID, publicClient: makePublicClient() },
       ),
     ).rejects.toThrow(/preflight/);
+  });
+
+  it("skips the fund/poll block when balance is ≥ costWinc but BELOW the buffer (off-by-one fix)", async () => {
+    // The hard-lock regression: a credited balance lands between costWinc
+    // (1_000_000) and the buffered expectedBalanceWinc (1_100_000). The old
+    // code gated on the buffer and hung here; now it proceeds straight to
+    // uploads with no funding/poll at all.
+    vi.mocked(turbo.getBalance).mockResolvedValue({ winc: 1_050_000n });
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({
+      id: "x",
+      winc: "0",
+      dataCaches: [],
+      fastFinalityIndexes: [],
+    });
+
+    const row = makeRow({ burnerAddr: burner.address });
+    await putPendingUpload(row);
+
+    await resumeUpload(
+      { id: row.id },
+      { burner, chainId: CHAIN_ID, publicClient: makePublicClient() },
+    );
+
+    expect(vi.mocked(turbo.submitFundTransaction)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.uploadDataItem)).toHaveBeenCalledTimes(4);
+    expect(await getPendingUploadById(row.id)).toBeUndefined();
+  });
+
+  it("the credit poll exits as soon as balance reaches costWinc (below the buffer)", async () => {
+    // Enter the fund/poll block (first read below cost), then land between
+    // costWinc and the buffer → must exit and upload (old code looped forever).
+    vi.mocked(turbo.getBalance)
+      .mockResolvedValueOnce({ winc: 0n })
+      .mockResolvedValueOnce({ winc: 1_050_000n });
+    vi.mocked(turbo.submitFundTransaction).mockResolvedValue();
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({
+      id: "x",
+      winc: "0",
+      dataCaches: [],
+      fastFinalityIndexes: [],
+    });
+
+    const row = makeRow({ burnerAddr: burner.address });
+    await putPendingUpload(row);
+
+    await resumeUpload(
+      { id: row.id },
+      { burner, chainId: CHAIN_ID, publicClient: makePublicClient() },
+    );
+
+    expect(vi.mocked(turbo.uploadDataItem)).toHaveBeenCalledTimes(4);
+    expect(await getPendingUploadById(row.id)).toBeUndefined();
+  });
+
+  it("back-fills costWinc from expectedBalanceWinc for legacy rows (no costWinc persisted)", async () => {
+    // Legacy row: topUp has expectedBalanceWinc but NO costWinc. readFormArgs
+    // back-fills cost = expectedBalanceWinc*10/11 (= 1_000_000). A balance at
+    // exactly that floor (below the 1_100_000 buffer) still proceeds.
+    vi.mocked(turbo.getBalance).mockResolvedValue({ winc: 1_000_000n });
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({
+      id: "x",
+      winc: "0",
+      dataCaches: [],
+      fastFinalityIndexes: [],
+    });
+
+    const row = makeRow({
+      burnerAddr: burner.address,
+      formArgs: {
+        topUp: {
+          to: TURBO_HOSTED,
+          value: 100_000_000n,
+          data: "0x6d656d6f" as Hex,
+          expectedBalanceWinc: 1_100_000n,
+          // No costWinc — simulates a row persisted before the field existed.
+        },
+        turboTopUpWei: 100_000_000n,
+        topUpTxId: "0xdeadbeef" as Hex,
+        topUpSignedTxBytes: "0x02f8a0" as Hex,
+      },
+    });
+    await putPendingUpload(row);
+
+    await resumeUpload(
+      { id: row.id },
+      { burner, chainId: CHAIN_ID, publicClient: makePublicClient() },
+    );
+
+    expect(vi.mocked(turbo.submitFundTransaction)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.uploadDataItem)).toHaveBeenCalledTimes(4);
+    expect(await getPendingUploadById(row.id)).toBeUndefined();
   });
 });

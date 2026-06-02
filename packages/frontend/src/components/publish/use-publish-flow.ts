@@ -52,6 +52,11 @@ const CREDIT_POLL_INTERVAL_MS = 5_000;
  *  loop itself runs indefinitely (cancelled only by unmount / Reset);
  *  if the user navigates away, the banner picks up. */
 const CREDIT_NUDGE_INTERVAL_MS = 5 * 60 * 1_000;
+/** Hard ceiling on the crediting wait. On genuine underfunding the un-buffered
+ *  cost is never reached; rather than spin forever, bail with a recoverable
+ *  error so the row stays `committed` and the resume banner / "Finish upload"
+ *  can pick it up. The 5-min nudge still fires inside this window. */
+const CREDIT_MAX_WAIT_MS = 10 * 60 * 1_000;
 
 export function usePublishFlow(deps: UsePublishFlowDeps): UsePublishFlow {
   const [phase, setPhase] = useState<PublishPhase>({ kind: "idle" });
@@ -113,9 +118,18 @@ export function usePublishFlow(deps: UsePublishFlowDeps): UsePublishFlow {
         };
         if (preflight.turboTopUpWei !== 0n && target !== 0n) {
           setPhase({ kind: "crediting", expectedBalanceWinc: target });
-          let lastNudgeAt = Date.now();
+          const startedAt = Date.now();
+          let lastNudgeAt = startedAt;
           let credited = false;
           while (!cancelRef.current && !credited) {
+            // Bounded wait: on genuine underfunding the bar is never reached.
+            // Bail with a recoverable error (the row stays `committed`, so the
+            // resume banner / "Finish upload" can retry) rather than hang.
+            if (Date.now() - startedAt >= CREDIT_MAX_WAIT_MS) {
+              throw new Error(
+                "Turbo credit didn't arrive within 10 minutes. Your top-up may still be confirming — resume from the banner or /account once it lands.",
+              );
+            }
             await new Promise((r) => setTimeout(r, CREDIT_POLL_INTERVAL_MS));
             if (cancelRef.current) return;
             if (
@@ -145,7 +159,11 @@ export function usePublishFlow(deps: UsePublishFlowDeps): UsePublishFlow {
                 expectedBalanceWinc: target,
                 currentBalanceWinc: bal.winc,
               });
-              if (bal.winc >= target) credited = true;
+              // Exit on the UN-buffered cost: the credited balance arrives a
+              // few winc short of the buffered `target` (lossy winc→wei→winc),
+              // yet still covers the real cost. Comparing against the buffer
+              // here is what hung uploads at "X/X+1 winc credited".
+              if (bal.winc >= preflight.topUp.costWinc) credited = true;
             } catch {
               // Transient Payment-Service hiccup — keep polling.
               // Hard failures (signing / broadcast) belong to the error

@@ -25,8 +25,13 @@ export {
   readEscrow,
   approveDelivery,
   findMyPurchase,
+  COPY_PURCHASED_EVENT,
+  COPY_PURCHASED_FROM_BLOCK,
 } from "./escrow";
 export type { EscrowData, ApproveDeliveryArgs, MyPurchase } from "./escrow";
+
+export { findMyPurchases } from "./purchases";
+export type { MyPurchaseRow } from "./purchases";
 
 export { usePurchaseFlow } from "./use-purchase-flow";
 export type { BuyerPhase, UsePurchaseFlow } from "./use-purchase-flow";

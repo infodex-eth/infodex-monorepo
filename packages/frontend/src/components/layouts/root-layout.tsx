@@ -11,6 +11,7 @@ import { useEffect, useState } from "preact/hooks";
 import SearchBar from "../search-bar";
 import { featuresFor } from "@/lib/chain-config";
 import { ConnectWallet } from "../wallet/connect-wallet-modal";
+import { PendingUploadsBanner } from "../publish/pending-uploads-banner";
 
 function Logo() {
   return (
@@ -299,7 +300,10 @@ export default function RootLayout({ children }: { children: ComponentChildren }
     <div className="flex flex-col min-h-screen">
       <Header />
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-6 py-4">{children}</main>
+      <main className="flex-1 w-full max-w-7xl mx-auto px-6 py-4">
+        <PendingUploadsBanner />
+        {children}
+      </main>
 
       <Footer />
     </div>

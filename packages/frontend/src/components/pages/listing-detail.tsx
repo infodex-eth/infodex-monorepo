@@ -272,7 +272,7 @@ export default function ListingDetailPage({ params }: Props) {
             </span>
           </div>
         )}
-        {offchainState === "ok" && publicMd !== null && <MarkdownViewer markdown={publicMd} />}
+        {offchainState === "ok" && publicMd !== null && <MarkdownViewer markdown={publicMd} safe />}
       </section>
 
       <footer class="text-sm text-base-content/60">

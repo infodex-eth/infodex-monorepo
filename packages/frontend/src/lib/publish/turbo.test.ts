@@ -31,6 +31,7 @@ import {
   buildTopUpTx,
   getBalance,
   getCost,
+  getFreeUploadLimitBytes,
   getTurboPaymentWallet,
   submitFundTransaction,
   uploadDataItem,
@@ -103,9 +104,31 @@ function installMockSdk(mocks: Mocks) {
   );
 }
 
+/** URL-aware `/info` stub. The upload service advertises the free-tier limit;
+ *  the payment service advertises the hosted wallet. Default free limit is tiny
+ *  (1) so `getCost` bills EVERY item — matching the pre-free-tier behavior the
+ *  SDK-init / gating / sum tests below assert. */
+function stubInfoFetch(freeUploadLimitBytes = 1) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: unknown) => {
+      const url = String(input);
+      const body = url.includes("upload.ardrive.io")
+        ? { freeUploadLimitBytes }
+        : { addresses: { ethereum: TURBO_WALLET } };
+      return { ok: true, json: async () => body } as Response;
+    }),
+  );
+}
+
+beforeEach(() => {
+  stubInfoFetch();
+});
+
 afterEach(() => {
   _resetTurboCachesForTesting();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("buildTopUpTx (byte-for-byte determinism)", () => {
@@ -239,6 +262,67 @@ describe("getCost", () => {
     installMockSdk(mocks);
     const out = await getCost({ items: [], burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
     expect(out.winc).toBe(0n);
+  });
+});
+
+describe("getCost free-tier skip", () => {
+  it("returns 0n with NO SDK call when every item fits the free tier", async () => {
+    stubInfoFetch(107520);
+    const mocks = makeMockSdk({ getUploadCosts: vi.fn().mockResolvedValue([{ winc: "999" }]) });
+    installMockSdk(mocks);
+    const out = await getCost({
+      items: [{ byteCount: 1024 }, { byteCount: 2048 }, { byteCount: 1100 }, { byteCount: 900 }],
+      burnerPrivateKeyHex: BURNER_PK,
+      chainId: sepolia.id,
+    });
+    expect(out.winc).toBe(0n);
+    expect(mocks.getUploadCosts).not.toHaveBeenCalled();
+    expect(mocks.authenticated).not.toHaveBeenCalled();
+  });
+
+  it("bills ONLY the items above the gate (limit − 1024 margin)", async () => {
+    stubInfoFetch(107520);
+    const mocks = makeMockSdk({ getUploadCosts: vi.fn().mockResolvedValue([{ winc: "777" }]) });
+    installMockSdk(mocks);
+    const big = 107520; // > gate (107520 − 1024)
+    const out = await getCost({
+      items: [{ byteCount: 10 }, { byteCount: big }],
+      burnerPrivateKeyHex: BURNER_PK,
+      chainId: sepolia.id,
+    });
+    expect(out.winc).toBe(777n);
+    expect(mocks.getUploadCosts).toHaveBeenCalledWith({ bytes: [big] });
+  });
+
+  it("falls back to a conservative limit when upload /info fails (and does NOT cache it)", async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("upload.ardrive.io")) {
+        return { ok: false, status: 503, json: async () => ({}) } as Response;
+      }
+      return { ok: true, json: async () => ({ addresses: { ethereum: TURBO_WALLET } }) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const mocks = makeMockSdk();
+    installMockSdk(mocks);
+    // 50 KB < fallback gate (100*1024 − 1024) → free.
+    const out = await getCost({
+      items: [{ byteCount: 50_000 }],
+      burnerPrivateKeyHex: BURNER_PK,
+      chainId: sepolia.id,
+    });
+    expect(out.winc).toBe(0n);
+    // The failed /info read is NOT cached → the next getCost re-hits it.
+    await getCost({ items: [{ byteCount: 1 }], burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id });
+    const uploadInfoCalls = fetchMock.mock.calls.filter((c) =>
+      String(c[0]).includes("upload.ardrive.io"),
+    );
+    expect(uploadInfoCalls.length).toBe(2);
+  });
+
+  it("getFreeUploadLimitBytes reads freeUploadLimitBytes from upload /info", async () => {
+    stubInfoFetch(107520);
+    expect(await getFreeUploadLimitBytes({ chainId: sepolia.id })).toBe(107520);
   });
 });
 

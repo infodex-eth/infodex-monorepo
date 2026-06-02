@@ -8,6 +8,7 @@ import {
 import {
   createWalletClient,
   custom,
+  getAddress,
   type WalletClient,
   type Address,
 } from "viem";
@@ -82,17 +83,33 @@ export function WalletProvider({
 
     const handleAccountsChanged = (accounts: unknown) => {
       const list = Array.isArray(accounts) ? (accounts as string[]) : [];
-      const next = list[0]?.toLowerCase() ?? null;
+      const raw = list[0] ?? null;
+      // Canonicalize to EIP-55 so the stored address keeps one consistent
+      // casing app-wide. Previously this stored `.toLowerCase()` while
+      // `connect()`/auto-reconnect store viem's checksummed `getAddresses()`
+      // value, leaving downstream SDKs (the relayer's bundled ethers rejects
+      // mis-checksummed mixed case) to see inconsistent casing. viem's
+      // `getAddress` repairs any valid-hex input to canonical EIP-55.
+      let next: Address | null = null;
+      if (raw) {
+        try {
+          next = getAddress(raw);
+        } catch {
+          next = null; // malformed → fall through to the disconnect branch
+        }
+      }
       if (!next) {
-        // Wallet was disconnected at the provider level.
+        // Wallet was disconnected at the provider level (or returned a
+        // malformed address — treat the same).
         setWallet(null);
         setAddress(null);
         localStorage.removeItem("connectedAddress");
         clearBurnerCaches();
         return;
       }
-      // Same account — nothing to do; provider sometimes re-emits.
-      if (address && next === address.toLowerCase()) return;
+      // Same account — nothing to do; provider sometimes re-emits. Both
+      // sides are canonical EIP-55 now, so a direct compare is correct.
+      if (address && next === address) return;
 
       // Different account: drop all derived material and re-bind the
       // wallet client to the new account. We deliberately clear ALL
@@ -100,14 +117,13 @@ export function WalletProvider({
       // because the previous wallet may have other per-chain caches
       // sitting around from earlier sessions.
       clearBurnerCaches();
-      const nextAddr = next as Address;
       const client = createWalletClient({
         chain: chain,
         transport: custom(provider),
       });
       setWallet(client);
-      setAddress(nextAddr);
-      localStorage.setItem("connectedAddress", nextAddr);
+      setAddress(next);
+      localStorage.setItem("connectedAddress", next);
     };
 
     const handleChainChanged = () => {

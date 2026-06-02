@@ -136,11 +136,18 @@ function pinTurbo({
   );
 }
 
-function pinFetch(walletAddr: Address) {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue({
-    ok: true,
-    json: async () => ({ addresses: { ethereum: walletAddr } }),
-  } as Response);
+function pinFetch(walletAddr: Address, freeUploadLimitBytes = 1) {
+  // URL-aware: the upload service's /info advertises the free-tier limit; the
+  // payment service's /info advertises the hosted wallet. Default free limit is
+  // tiny (1) so the four small ANS-104 items are all billable — preserving the
+  // top-up path the commit tests assert.
+  vi.spyOn(globalThis, "fetch").mockImplementation((async (input: unknown) => {
+    const url = String(input);
+    const body = url.includes("upload.ardrive.io")
+      ? { freeUploadLimitBytes }
+      : { addresses: { ethereum: walletAddr } };
+    return { ok: true, json: async () => body } as Response;
+  }) as unknown as typeof fetch);
 }
 
 function makeRegistry(
@@ -278,6 +285,8 @@ describe("runPreflight", () => {
     expect(fa.turboTopUpWei).toBe(out.turboTopUpWei);
     expect(fa.extraStakeWei).toBe(12345n);
     expect((fa.topUp as { value: bigint }).value).toBe(out.topUp.value);
+    // costWinc travels with the persisted row so M14's credit wait keys on it.
+    expect((fa.topUp as { costWinc: bigint }).costWinc).toBe(out.topUp.costWinc);
   });
 
   it("omits registerSig and flips isFirstListing on already-registered burners", async () => {
@@ -305,6 +314,29 @@ describe("runPreflight", () => {
     // The `data` field is still the deterministic memo prefix (so M12 sees
     // a consistent shape and can decide to skip on `value == 0n`).
     expect(out.topUp.data.startsWith("0x")).toBe(true);
+  });
+
+  it("skips Turbo funding entirely when every data item fits the free tier (sub-limit ⇒ no top-up)", async () => {
+    // Free limit larger than any of the four small ANS-104 items → cost 0 ⇒
+    // expectedBalanceWinc 0 ⇒ turboTopUpWei 0. No funding tx, no credit poll.
+    pinFetch(TURBO_HOSTED, 10_000_000);
+    const out = await runPreflight(makeForm(), makeDeps());
+    expect(out.topUp.costWinc).toBe(0n);
+    expect(out.topUp.expectedBalanceWinc).toBe(0n);
+    expect(out.turboTopUpWei).toBe(0n);
+    expect(out.topUp.value).toBe(0n);
+  });
+
+  it("records the un-buffered costWinc and funds toward the larger buffer (>limit)", async () => {
+    // Tiny free limit → every item billable. cost = sum(bytes)*1; the funded
+    // target is the 1.1× buffer, strictly greater than costWinc — so a credited
+    // balance landing a few winc short of the buffer still clears costWinc.
+    pinFetch(TURBO_HOSTED, 1);
+    pinTurbo({ costWincPerByte: 1n, balanceWinc: "0" });
+    const out = await runPreflight(makeForm(), makeDeps());
+    expect(out.topUp.costWinc).toBeGreaterThan(0n);
+    expect(out.topUp.expectedBalanceWinc).toBeGreaterThan(out.topUp.costWinc);
+    expect(out.turboTopUpWei).toBeGreaterThan(0n);
   });
 
   it("rejects empty title, oversized title, and empty private file", async () => {

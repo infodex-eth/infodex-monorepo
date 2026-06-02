@@ -98,15 +98,19 @@ export interface MyPurchase {
   readonly purchaseBlock: bigint;
 }
 
-const COPY_PURCHASED_EVENT = parseAbiItem(
+/** `CopyPurchased` event. Exported so the B2 multi-listing enumeration
+ *  (`purchases.ts`) reuses the exact ABI item / topic filter rather than
+ *  re-declaring it. */
+export const COPY_PURCHASED_EVENT = parseAbiItem(
   "event CopyPurchased(address indexed buyer, uint64 indexed listingIdx, uint256 escrowId)"
 );
 
 /** Per-chain lower bound for the `CopyPurchased` getLogs scan. The B0 Sepolia
  *  deploy of `FHEListingsGate` landed at block 10_966_036 — a safe floor: the
  *  address filter ignores anything before it, and a later redeploy only widens
- *  an empty prefix. Other chains scan from genesis (buying is Sepolia-only). */
-const COPY_PURCHASED_FROM_BLOCK: Record<number, bigint> = {
+ *  an empty prefix. Other chains scan from genesis (buying is Sepolia-only).
+ *  Exported and shared with `purchases.ts`. */
+export const COPY_PURCHASED_FROM_BLOCK: Record<number, bigint> = {
   11155111: 10_966_036n, // sepolia
 };
 
