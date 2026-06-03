@@ -255,7 +255,7 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
   }
 
   return (
-    <section class="flex flex-col gap-3 p-4 border border-base-300 rounded-box">
+    <section class="flex flex-col gap-3 p-4 border border-base-content/25 rounded-box">
       <h5>Purchase</h5>
       {flow.restoring && (
         <div class="inline-flex items-center gap-2 text-sm text-base-content/60">

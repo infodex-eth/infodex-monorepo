@@ -225,7 +225,7 @@ function PurchasedRow({
   const showDispute = (awaitingDecision && windowOpen) || status >= ESCROW_STATUS.InDispute;
 
   return (
-    <div class="border border-base-300 rounded-box p-3 flex flex-col gap-2">
+    <div class="border border-base-content/25 rounded-box p-3 flex flex-col gap-2">
       <div class="flex items-start justify-between gap-2">
         <div>
           <h5 class="m-0">

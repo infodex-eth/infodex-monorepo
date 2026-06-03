@@ -184,7 +184,7 @@ export default function ListingDetailPage({ params }: Props) {
   return (
     <div class="flex flex-col gap-6">
       <header class="flex flex-col gap-2">
-        <h1 class="m-0 text-3xl font-bold leading-tight">{decodedTitle}</h1>
+        <h3>{decodedTitle}</h3>
         <div class="flex flex-wrap items-center gap-2 text-sm text-base-content/70">
           <span>by</span>
           <Link
@@ -209,7 +209,7 @@ export default function ListingDetailPage({ params }: Props) {
         </div>
       </header>
 
-      <section class="flex flex-wrap items-center gap-4 p-4 border border-base-300 rounded-box">
+      <section class="flex flex-wrap items-center gap-4 p-4 border border-base-content/25 rounded-box">
         <div class="text-3xl font-bold text-success">{formattedPrice}</div>
         <div class="text-sm text-base-content/70">
           {listing.numCopies.toString()} {listing.copies === 0 ? "copy" : "copies"} available
@@ -221,7 +221,7 @@ export default function ListingDetailPage({ params }: Props) {
       </section>
 
       <section
-        class="flex flex-col gap-2 p-4 border border-base-300 rounded-box"
+        class="flex flex-col gap-2 p-4 border border-base-content/25 rounded-box"
         title={`Stake ${stakeEth} ETH covers court ${courtEth} + deterrence ${deterrenceEth}`}
       >
         <div class="flex items-center gap-2">
@@ -259,7 +259,7 @@ export default function ListingDetailPage({ params }: Props) {
       {listingIdx !== null && <BuyPanel listing={listing} listingIdx={listingIdx} />}
 
       <section class="flex flex-col gap-2">
-        <h2 class="m-0 text-xl font-semibold">Public preview</h2>
+        <h2>Description</h2>
         {offchainState === "loading" && (
           <div class="loading loading-spinner" aria-label="loading public content" />
         )}
@@ -274,6 +274,8 @@ export default function ListingDetailPage({ params }: Props) {
         )}
         {offchainState === "ok" && publicMd !== null && <MarkdownViewer markdown={publicMd} safe />}
       </section>
+
+      <hr />
 
       <footer class="text-sm text-base-content/60">
         Manifest:{" "}

@@ -87,7 +87,7 @@ export function ListingCard({ listingIdx, listing, trustValueBps }: ListingCardP
   const overCommitted = isMultiCopy && liveCommitWei > listing.stakedWei;
 
   return (
-    <div class="relative flex flex-col gap-2 p-2 border border-base-300 rounded-box hover:shadow-md transition-all group">
+    <div class="relative flex flex-col gap-2 p-2 border border-base-content/25 rounded-box hover:bg-base-200/50 transition-all group">
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
         {/* Left Side: Main Listing Info */}
         <div class="flex flex-col flex-1 gap-1">
@@ -131,12 +131,12 @@ export function ListingCard({ listingIdx, listing, trustValueBps }: ListingCardP
         </div>
 
         {/* Right Side: Pricing & Inventory & Trust */}
-        <div class="flex flex-row sm:flex-col items-center sm:items-end gap-1 sm:pl-4 sm:border-l sm:border-base-200 w-full sm:w-auto">
+        <div class="flex flex-row sm:flex-col items-center sm:items-end gap-1 sm:pl-4 sm:border-l sm:border-base-content/25 w-full sm:w-auto">
           <div class="text-xl font-bold text-success relative z-10">{formattedPrice}</div>
-          <div class="text-sm sm:hidden text-base-content/60 relative z-10 whitespace-nowrap">
+          <div class="text-sm sm:hidden text-base-content/70 relative z-10 whitespace-nowrap">
             /
           </div>
-          <div class="text-sm text-base-content/60 relative z-10 whitespace-nowrap">
+          <div class="text-sm text-base-content/70 relative z-10 whitespace-nowrap">
             {listing.numCopies.toString()} copies available
           </div>
           <div

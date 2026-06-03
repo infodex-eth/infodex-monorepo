@@ -133,7 +133,7 @@ function TopHeader() {
   const showEthPrice = featuresFor(chain.id).ethUsdFeedAddress !== null;
 
   return (
-    <div className="h-13 bg-base-100 border-b border-base-300 shadow-sm">
+    <div className="h-13 bg-base-100 border-b border-base-content/10 shadow-sm">
       {/* Stats and theme */}
       <div className="max-w-7xl h-full mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-2">
         {/* START */}
@@ -206,7 +206,7 @@ function Header() {
       <TopHeader />
 
       {/* Sticky miscelaneous items */}
-      <header className="sticky h-15 top-0 z-50 bg-base-100 border-b border-base-300 shadow-sm">
+      <header className="sticky h-15 top-0 z-50 bg-base-100 border-b border-base-content/10 shadow-sm">
         <div className="max-w-7xl h-full mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-3">
           {/* START */}
           <div className="flex items-center justify-self-start">

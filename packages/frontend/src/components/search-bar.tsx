@@ -1,5 +1,5 @@
-import { useRef, useEffect, useState } from "preact/hooks"
-import { Link } from "wouter-preact"
+import { useRef, useEffect, useState } from "preact/hooks";
+import { Link } from "wouter-preact";
 
 // Sample data for the tags
 const FRUITS = [
@@ -20,7 +20,7 @@ const FRUITS = [
   "Lemon",
   "Lime",
   "Coconut",
-]
+];
 
 // Sample data for results
 const SAMPLE_RESULTS = [
@@ -33,29 +33,25 @@ const SAMPLE_RESULTS = [
   { id: 7, title: "How to peel a Pineapple", category: "Guide" },
   { id: 8, title: "Best Apple Pie Recipes", category: "Recipe" },
   { id: 9, title: "Order Fresh Bananas", category: "Store" },
-]
+];
 
 export default function SearchBar() {
-  const inputRef = useRef<HTMLInputElement>(null)
-  const [isFocused, setIsFocused] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [isFocused, setIsFocused] = useState(false);
 
   // Keyboard shortcut logic
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "/") {
-        const el = inputRef.current
-        if (!el || el.offsetParent === null) return
+        const el = inputRef.current;
+        if (!el || el.offsetParent === null) return;
 
-        const target = e.target as HTMLElement
+        const target = e.target as HTMLElement;
 
-        if (
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable
-        )
-          return
+        if (target.tagName === "TEXTAREA" || target.isContentEditable) return;
 
         if (target.tagName === "INPUT") {
-          const t = (target as HTMLInputElement).type
+          const t = (target as HTMLInputElement).type;
           const safeTypes = [
             "checkbox",
             "radio",
@@ -65,34 +61,25 @@ export default function SearchBar() {
             "reset",
             "file",
             "color",
-          ]
-          if (!safeTypes.includes(t)) return
+          ];
+          if (!safeTypes.includes(t)) return;
         }
 
-        e.preventDefault()
-        el.focus()
+        e.preventDefault();
+        el.focus();
       }
-    }
+    };
 
-    document.addEventListener("keydown", handleKeyDown)
-    return () =>
-      document.removeEventListener("keydown", handleKeyDown)
-  }, [])
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   return (
     <div className="flex -my-2 items-center justify-self-center ml-auto mr-4 lg:mx-0 lg:w-full relative">
       {/* 1. Mobile View: Square Button Link */}
       <div className="flex lg:hidden ">
-        <Link
-          href="/listings"
-          className="btn btn-sm btn-square btn-primary"
-          aria-label="Search"
-        >
-          <svg
-            className="h-7 w-7 stroke-2"
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
-          >
+        <Link href="/listings" className="btn btn-sm btn-square btn-primary" aria-label="Search">
+          <svg className="h-7 w-7 stroke-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
             <g
               strokeLinejoin="round"
               strokeLinecap="round"
@@ -135,7 +122,7 @@ export default function SearchBar() {
             ref={inputRef}
             type="search"
             className="grow"
-            placeholder="Search for Information You'd Like to Buy"
+            placeholder="What would you like to buy?"
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
           />
@@ -152,9 +139,7 @@ export default function SearchBar() {
             <div className="px-4 pb-4 pt-1 space-y-4 max-h-[60vh] overflow-y-auto overscroll-contain">
               {/* Section A: Selectable Tags */}
               <div className="flex flex-col space-y-2">
-                <span className="footer-title text-sm">
-                  Popular Tags
-                </span>
+                <span className="footer-title text-sm">Popular Tags</span>
                 <div className="flex flex-wrap gap-2">
                   {FRUITS.map((fruit) => (
                     <button
@@ -162,8 +147,7 @@ export default function SearchBar() {
                       className="badge badge-outline hover:badge-accent cursor-pointer transition-colors"
                       onClick={() => {
                         // Handle tag click (e.g., set input value)
-                        if (inputRef.current)
-                          inputRef.current.value = fruit
+                        if (inputRef.current) inputRef.current.value = fruit;
                         // Optional: keep focus or submit
                       }}
                     >
@@ -177,28 +161,19 @@ export default function SearchBar() {
 
               {/* Section B: Search Results */}
               <div className="flex flex-col space-y-2">
-                <span className="footer-title text-sm">
-                  Results
-                </span>
+                <span className="footer-title text-sm">Results</span>
                 <ul className="menu bg-base-100 p-0 [&_li>*]:rounded-btn">
                   {SAMPLE_RESULTS.map((result) => (
                     <li key={result.id}>
-                      <Link
-                        href="#"
-                        className="flex justify-between gap-4"
-                      >
+                      <Link href="#" className="flex justify-between gap-4">
                         <span>{result.title}</span>
-                        <span className="badge badge-ghost badge-sm">
-                          {result.category}
-                        </span>
+                        <span className="badge badge-ghost badge-sm">{result.category}</span>
                       </Link>
                     </li>
                   ))}
                   {/* Empty state fallback */}
                   {SAMPLE_RESULTS.length === 0 && (
-                    <div className="text-sm opacity-60 italic px-2">
-                      No results found
-                    </div>
+                    <div className="text-sm opacity-60 italic px-2">No results found</div>
                   )}
                 </ul>
               </div>
@@ -207,5 +182,5 @@ export default function SearchBar() {
         )}
       </div>
     </div>
-  )
+  );
 }

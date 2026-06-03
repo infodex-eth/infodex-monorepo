@@ -34,8 +34,8 @@ export function PrivateFilePicker({ file, onChange, error }: Props) {
         </span>
       </div>
       <div
-        class={`border border-dashed rounded-box p-4 flex flex-col gap-2${
-          error ? " border-error" : " border-base-300"
+        class={`border border-dashed rounded-box p-4 flex flex-col gap-2 ${
+          error ? "border-error" : "border-base-content/25"
         }`}
       >
         <input

@@ -21,6 +21,11 @@
   --radius-box: 4px;
 }
 
+/* Recolor DaisyUI tabs-lift borders */
+.tabs-lift > .tab {
+  --tab-border-color: --alpha(var(--color-base-content) / 35%);
+}
+
 @layer base {
   /* =============================================
      HEADINGS — Semantic hierarchy (big → small)
@@ -157,6 +162,14 @@
 
   pre {
     @apply bg-base-200 p-3 rounded-lg overflow-auto my-6 text-sm font-mono;
+  }
+
+  /* =============================================
+     DIVIDER
+     ============================================= */
+
+  hr {
+    @apply border-base-content/25;
   }
 
   /* =============================================
