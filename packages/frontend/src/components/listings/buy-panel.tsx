@@ -231,7 +231,7 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
             <span>
               You have an active escrow for this listing (status: {escrowStatusLabel(phase.status)}
               ). Manage it from the{" "}
-              <Link href="/account" class="link">
+              <Link href="/account/purchased" class="link">
                 Purchased tab in your account
               </Link>
               .

@@ -15,15 +15,18 @@ import { PendingUploadsBanner } from "../publish/pending-uploads-banner";
 
 function Logo() {
   return (
-    <Link to="/">
-      <h3 className="nav-link m-0 p-0">InfoDEX</h3>
+    <Link to="/" className={(active) => `nav-link ${active && "text-accent"} hover:text-accent`}>
+      <h3 className="m-0 p-0">InfoDEX</h3>
     </Link>
   );
 }
 
 function Listings() {
   return (
-    <Link to="/listings" className="nav-link hover:text-accent">
+    <Link
+      to="/listings"
+      className={(active) => `nav-link ${active && "text-accent"} hover:text-accent`}
+    >
       <h6>Listings</h6>
     </Link>
   );
@@ -31,7 +34,10 @@ function Listings() {
 
 function Publish() {
   return (
-    <Link to="/publish" className="nav-link hover:text-accent">
+    <Link
+      to="/publish"
+      className={(active) => `nav-link ${active && "text-accent"} hover:text-accent`}
+    >
       <h6>Publish</h6>
     </Link>
   );

@@ -1,13 +1,9 @@
-import { useState } from "preact/hooks";
 import { useWallet } from "../providers/viem-wallet-provider";
-import { MyListingsSection } from "../listings/my-listings-section";
-import { PurchasedListingsSection } from "../listings/purchased-listings-section";
+import type { ComponentChildren } from "preact";
+import { Link } from "wouter-preact";
 
-type Tab = "published" | "purchased";
-
-export default function AccountPage() {
+export default function AccountPageLayout({ children }: { children: ComponentChildren }) {
   const { initializing, isConnected } = useWallet();
-  const [tab, setTab] = useState<Tab>("published");
 
   return (
     <div class="flex flex-col gap-4">
@@ -18,24 +14,23 @@ export default function AccountPage() {
         </p>
       )}
       <div role="tablist" class="tabs tabs-lift">
-        <button
-          type="button"
+        <Link
+          to="/account/published"
           role="tab"
-          class={`tab ${tab === "published" ? "tab-active" : ""}`}
-          onClick={() => setTab("published")}
+          className={(active) => `no-underline tab ${active && "tab-active"}`}
         >
           Published
-        </button>
-        <button
-          type="button"
+        </Link>
+        <Link
+          to="/account/purchased"
           role="tab"
-          class={`tab ${tab === "purchased" ? "tab-active" : ""}`}
-          onClick={() => setTab("purchased")}
+          className={(active) => `no-underline tab ${active && "tab-active"}`}
         >
           Purchased
-        </button>
+        </Link>
       </div>
-      {tab === "published" ? <MyListingsSection /> : <PurchasedListingsSection />}
+
+      {children}
     </div>
   );
 }

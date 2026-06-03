@@ -1,13 +1,15 @@
-import { Route, Router, Switch } from "wouter-preact";
+import { Route, Router, Switch, Redirect } from "wouter-preact";
 import { useStrictHashLocation } from "./lib/hashrouter-path-sanitizer";
 import RootLayout from "./components/layouts/root-layout";
 import HomePage from "./components/pages/home";
-import AccountPage from "./components/pages/account";
+import AccountPageLayout from "./components/pages/account";
 import TypographyPage from "./components/pages/typography";
 import NotePage from "./components/pages/note-page";
 import ListingsPage from "./components/pages/listings";
 import ListingDetailPage from "./components/pages/listing-detail";
 import PublishPage from "./components/pages/publish";
+import { MyListingsSection } from "./components/listings/my-listings-section";
+import { PurchasedListingsSection } from "./components/listings/purchased-listings-section";
 
 export function App() {
   return (
@@ -16,7 +18,16 @@ export function App() {
         <Switch>
           <Route path="/" component={HomePage} />
 
-          <Route path="/account" component={AccountPage} />
+          {/* Matches /account and /account/something, but not /accountABC */}
+          <Route path={/^\/account(?:\/.*)?$/}>
+            <AccountPageLayout>
+              <Switch>
+                <Route path="/account/published" component={MyListingsSection} />
+                <Route path="/account/purchased" component={PurchasedListingsSection} />
+                <Redirect to="/account/published" replace />
+              </Switch>
+            </AccountPageLayout>
+          </Route>
 
           <Route path="/typography" component={TypographyPage} />
 
