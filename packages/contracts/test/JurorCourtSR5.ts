@@ -12,12 +12,15 @@ import { expect } from "chai";
 import { ethers, fhevm } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 import {
+  CourtVoters,
   CreateListingArgs,
   TEST_IV,
   TEST_MANIFEST_ID,
   createListingViaProxy,
   deployBurnerStack,
+  ruleViaCourt,
   setupBurnerProxy,
+  setupCourtVoters,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -64,6 +67,10 @@ type Signers = {
   ai2: HardhatEthersSigner;
   aliceBurner: HardhatEthersSigner;
   bobBurner: HardhatEthersSigner;
+  // M16.0: burner EOAs routing the three v1 jurors' encrypted ballots.
+  adminBurner: HardhatEthersSigner;
+  ai1Burner: HardhatEthersSigner;
+  ai2Burner: HardhatEthersSigner;
 };
 
 async function deployGate(deployer: HardhatEthersSigner) {
@@ -124,6 +131,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
   let aliceProxyAddr: string;
   let bobProxy: BurnerProxy;
   let bobProxyAddr: string;
+  let voters: CourtVoters;
 
   let priceCents: bigint;
   let cc: bigint;
@@ -141,6 +149,9 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       ai2: ethSigners[4],
       aliceBurner: ethSigners[15],
       bobBurner: ethSigners[16],
+      adminBurner: ethSigners[17],
+      ai1Burner: ethSigners[18],
+      ai2Burner: ethSigners[19],
     };
   });
 
@@ -149,9 +160,19 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
     courtAddress = await courtContract.getAddress();
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
-    await courtContract
-      .connect(signers.deployer)
-      .setAIVoters(signers.ai1.address, signers.ai2.address);
+    // M16.0: wire AI voters + stand up the three juror burner proxies so
+    // disputes finalize via the real encrypted-ballot + public-decryption path.
+    voters = await setupCourtVoters(
+      registry,
+      factory,
+      courtContract,
+      signers.deployer,
+      signers.adminBurner,
+      signers.ai1,
+      signers.ai1Burner,
+      signers.ai2,
+      signers.ai2Burner,
+    );
     ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
       registry,
       factory,
@@ -198,27 +219,25 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
     return 0n;
   }
 
-  /// Drive a majority verdict on dispute 0 (admin + ai1 vote `ruling`).
-  /// `ruling` = 1 (seller) or 2 (buyer).
+  /// Drive a majority verdict on dispute `disputeId`: admin + ai1 both vote
+  /// `ruling` (ai2 abstains), then the window closes and anyone finalizes via
+  /// public decryption. `ruling` = 1 (seller) or 2 (buyer). M16.0: the cast +
+  /// finalize replaces the old admin `executeRuling` tally shortcut.
   async function ruleMajority(disputeId: bigint | number, ruling: 1 | 2) {
-    await time.increase(24 * 60 * 60 + 10);
-    if (ruling === 2) {
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(disputeId, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
-    } else {
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(disputeId, 2, 0, [signers.deployer.address, signers.ai1.address], []);
-    }
+    const votes = ruling === 2 ? { admin: 2n, ai1: 2n } : { admin: 1n, ai1: 1n };
+    await ruleViaCourt(courtContract, courtAddress, voters, disputeId, votes, signers.deployer);
   }
 
-  /// Drive a no-majority verdict (1 buyer + 1 seller + 1 abstention).
+  /// Drive a no-majority verdict (1 seller + 1 buyer + 1 abstention).
   async function ruleNoMajority(disputeId: bigint | number) {
-    await time.increase(24 * 60 * 60 + 10);
-    await courtContract
-      .connect(signers.deployer)
-      .executeRuling(disputeId, 1, 1, [signers.deployer.address], [signers.ai1.address]);
+    await ruleViaCourt(
+      courtContract,
+      courtAddress,
+      voters,
+      disputeId,
+      { admin: 1n, ai1: 2n },
+      signers.deployer,
+    );
   }
 
   describe("Eligibility & cost (game-theory.md §Appeals)", () => {

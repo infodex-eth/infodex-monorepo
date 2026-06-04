@@ -9,7 +9,8 @@ import {
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { ContractTransactionResponse, HDNodeWallet, Wallet, Signer } from "ethers";
-import { ethers } from "hardhat";
+import { ethers, fhevm } from "hardhat";
+import { time } from "@nomicfoundation/hardhat-network-helpers";
 
 /// Test helpers shared across `FHEListingsGate.ts` and
 /// `JurorCourtEscrowIntegration.ts` for the M4 burner-routed call shape, and
@@ -93,11 +94,7 @@ export async function setupBurnerProxy(
     .fundAndRegister(burner.address, sig, { value: opts?.fundWei ?? 0n });
   await factory.connect(burner).deployProxy(burner.address);
   const proxyAddr = await factory.predictProxyAddress(burner.address);
-  const proxy = (await ethers.getContractAt(
-    "BurnerProxy",
-    proxyAddr,
-    burner,
-  )) as BurnerProxy;
+  const proxy = (await ethers.getContractAt("BurnerProxy", proxyAddr, burner)) as BurnerProxy;
   return { proxy, proxyAddr };
 }
 
@@ -168,4 +165,137 @@ export async function wireBurnerRegistry(
   const registryAddr = await registry.getAddress();
   await listingsGate.connect(deployer).setBurnerRegistry(registryAddr);
   await jurorCourt.connect(deployer).setBurnerRegistry(registryAddr);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// M16.0 — trustless court finalization helpers.
+//
+// The pre-M16.0 admin shortcut `executeRuling(id, sellerCount, buyerCount,
+// votedSeller[], votedBuyer[])` is gone. Finalization now exercises the real
+// FHE path: jurors cast encrypted ballots → the round's ballots are marked
+// publicly decryptable (all-voted trigger in `castVote`, or the window-close
+// `requestFinalize`) → an off-chain `hre.fhevm.publicDecrypt` yields the
+// KMS-signed cleartexts + proof → anyone calls `finalize`, where
+// `FHE.checkSignatures` is the trust anchor. These helpers keep the (large)
+// number of ported call sites DRY.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// A single v1 juror wired to a burner proxy, so encrypted `castVote` calls
+/// route through `JurorCourt._resolveWallet()` to the juror wallet.
+export type JurorProxy = {
+  proxy: BurnerProxy;
+  proxyAddr: string;
+  burner: HardhatEthersSigner;
+  /// The resolved juror wallet (admin / ai1 / ai2 address) — the canonical
+  /// key into `ballotOf` and the order `finalize` rebuilds handles in.
+  wallet: string;
+};
+
+/// The fixed v1 fast-lane voter set `{admin, ai1, ai2}`, each behind a proxy.
+export type CourtVoters = {
+  admin: JurorProxy;
+  ai1: JurorProxy;
+  ai2: JurorProxy;
+};
+
+/// Wire the AI voter slots on the court and stand up burner proxies for all
+/// three v1 jurors. `admin` must be the court's deployer/admin (its resolved
+/// wallet is `admin.address`). Returns the bundle consumed by `ruleViaCourt`.
+export async function setupCourtVoters(
+  registry: BurnerRegistry,
+  factory: BurnerProxyFactory,
+  court: JurorCourt,
+  admin: HardhatEthersSigner,
+  adminBurner: HardhatEthersSigner,
+  ai1: HardhatEthersSigner,
+  ai1Burner: HardhatEthersSigner,
+  ai2: HardhatEthersSigner,
+  ai2Burner: HardhatEthersSigner,
+): Promise<CourtVoters> {
+  await court.connect(admin).setAIVoters(ai1.address, ai2.address);
+  const a = await setupBurnerProxy(registry, factory, admin, adminBurner);
+  const b = await setupBurnerProxy(registry, factory, ai1, ai1Burner);
+  const c = await setupBurnerProxy(registry, factory, ai2, ai2Burner);
+  return {
+    admin: { ...a, burner: adminBurner, wallet: admin.address },
+    ai1: { ...b, burner: ai1Burner, wallet: ai1.address },
+    ai2: { ...c, burner: ai2Burner, wallet: ai2.address },
+  };
+}
+
+/// Cast one encrypted ballot (1 = seller wins, 2 = buyer wins) through a
+/// juror's proxy. The FHE input is encrypted relative to
+/// `(courtAddress, proxyAddr)` because the proxy is the on-chain `msg.sender`
+/// of `castVote`.
+export async function castVoteViaProxy(
+  court: JurorCourt,
+  courtAddress: string,
+  juror: JurorProxy,
+  disputeId: bigint | number,
+  vote: bigint,
+): Promise<ContractTransactionResponse> {
+  const enc = await fhevm
+    .createEncryptedInput(courtAddress, juror.proxyAddr)
+    .add128(vote)
+    .encrypt();
+  const data = court.interface.encodeFunctionData("castVote", [
+    disputeId,
+    enc.handles[0] as unknown as string,
+    enc.inputProof as unknown as string,
+  ]);
+  return juror.proxy.connect(juror.burner).executeBatch([{ to: courtAddress, value: 0n, data }]);
+}
+
+/// Read the round's three ballot handles in the canonical `{admin, ai1, ai2}`
+/// order, fetch their KMS-signed public decryption, and submit `finalize`
+/// from `from` (any signer — finalization is permissionless). Assumes the
+/// round was already marked decryptable (all-voted trigger or
+/// `requestFinalize`). Returns the (un-awaited) finalize tx so callers can
+/// assert on its events.
+export async function finalizeDispute(
+  court: JurorCourt,
+  voters: CourtVoters,
+  disputeId: bigint | number,
+  from: Signer,
+): Promise<ContractTransactionResponse> {
+  const round = await court.getAppealRound(disputeId);
+  const handles = [
+    await court.ballotOf(disputeId, round, voters.admin.wallet),
+    await court.ballotOf(disputeId, round, voters.ai1.wallet),
+    await court.ballotOf(disputeId, round, voters.ai2.wallet),
+  ];
+  const { abiEncodedClearValues, decryptionProof } = await fhevm.publicDecrypt(handles);
+  return court.connect(from).finalize(disputeId, abiEncodedClearValues, decryptionProof);
+}
+
+/// End-to-end replacement for the old `executeRuling(id, s, b, …)` shortcut.
+/// Casts the given per-juror ballots inside the vote window, then drives the
+/// permissionless finalize path. `votes` maps jurors to 1 (seller) / 2
+/// (buyer); omit a juror to abstain. With fewer than three voters the window
+/// must close first, so the helper time-travels past the 24h deadline and
+/// calls `requestFinalize`; pass `opts.allVoted` when all three vote (the
+/// in-`castVote` trigger already marked the round, so no time-travel). `from`
+/// drives `requestFinalize` + `finalize` — any signer, to exercise
+/// permissionlessness.
+export async function ruleViaCourt(
+  court: JurorCourt,
+  courtAddress: string,
+  voters: CourtVoters,
+  disputeId: bigint | number,
+  votes: { admin?: bigint; ai1?: bigint; ai2?: bigint },
+  from: Signer,
+  opts?: { allVoted?: boolean },
+): Promise<ContractTransactionResponse> {
+  if (votes.admin !== undefined)
+    await castVoteViaProxy(court, courtAddress, voters.admin, disputeId, votes.admin);
+  if (votes.ai1 !== undefined)
+    await castVoteViaProxy(court, courtAddress, voters.ai1, disputeId, votes.ai1);
+  if (votes.ai2 !== undefined)
+    await castVoteViaProxy(court, courtAddress, voters.ai2, disputeId, votes.ai2);
+
+  if (!opts?.allVoted) {
+    await time.increase(24 * 60 * 60 + 10);
+    await court.connect(from).requestFinalize(disputeId);
+  }
+  return finalizeDispute(court, voters, disputeId, from);
 }

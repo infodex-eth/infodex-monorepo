@@ -12,11 +12,13 @@ import { expect } from "chai";
 import { ethers, fhevm } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 import {
+  CourtVoters,
   CreateListingArgs,
   TEST_IV,
   TEST_MANIFEST_ID,
   createListingViaProxy,
   deployBurnerStack,
+  ruleViaCourt,
   setupBurnerProxy,
   wireBurnerRegistry,
 } from "./helpers";
@@ -206,6 +208,31 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
     await courtContract
       .connect(signers.deployer)
       .setAIVoters(signers.ai1.address, signers.ai2.address);
+  }
+
+  /// Assemble the M16.0 `CourtVoters` bundle from the proxies stood up in
+  /// `freshDeploy`. Call after `freshDeploy` + `wireVoters`.
+  function makeVoters(): CourtVoters {
+    return {
+      admin: {
+        proxy: adminProxy,
+        proxyAddr: adminProxyAddr,
+        burner: signers.adminBurner,
+        wallet: signers.deployer.address,
+      },
+      ai1: {
+        proxy: ai1Proxy,
+        proxyAddr: ai1ProxyAddr,
+        burner: signers.ai1Burner,
+        wallet: signers.ai1.address,
+      },
+      ai2: {
+        proxy: ai2Proxy,
+        proxyAddr: ai2ProxyAddr,
+        burner: signers.ai2Burner,
+        wallet: signers.ai2.address,
+      },
+    };
   }
 
   /// Stand up a Small-tier dispute through the gate so SR4 tests have a
@@ -520,20 +547,23 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
     });
   });
 
-  describe("2-of-3 quorum", () => {
+  // M16.0: the tally is now derived from real encrypted ballots + the
+  // permissionless public-decryption `finalize` — the admin `executeRuling`
+  // tally shortcut is gone. Each test casts ballots inside the window, then a
+  // NON-juror (`eve`) drives `requestFinalize` → publicDecrypt → `finalize`,
+  // exercising the trustless path end to end.
+  describe("2-of-3 quorum (public-decryption finalize)", () => {
+    let voters: CourtVoters;
     beforeEach(async () => {
       await freshDeploy();
       await wireVoters();
+      voters = makeVoters();
       await openSmallDispute();
-      // Advance past the vote deadline so executeRuling is callable.
-      await time.increase(24 * 60 * 60 + 10);
     });
 
     it("≥2 same-side (buyer 2, seller 0) → buyer wins (escrow → AwaitingFinalization for SR5 appeal window)", async () => {
       await expect(
-        courtContract
-          .connect(signers.deployer)
-          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]),
+        ruleViaCourt(courtContract, courtAddress, voters, 0, { admin: 2n, ai1: 2n }, signers.eve),
       )
         .to.emit(courtContract, "RulingExecuted")
         .withArgs(0n, 2n, 0n);
@@ -544,33 +574,38 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
     });
 
-    it("≥2 same-side over a single dissenter (buyer 2, seller 1) → buyer wins (AwaitingFinalization)", async () => {
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(
-          0,
-          1,
-          2,
-          [signers.ai2.address],
-          [signers.deployer.address, signers.ai1.address],
-        );
+    it("≥2 same-side over a single dissenter (buyer 2, seller 1) → buyer wins (AwaitingFinalization, all-voted trigger)", async () => {
+      // All three vote → the in-`castVote` trigger marks the round decryptable
+      // with no window wait.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n, ai2: 1n },
+        signers.eve,
+        { allVoted: true },
+      );
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
     });
 
     it("≥2 same-side (seller 2, buyer 0) → seller wins (AwaitingFinalization)", async () => {
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 1n, ai1: 1n },
+        signers.eve,
+      );
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
     });
 
     it("1 buyer + 1 seller + 1 abstention → no-majority (escrow → AwaitingRetrial, emits RetrialTriggered)", async () => {
       await expect(
-        courtContract
-          .connect(signers.deployer)
-          .executeRuling(0, 1, 1, [signers.deployer.address], [signers.ai1.address]),
+        ruleViaCourt(courtContract, courtAddress, voters, 0, { admin: 1n, ai1: 2n }, signers.eve),
       )
         .to.emit(contract, "RetrialTriggered")
         .withArgs(0n, 0n);
@@ -579,9 +614,79 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
     });
 
     it("0 votes → no-majority (escrow → AwaitingRetrial)", async () => {
-      await courtContract.connect(signers.deployer).executeRuling(0, 0, 0, [], []);
+      await ruleViaCourt(courtContract, courtAddress, voters, 0, {}, signers.eve);
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.AwaitingRetrial);
+    });
+  });
+
+  // M16.0 finalize guards & negatives (internal-docs.md §3). Permissionlessness is
+  // already proven by every quorum test above driving the flow from `eve`
+  // (a non-juror); these cover the revert guards.
+  describe("M16.0 finalize guards & negatives", () => {
+    beforeEach(async () => {
+      await freshDeploy();
+      await wireVoters();
+      await openSmallDispute();
+    });
+
+    it("requestFinalize before the window closes (and before all-voted) reverts VotingNotEnded", async () => {
+      // One vote cast, window still open → not yet finalizable.
+      await castVoteViaProxy(
+        courtContract,
+        courtAddress,
+        adminProxy,
+        adminProxyAddr,
+        signers.adminBurner,
+        0,
+        2n,
+      );
+      await expect(
+        courtContract.connect(signers.eve).requestFinalize(0),
+      ).to.be.revertedWithCustomError(courtContract, "VotingNotEnded");
+    });
+
+    it("finalize before the round is marked decryptable reverts NotMarkedForDecryption", async () => {
+      // Votes cast + window closed, but `requestFinalize` not called yet.
+      await castVoteViaProxy(
+        courtContract,
+        courtAddress,
+        adminProxy,
+        adminProxyAddr,
+        signers.adminBurner,
+        0,
+        2n,
+      );
+      await time.increase(24 * 60 * 60 + 10);
+      await expect(
+        courtContract.connect(signers.eve).finalize(0, "0x", "0x"),
+      ).to.be.revertedWithCustomError(courtContract, "NotMarkedForDecryption");
+    });
+
+    it("finalize with forged/empty cleartexts reverts in checkSignatures", async () => {
+      // 2 votes, window closes, ballots marked decryptable — then an
+      // unsigned/empty payload must fail KMS signature verification.
+      await castVoteViaProxy(
+        courtContract,
+        courtAddress,
+        adminProxy,
+        adminProxyAddr,
+        signers.adminBurner,
+        0,
+        2n,
+      );
+      await castVoteViaProxy(
+        courtContract,
+        courtAddress,
+        ai1Proxy,
+        ai1ProxyAddr,
+        signers.ai1Burner,
+        0,
+        2n,
+      );
+      await time.increase(24 * 60 * 60 + 10);
+      await courtContract.connect(signers.eve).requestFinalize(0);
+      await expect(courtContract.connect(signers.eve).finalize(0, "0x", "0x")).to.be.reverted;
     });
   });
 });

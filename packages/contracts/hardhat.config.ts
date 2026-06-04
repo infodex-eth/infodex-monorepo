@@ -53,6 +53,11 @@ const config: HardhatUserConfig = {
     hardhat: {
       accounts: {
         mnemonic: MNEMONIC,
+        // M16.0: 25 (default is 20). The court tests now stand up burner
+        // proxies for the three v1 jurors in addition to the publisher/buyer
+        // burners, so a few suites need signer slots past 19. Bumping the
+        // count only exposes new high indices; addresses 0..19 are unchanged.
+        count: 25,
       },
       chainId: 31337,
     },

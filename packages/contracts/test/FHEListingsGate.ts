@@ -14,14 +14,19 @@ import { expect } from "chai";
 import { ethers, fhevm } from "hardhat";
 import { mine, time } from "@nomicfoundation/hardhat-network-helpers";
 import {
+  CourtVoters,
   CreateListingArgs,
   TEST_IV,
   TEST_MANIFEST_ID,
   ZERO_IV,
   ZERO_MANIFEST_ID,
+  castVoteViaProxy,
   createListingViaProxy,
   deployBurnerStack,
+  finalizeDispute,
+  ruleViaCourt,
   setupBurnerProxy,
+  setupCourtVoters,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -70,6 +75,10 @@ type Signers = {
   aliceBurner: HardhatEthersSigner; // alice's M4 burner EOA
   ai1: HardhatEthersSigner; // SR4 fast-lane voter slot 1
   ai2: HardhatEthersSigner; // SR4 fast-lane voter slot 2
+  // M16.0: burner EOAs routing the three v1 jurors' encrypted ballots.
+  adminBurner: HardhatEthersSigner;
+  ai1Burner: HardhatEthersSigner;
+  ai2Burner: HardhatEthersSigner;
 };
 
 const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
@@ -125,6 +134,8 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
   let contract: FHEListingsGate;
   let courtContract: JurorCourt;
   let contractAddress: string;
+  let courtAddress: string;
+  let voters: CourtVoters;
 
   // Burner stack — fresh per test (registry has process-wide state otherwise).
   let registry: BurnerRegistry;
@@ -144,18 +155,38 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       // 15 is aliceBurner; 17..18 are unused elsewhere.
       ai1: ethSigners[17],
       ai2: ethSigners[18],
+      // M16.0 juror burner EOAs — high slots (20..22) past every fixture in
+      // this file (buyers 0..13, aliceBurner 15, the index-16 "ghost"/bob
+      // burner fixtures, ai1/ai2 17/18). Requires hardhat accounts count ≥ 23.
+      adminBurner: ethSigners[20],
+      ai1Burner: ethSigners[21],
+      ai2Burner: ethSigners[22],
     };
   });
 
   beforeEach(async () => {
-    ({ contract, address: contractAddress, courtContract } = await deploy(signers.deployer));
+    ({
+      contract,
+      address: contractAddress,
+      courtContract,
+      courtAddress,
+    } = await deploy(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
-    // SR4: wire the v1 fast-lane AI voter slots so executeRuling sees a
-    // legitimate 2-of-3 voter set on every test (admin is the deployer).
-    await courtContract
-      .connect(signers.deployer)
-      .setAIVoters(signers.ai1.address, signers.ai2.address);
+    // M16.0: wire the v1 fast-lane AI voters + stand up the three juror burner
+    // proxies so disputes finalize via the real encrypted-ballot + public-
+    // decryption path (admin is the deployer).
+    voters = await setupCourtVoters(
+      registry,
+      factory,
+      courtContract,
+      signers.deployer,
+      signers.adminBurner,
+      signers.ai1,
+      signers.ai1Burner,
+      signers.ai2,
+      signers.ai2Burner,
+    );
     ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
       registry,
       factory,
@@ -630,11 +661,15 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const totalFee = cc + dt;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalFee });
 
-      await time.increase(24 * 60 * 60 + 10);
-      // SR4: 2-of-3 quorum (admin + ai1 both vote for buyer).
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
 
       // SR5: 24h appeal window precedes settlement.
       await time.increase(24 * 60 * 60 + 10);
@@ -676,12 +711,17 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         });
         await contract.connect(signers.bob).buyListing(0n, { value: costWei });
         await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
-        await time.increase(24 * 60 * 60 + 10);
         const feeBefore = await ethers.provider.getBalance(contractAddress);
-        // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
-        await courtContract
-          .connect(signers.deployer)
-          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+        // M16.0: admin + ai1 cast buyer ballots (no gate-balance effect); window
+        // closes; anyone finalizes.
+        await ruleViaCourt(
+          courtContract,
+          courtAddress,
+          voters,
+          0,
+          { admin: 2n, ai1: 2n },
+          signers.deployer,
+        );
         // SR5: defer settlement by 24h appeal window, then finalize.
         await time.increase(24 * 60 * 60 + 10);
         await contract.finalizeIfAppealWindowClosed(0);
@@ -786,18 +826,22 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await contract.connect(b1).raiseDispute(0, CourtTier.Small, { value: cc + dt });
       await contract.connect(b2).raiseDispute(1, CourtTier.Small, { value: cc + dt });
 
-      // Advance past the 24h vote deadline (SR4).
-      await time.increase(24 * 60 * 60 + 10);
+      // M16.0: two concurrent disputes share one vote window, so we can't use
+      // the single-dispute `ruleViaCourt` (it time-travels per call). Cast all
+      // ballots first — dispute 0 buyer-wins (b1), dispute 1 seller-wins (b2).
+      await castVoteViaProxy(courtContract, courtAddress, voters.admin, 0, 2n);
+      await castVoteViaProxy(courtContract, courtAddress, voters.ai1, 0, 2n);
+      await castVoteViaProxy(courtContract, courtAddress, voters.admin, 1, 1n);
+      await castVoteViaProxy(courtContract, courtAddress, voters.ai1, 1, 1n);
 
-      // b1 buyer-wins: SR5 verdict held in AwaitingFinalization. Drain
-      // happens at finalizeIfAppealWindowClosed after the 24h window.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
-      // b2 seller-wins: same deferred-settlement contract.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(1, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+      // Advance past the shared 24h vote deadline, then publicly finalize both.
+      // SR5 verdicts hold in AwaitingFinalization; drain happens at
+      // finalizeIfAppealWindowClosed after the 24h appeal window.
+      await time.increase(24 * 60 * 60 + 10);
+      await courtContract.connect(signers.deployer).requestFinalize(0);
+      await finalizeDispute(courtContract, voters, 0, signers.deployer);
+      await courtContract.connect(signers.deployer).requestFinalize(1);
+      await finalizeDispute(courtContract, voters, 1, signers.deployer);
 
       // 24h appeal window for both verdicts, then finalize both escrows.
       await time.increase(24 * 60 * 60 + 10);
@@ -1276,12 +1320,15 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(24 * 60 * 60 + 10);
-
-      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
 
       // SR5: 24h appeal window precedes settlement.
       await time.increase(24 * 60 * 60 + 10);
@@ -1305,18 +1352,23 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(ai1Pending).to.eq(courtCostWei / 2n);
     });
 
-    it("Only admin can execute ruling", async () => {
+    it("Finalization is permissionless: a non-admin drives the full finalize (M16.0)", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
+      // M16.0 replaced the admin-gated `executeRuling` with the permissionless
+      // public-decryption `finalize`. admin + ai1 cast buyer ballots, then
+      // alice (publisher — neither admin nor a juror) drives requestFinalize →
+      // publicDecrypt → finalize, and the ruling executes.
+      await castVoteViaProxy(courtContract, courtAddress, voters.admin, 0, 2n);
+      await castVoteViaProxy(courtContract, courtAddress, voters.ai1, 0, 2n);
       await time.increase(24 * 60 * 60 + 10);
-
-      await expect(
-        courtContract
-          .connect(signers.alice)
-          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]),
-      ).to.be.revertedWithCustomError(courtContract, "OnlyAdmin");
+      await courtContract.connect(signers.alice).requestFinalize(0);
+      await expect(finalizeDispute(courtContract, voters, 0, signers.alice))
+        .to.emit(courtContract, "RulingExecuted")
+        .withArgs(0n, 2n, 0n);
+      expect(await courtContract.currentRuling(0)).to.eq(2n);
     });
 
     it("OG can withdraw platform fees from dispute deterrence (not from successful sales)", async () => {
@@ -1334,11 +1386,16 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await contract
         .connect(signers.charlie)
         .raiseDispute(1, CourtTier.Small, { value: totalCost });
-      await time.increase(24 * 60 * 60 + 10);
-      // SR4: 2-of-3 quorum — admin + ai1 vote seller.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+      // M16.0: admin + ai1 cast seller ballots; window closes; anyone
+      // finalizes. charlie's dispute on escrow 1 is the first dispute → id 0.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 1n, ai1: 1n },
+        signers.deployer,
+      );
 
       // SR5: 24h appeal window precedes settlement.
       await time.increase(24 * 60 * 60 + 10);
@@ -1412,10 +1469,15 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
-      await time.increase(24 * 60 * 60 + 10);
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
 
       await expect(
         contract.connect(signers.alice).withdrawFromEscrow(),
@@ -1734,16 +1796,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       });
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
-      await time.increase(24 * 60 * 60 + 10);
-      if (ruling === 2) {
-        await courtContract
-          .connect(signers.deployer)
-          .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
-      } else {
-        await courtContract
-          .connect(signers.deployer)
-          .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
-      }
+      // M16.0: admin + ai1 cast ballots for the desired ruling (2 → buyer,
+      // 1 → seller); window closes; anyone finalizes via public decryption.
+      const votes = ruling === 2 ? { admin: 2n, ai1: 2n } : { admin: 1n, ai1: 1n };
+      await ruleViaCourt(courtContract, courtAddress, voters, 0, votes, signers.deployer);
       await time.increase(24 * 60 * 60 + 10);
       return contract.finalizeIfAppealWindowClosed(0);
     }

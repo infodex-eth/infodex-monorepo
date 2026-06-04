@@ -12,12 +12,15 @@ import { expect } from "chai";
 import { ethers } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 import {
+  CourtVoters,
   CreateListingArgs,
   TEST_IV,
   TEST_MANIFEST_ID,
   createListingViaProxy,
   deployBurnerStack,
+  ruleViaCourt,
   setupBurnerProxy,
+  setupCourtVoters,
   wireBurnerRegistry,
 } from "./helpers";
 import { fhevm } from "hardhat";
@@ -47,6 +50,10 @@ type Signers = {
   aliceBurner: HardhatEthersSigner; // alice's M4 burner EOA
   ai1: HardhatEthersSigner; // SR4 fast-lane voter slot 1
   ai2: HardhatEthersSigner; // SR4 fast-lane voter slot 2
+  // M16.0: burner EOAs routing the three v1 jurors' encrypted ballots.
+  adminBurner: HardhatEthersSigner;
+  ai1Burner: HardhatEthersSigner;
+  ai2Burner: HardhatEthersSigner;
 };
 
 const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
@@ -92,6 +99,8 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
   let contract: FHEListingsGate;
   let courtContract: JurorCourt;
   let contractAddress: string;
+  let courtAddress: string;
+  let voters: CourtVoters;
 
   let registry: BurnerRegistry;
   let factory: BurnerProxyFactory;
@@ -110,18 +119,37 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       // SR4 voter slots — past aliceBurner (15) and buyer range.
       ai1: ethSigners[17],
       ai2: ethSigners[18],
+      // M16.0 juror burner EOAs — the only free slots left (14/16/19); this
+      // file's per-test registry makes the Burner.ts 10..14 convention moot.
+      adminBurner: ethSigners[14],
+      ai1Burner: ethSigners[16],
+      ai2Burner: ethSigners[19],
     };
   });
 
   beforeEach(async () => {
-    ({ contract, address: contractAddress, courtContract } = await deploy(signers.deployer));
+    ({
+      contract,
+      address: contractAddress,
+      courtContract,
+      courtAddress,
+    } = await deploy(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
-    // SR4: wire the v1 fast-lane AI voter slots so executeRuling sees a
-    // legitimate 2-of-3 voter set on every test (admin is the deployer).
-    await courtContract
-      .connect(signers.deployer)
-      .setAIVoters(signers.ai1.address, signers.ai2.address);
+    // M16.0: wire the v1 fast-lane AI voters + stand up the three juror burner
+    // proxies so disputes finalize via the real encrypted-ballot + public-
+    // decryption path (admin is the deployer).
+    voters = await setupCourtVoters(
+      registry,
+      factory,
+      courtContract,
+      signers.deployer,
+      signers.adminBurner,
+      signers.ai1,
+      signers.ai1Burner,
+      signers.ai2,
+      signers.ai2Burner,
+    );
     ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
       registry,
       factory,
@@ -322,12 +350,15 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(24 * 60 * 60 + 10);
-
-      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
 
       // SR5: majority verdict holds in `AwaitingFinalization` for 24h. The
       // appeal window must close before settlement applies.
@@ -358,11 +389,15 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(24 * 60 * 60 + 10);
-      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
 
       // SR5 appeal window.
       await time.increase(24 * 60 * 60 + 10);
@@ -394,11 +429,15 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
-      await time.increase(24 * 60 * 60 + 10);
-      // SR4: 2-of-3 quorum — admin + ai1 vote seller.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 2, 0, [signers.deployer.address, signers.ai1.address], []);
+      // M16.0: admin + ai1 cast seller ballots; window closes; anyone finalizes.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 1n, ai1: 1n },
+        signers.deployer,
+      );
 
       // SR5 appeal window.
       await time.increase(24 * 60 * 60 + 10);
@@ -461,11 +500,16 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(10, CourtTier.Small, { value: totalCost });
 
-      await time.increase(24 * 60 * 60 + 10);
-      // SR4: 2-of-3 quorum — admin + ai1 vote buyer.
-      await courtContract
-        .connect(signers.deployer)
-        .executeRuling(0, 0, 2, [], [signers.deployer.address, signers.ai1.address]);
+      // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
+      // Escrow/listing index is 10 but this is the first dispute → disputeId 0.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
 
       // SR5 appeal window.
       await time.increase(24 * 60 * 60 + 10);

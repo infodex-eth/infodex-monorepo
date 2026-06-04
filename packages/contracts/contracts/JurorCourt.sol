@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {IArbitrator} from "./IArbitrator.sol";
 import {IArbitrable} from "./IArbitrable.sol";
-import {FHE, euint128, ebool, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, euint128, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {BurnerProxy} from "./BurnerProxy.sol";
@@ -28,8 +28,10 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         uint256 voteDeadline;
         DisputeStatus status;
         uint256 finalRuling;
-        euint128 sellerVotesEnc;
-        euint128 buyerVotesEnc;
+        // M16.0: the encrypted aggregate counters (`sellerVotesEnc` /
+        // `buyerVotesEnc`) were removed. They could never be decrypted (no
+        // `allowThis` on the running sums) and trustless finalization derives
+        // the tally from the per-juror ballots in `ballotOf` instead.
         uint256 numJurors;
         uint256 votesCast;
         CourtTier tier;
@@ -59,6 +61,24 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         `castVote` resets organically when `appealRound` increments.
     mapping(uint256 disputeId => mapping(uint8 round => mapping(address voter => bool)))
         public hasVoted;
+
+    /// @notice M16.0: per-juror, per-round encrypted ballot. The v1 voter set
+    ///         `{admin, ai1, ai2}` is fixed before any dispute opens, so each
+    ///         round has exactly three slots. Slots are initialised to a
+    ///         trivial encrypted zero (with persistent `allowThis`) at
+    ///         `createDispute` / `appeal` time so a non-voter's slot decodes as
+    ///         "no vote" (0) and every slot is a valid handle to mark publicly
+    ///         decryptable at finalize. `castVote` overwrites the caller's slot
+    ///         with their real ballot (1 = seller, 2 = buyer).
+    mapping(uint256 disputeId => mapping(uint8 round => mapping(address juror => euint128)))
+        public ballotOf;
+
+    /// @notice M16.0: set once the round's three ballots have been marked
+    ///         publicly decryptable (all-voted trigger in `castVote`, or the
+    ///         window-close `requestFinalize`). `finalize` requires it so the
+    ///         KMS-signed tally can only be submitted after the handles are
+    ///         actually decryptable. Round-aware: each appeal round re-arms.
+    mapping(uint256 disputeId => mapping(uint8 round => bool)) public decryptionPending;
 
     /// @notice Registry resolving a burner EOA to the wallet that authorised
     ///         it. M4: `castVote` consults this to identify the underlying
@@ -119,6 +139,17 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     /// @notice Reverted when `setAIVoters` is called with a zero address for
     ///         either voter slot.
     error InvalidAIVoters();
+    /// @notice M16.0: reverted by `createDispute` when the v1 voter set has
+    ///         not been wired yet (`setAIVoters` un-called). The three ballot
+    ///         slots are keyed by `{admin, ai1, ai2}`, so opening a dispute
+    ///         before the voters exist would alias the two unset slots to
+    ///         `address(0)` and break the fixed 3-slot finalize decode.
+    error VotersNotSet();
+    /// @notice M16.0: reverted by `finalize` when the round's ballots have not
+    ///         been marked publicly decryptable yet (neither the all-voted
+    ///         trigger nor `requestFinalize` has run). Submitting a tally
+    ///         before the handles are decryptable is meaningless.
+    error NotMarkedForDecryption();
 
     // B0 court-progress events (B3 reads these for the live dispute/appeal UI).
 
@@ -129,6 +160,12 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     /// @notice A dispute round was tallied. `ruling`: 1 = seller-wins, 2 =
     ///         buyer-wins, 0 = no-majority. `round` is the appeal round decided.
     event RulingExecuted(uint256 indexed disputeID, uint256 ruling, uint8 round);
+    /// @notice M16.0: a round's three ballots are now publicly decryptable, so
+    ///         anyone can fetch the KMS-signed public decryption and call
+    ///         `finalize`. Emitted by the all-voted trigger in `castVote` and
+    ///         by the window-close `requestFinalize`. A keeper / the frontend
+    ///         watches this to drive permissionless finalization.
+    event FinalizationReady(uint256 indexed disputeID, uint8 round);
 
     constructor() {
         admin = msg.sender;
@@ -184,11 +221,15 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         bytes calldata _extraData
     ) external payable override returns (uint256 disputeID) {
         // SR4: decode the (courtCostWei, tier) bundle and reject non-Small
-        // tiers at the door so a downstream `executeRuling` never operates on
-        // a tier the v1 quorum can't service. SR5: also seal courtCostWei
-        // onto the Dispute so `appealCost` is self-contained.
+        // tiers at the door so finalization never operates on a tier the v1
+        // quorum can't service. SR5: also seal courtCostWei onto the Dispute
+        // so `appealCost` is self-contained.
         (uint256 courtCostWei, CourtTier tier) = abi.decode(_extraData, (uint256, CourtTier));
         if (tier != CourtTier.Small) revert UnsupportedTierInV1();
+        // M16.0: the fixed 3-slot ballot design keys on `{admin, ai1, ai2}`.
+        // Refuse to open a dispute until both AI voters are wired, otherwise
+        // the two unset slots would alias to `address(0)`.
+        if (ai1 == address(0) || ai2 == address(0)) revert VotersNotSet();
 
         disputeID = nextDisputeId++;
         Dispute storage d = disputes[disputeID];
@@ -201,9 +242,9 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         d.tier = tier;
         d.snapshotCourtCostWei = uint128(courtCostWei);
 
-        // Initialize encrypted vote counters to 0
-        d.sellerVotesEnc = FHE.asEuint128(0);
-        d.buyerVotesEnc = FHE.asEuint128(0);
+        // M16.0: seed the round-0 ballots with trivial encrypted zeros so
+        // every slot is a valid, contract-owned handle at finalize.
+        _initBallots(disputeID, 0);
 
         emit DisputeCreation(disputeID, IArbitrable(msg.sender));
     }
@@ -227,34 +268,30 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         if (block.timestamp > d.voteDeadline) revert VotingEnded();
         if (d.status != DisputeStatus.Waiting) revert NotInVotingPhase();
 
-        hasVoted[disputeID][d.appealRound][wallet] = true;
-        emit JurorVoted(disputeID, wallet, d.appealRound);
+        uint8 round = d.appealRound;
+        hasVoted[disputeID][round][wallet] = true;
+        emit JurorVoted(disputeID, wallet, round);
 
-        // FHE Vote Casting
-        // Vote = 1 (Seller Wins), Vote = 2 (Buyer Wins)
+        // FHE vote: 1 = seller wins, 2 = buyer wins. M16.0 stores the ballot
+        // per-juror instead of folding it into an (undecryptable) aggregate.
         euint128 encryptedVote = FHE.fromExternal(inputKeyCt, inputProof);
 
-        // Ensure standard FHE capability scoping
+        // Persist the ballot and scope its ACL: `allowThis` so the contract
+        // can mark it publicly decryptable at finalize; `allow(_, wallet)` so
+        // the juror can verify their own vote on any device the wallet signs
+        // from (M4).
+        ballotOf[disputeID][round][wallet] = encryptedVote;
         FHE.allowThis(encryptedVote);
-        // M4: grant ACL to the resolved juror wallet so the juror can verify
-        // their own vote on any device the wallet signs from.
         FHE.allow(encryptedVote, wallet);
 
-        // FHE.eq returns ebool
-        ebool isSeller = FHE.eq(encryptedVote, FHE.asEuint128(1));
-        ebool isBuyer = FHE.eq(encryptedVote, FHE.asEuint128(2));
-
-        // Add to respective counters
-        d.sellerVotesEnc = FHE.add(
-            d.sellerVotesEnc,
-            FHE.select(isSeller, FHE.asEuint128(1), FHE.asEuint128(0))
-        );
-        d.buyerVotesEnc = FHE.add(
-            d.buyerVotesEnc,
-            FHE.select(isBuyer, FHE.asEuint128(1), FHE.asEuint128(0))
-        );
-
         d.votesCast += 1;
+
+        // Early trigger: once all three v1 jurors have voted, mark the round
+        // decryptable in this same tx so finalization need not wait for the
+        // window to close.
+        if (d.votesCast == 3) {
+            _markDecryptable(disputeID, round);
+        }
     }
 
     /// @notice Resolve the wallet that owns the burner controlling
@@ -270,59 +307,144 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         if (wallet == address(0)) revert BurnerNotRegistered();
     }
 
-    // After the deadline, compute the result.
-    // In a fully developed fhevm@0.4+ project this uses Gateway decryption callbacks.
-    function executeRuling(
-        uint256 disputeID,
-        uint256 _decryptedSellerVotes,
-        uint256 _decryptedBuyerVotes,
-        address[] calldata _votedSeller,
-        address[] calldata _votedBuyer
-    ) external {
-        // Protect callback
-        if (msg.sender != admin) revert OnlyAdmin();
+    /// @notice M16.0: initialise a round's three ballot slots to DISTINCT
+    ///         "no vote" placeholders with persistent contract ACL. Called for
+    ///         round 0 at `createDispute` and for each new round at `appeal`.
+    ///         A juror who never votes keeps their placeholder, which tallies
+    ///         as an abstention.
+    /// @dev    The placeholders MUST be distinct per slot: FHEVM derives a
+    ///         trivial ciphertext's handle deterministically from its
+    ///         plaintext, and public decryption rejects a handle list that
+    ///         contains duplicates. A shared zero would hand `finalize` three
+    ///         identical handles whenever ≥2 jurors abstain (e.g. a 0-vote
+    ///         dispute), failing KMS verification. We use a high reserved band
+    ///         (`type(uint128).max - slot`): never equal to a real ballot
+    ///         value (1 = seller / 2 = buyer), and a real ballot is an input
+    ///         ciphertext so it never collides with a trivial placeholder by
+    ///         handle either.
+    function _initBallots(uint256 disputeID, uint8 round) internal {
+        ballotOf[disputeID][round][admin] = _noVoteBallot(0);
+        ballotOf[disputeID][round][ai1] = _noVoteBallot(1);
+        ballotOf[disputeID][round][ai2] = _noVoteBallot(2);
+    }
 
+    /// @notice M16.0: build a distinct, contract-owned "no vote" placeholder
+    ///         ballot for slot `slot` (0/1/2). See `_initBallots` for why the
+    ///         per-slot offset is required.
+    function _noVoteBallot(uint128 slot) internal returns (euint128 placeholder) {
+        placeholder = FHE.asEuint128(type(uint128).max - slot);
+        FHE.allowThis(placeholder);
+    }
+
+    /// @notice M16.0: mark the round's three ballots publicly decryptable and
+    ///         flag the round ready for `finalize`. Idempotent — invoked by the
+    ///         all-voted trigger in `castVote` and (defensively re-invoked) by
+    ///         the window-close `requestFinalize`.
+    function _markDecryptable(uint256 disputeID, uint8 round) internal {
+        FHE.makePubliclyDecryptable(ballotOf[disputeID][round][admin]);
+        FHE.makePubliclyDecryptable(ballotOf[disputeID][round][ai1]);
+        FHE.makePubliclyDecryptable(ballotOf[disputeID][round][ai2]);
+        decryptionPending[disputeID][round] = true;
+        emit FinalizationReady(disputeID, round);
+    }
+
+    /// @notice M16.0 (permissionless): when the vote window has closed without
+    ///         all three jurors voting, anyone may mark the round's ballots
+    ///         publicly decryptable so `finalize` can proceed. The all-voted
+    ///         path already marks inside `castVote`; this is the window-close
+    ///         path. Re-marking an already-marked round is a harmless no-op.
+    /// @param disputeID The dispute whose current round is being finalised.
+    function requestFinalize(uint256 disputeID) external {
         Dispute storage d = disputes[disputeID];
         if (d.status != DisputeStatus.Waiting) revert AlreadyResolved();
         if (block.timestamp <= d.voteDeadline) revert VotingNotEnded();
+        _markDecryptable(disputeID, d.appealRound);
+    }
 
-        d.status = DisputeStatus.Solved;
+    /// @notice M16.0 (permissionless) — replaces the admin-gated
+    ///         `executeRuling`. Submits the KMS-signed public decryption of the
+    ///         round's three ballots; `FHE.checkSignatures` is the trust anchor
+    ///         that replaces `msg.sender == admin`. Applies the unchanged 2-of-3
+    ///         quorum and fires the `rule()` callback. The installed Zama FHE
+    ///         Solidity lib (v0.11.1) exposes no on-chain decryption oracle, so
+    ///         the off-chain `publicDecrypt` + on-chain signature check is the
+    ///         only trustless decryption model available.
+    /// @param disputeID       The dispute being finalised (its current round).
+    /// @param cleartexts      ABI-encoded `(uint256,uint256,uint256)` — the
+    ///                        decrypted ballots for `{admin, ai1, ai2}` in that
+    ///                        fixed order.
+    /// @param decryptionProof The KMS public-decryption proof over the ordered
+    ///                        ballot handle list.
+    function finalize(
+        uint256 disputeID,
+        bytes calldata cleartexts,
+        bytes calldata decryptionProof
+    ) external nonReentrant {
+        Dispute storage d = disputes[disputeID];
+        if (d.status != DisputeStatus.Waiting) revert AlreadyResolved();
+        uint8 round = d.appealRound;
+        if (!decryptionPending[disputeID][round]) revert NotMarkedForDecryption();
 
-        // SR4: 2-of-3 quorum (v1-specific). game-theory.md §"Court tiers":
-        // a ruling is decided when ≥2 voters agree on the same side; any
-        // other outcome — split or abstentions that prevent 2 same-side
-        // votes — lands as no-majority (`_ruling = 0`), which routes the
-        // escrow into `AwaitingRetrial` so SR5's appeal path can pick it up.
-        // Medium/Large tiers derive their threshold from juror count in
-        // M19+; v1 only services `Small`, so a literal `>= 2` is correct.
+        // Rebuild the ordered handle list and verify the KMS signatures over
+        // the supplied cleartexts. Reverts on any non-KMS-signed payload —
+        // this is what makes finalization trustless rather than admin-gated.
+        bytes32[] memory handles = new bytes32[](3);
+        handles[0] = euint128.unwrap(ballotOf[disputeID][round][admin]);
+        handles[1] = euint128.unwrap(ballotOf[disputeID][round][ai1]);
+        handles[2] = euint128.unwrap(ballotOf[disputeID][round][ai2]);
+        FHE.checkSignatures(handles, cleartexts, decryptionProof);
+
+        // Fixed 3-tuple decode — the static decode the 3-slot design buys us.
+        (uint256 vAdmin, uint256 vAi1, uint256 vAi2) = abi.decode(
+            cleartexts,
+            (uint256, uint256, uint256)
+        );
+
+        // SR4 2-of-3 quorum (unchanged from executeRuling): a side wins on ≥2
+        // same-side ballots; anything else (split, abstentions, or a ballot
+        // that is neither 1 nor 2) is no-majority (`_ruling = 0`), routing the
+        // escrow into `AwaitingRetrial` for SR5's appeal path. Medium/Large
+        // tiers derive their threshold from juror count in M19+; v1 only
+        // services `Small`, so a literal `>= 2` is correct.
+        uint256 sellerVotes = (vAdmin == 1 ? 1 : 0) + (vAi1 == 1 ? 1 : 0) + (vAi2 == 1 ? 1 : 0);
+        uint256 buyerVotes = (vAdmin == 2 ? 1 : 0) + (vAi1 == 2 ? 1 : 0) + (vAi2 == 2 ? 1 : 0);
+
         uint256 winningRuling;
-        if (_decryptedSellerVotes >= 2) {
+        if (sellerVotes >= 2) {
             winningRuling = 1; // Seller
-        } else if (_decryptedBuyerVotes >= 2) {
+        } else if (buyerVotes >= 2) {
             winningRuling = 2; // Buyer
         } else {
             winningRuling = 0; // No majority
         }
 
+        d.status = DisputeStatus.Solved;
         d.finalRuling = winningRuling;
 
-        // SR5: store juror payout data round-indexed so `getJurorPayoutData`
-        // returns the final round's majority/minority after appeals (earlier
-        // rounds' voters don't leak into the appealed-round payout).
-        uint8 round = d.appealRound;
-        for (uint i = 0; i < _votedSeller.length; i++) {
-            disputeJurors[disputeID][round][_votedSeller[i]] = 1;
-            disputeVoters[disputeID][round].push(_votedSeller[i]);
-        }
-        for (uint i = 0; i < _votedBuyer.length; i++) {
-            disputeJurors[disputeID][round][_votedBuyer[i]] = 2;
-            disputeVoters[disputeID][round].push(_votedBuyer[i]);
-        }
+        // SR5: record the per-juror payout directions round-indexed (replacing
+        // the admin-supplied votedSeller[]/votedBuyer[] arrays) so
+        // `getJurorPayoutData` is unchanged downstream.
+        _recordVoter(disputeID, round, admin, vAdmin);
+        _recordVoter(disputeID, round, ai1, vAi1);
+        _recordVoter(disputeID, round, ai2, vAi2);
 
         emit RulingExecuted(disputeID, winningRuling, round);
 
-        // Callback to Escrow
+        // Callback to Escrow — verbatim from the old executeRuling. Only the
+        // authorization changed (KMS signature, not admin), not what `rule()`
+        // receives.
         d.arbitrable.rule(disputeID, winningRuling);
+    }
+
+    /// @notice M16.0 helper: record a decoded ballot direction into the
+    ///         round-indexed payout ledgers iff it is a real vote (1 = seller,
+    ///         2 = buyer). Abstentions / malformed ballots (anything else) are
+    ///         skipped, mirroring the old executeRuling which only pushed the
+    ///         explicit `votedSeller[]` / `votedBuyer[]` entries.
+    function _recordVoter(uint256 disputeID, uint8 round, address juror, uint256 vote) internal {
+        if (vote != 1 && vote != 2) return;
+        disputeJurors[disputeID][round][juror] = vote;
+        disputeVoters[disputeID][round].push(juror);
     }
 
     mapping(uint256 disputeId => mapping(uint8 round => mapping(address voter => uint256 side)))
@@ -382,8 +504,10 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         d.finalRuling = 0;
         d.voteDeadline = block.timestamp + 24 hours;
         d.votesCast = 0;
-        d.sellerVotesEnc = FHE.asEuint128(0);
-        d.buyerVotesEnc = FHE.asEuint128(0);
+        // M16.0: arm a fresh set of round ballots. The prior round's slots and
+        // `decryptionPending` flag remain in storage but are never read again —
+        // every ballot/tally read keys on the current `appealRound`.
+        _initBallots(_disputeID, d.appealRound);
 
         emit AppealDecision(_disputeID, d.arbitrable);
     }
