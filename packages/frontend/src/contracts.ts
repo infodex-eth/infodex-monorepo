@@ -394,10 +394,36 @@ export const BurnerRegistry = {
 } as const;
 
 export const FHEListingsGate = {
-  address: "0x2832b6F6C5f1f566d507a63308E4DE558Dd7061D",
+  address: "0x1E3D0c0e3eD17BE662237c5230ba5F37f65305db",
   abi: [
   {
-    "inputs": [],
+    "inputs": [
+      {
+        "internalType": "uint64",
+        "name": "_disputeWindow",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint48",
+        "name": "_appealWindow",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint64",
+        "name": "_safeFinalityBlocks",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint64",
+        "name": "_hardFinalityBlocks",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint256",
+        "name": "_ethPriceUsd8Dec",
+        "type": "uint256"
+      }
+    ],
     "stateMutability": "nonpayable",
     "type": "constructor"
   },
@@ -1242,6 +1268,19 @@ export const FHEListingsGate = {
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "appealWindow",
+    "outputs": [
+      {
+        "internalType": "uint48",
+        "name": "",
+        "type": "uint48"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "uint256",
@@ -1446,6 +1485,32 @@ export const FHEListingsGate = {
       {
         "internalType": "uint256",
         "name": "escrowId",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "disputeWindow",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "ethPriceUsd8Dec",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
         "type": "uint256"
       }
     ],
@@ -1837,6 +1902,19 @@ export const FHEListingsGate = {
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "hardFinalityBlocks",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "uint256",
@@ -1993,6 +2071,19 @@ export const FHEListingsGate = {
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "safeFinalityBlocks",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "address",
@@ -2014,6 +2105,19 @@ export const FHEListingsGate = {
       }
     ],
     "name": "setBurnerRegistry",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "_ethPriceUsd8Dec",
+        "type": "uint256"
+      }
+    ],
+    "name": "setEthPriceUsd",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2073,10 +2177,16 @@ export const FHEListingsGate = {
 } as const;
 
 export const JurorCourt = {
-  address: "0x57F228841b471b224150b9Cf602Af4595C24456F",
+  address: "0x9FFda13b61634d3B965b4Fa807424c32fA96D131",
   abi: [
   {
-    "inputs": [],
+    "inputs": [
+      {
+        "internalType": "uint64",
+        "name": "_voteWindow",
+        "type": "uint64"
+      }
+    ],
     "stateMutability": "nonpayable",
     "type": "constructor"
   },
@@ -2117,12 +2227,22 @@ export const JurorCourt = {
   },
   {
     "inputs": [],
+    "name": "InvalidKMSSignatures",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "NotAuthorizedVoter",
     "type": "error"
   },
   {
     "inputs": [],
     "name": "NotInVotingPhase",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NotMarkedForDecryption",
     "type": "error"
   },
   {
@@ -2169,6 +2289,11 @@ export const JurorCourt = {
   {
     "inputs": [],
     "name": "VotersAlreadySet",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "VotersNotSet",
     "type": "error"
   },
   {
@@ -2253,6 +2378,25 @@ export const JurorCourt = {
         "type": "uint256"
       },
       {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "round",
+        "type": "uint8"
+      }
+    ],
+    "name": "FinalizationReady",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "disputeID",
+        "type": "uint256"
+      },
+      {
         "indexed": true,
         "internalType": "address",
         "name": "juror",
@@ -2266,6 +2410,25 @@ export const JurorCourt = {
       }
     ],
     "name": "JurorVoted",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "bytes32[]",
+        "name": "handlesList",
+        "type": "bytes32[]"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes",
+        "name": "abiEncodedCleartexts",
+        "type": "bytes"
+      }
+    ],
+    "name": "PublicDecryptionVerified",
     "type": "event"
   },
   {
@@ -2394,6 +2557,35 @@ export const JurorCourt = {
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "round",
+        "type": "uint8"
+      },
+      {
+        "internalType": "address",
+        "name": "juror",
+        "type": "address"
+      }
+    ],
+    "name": "ballotOf",
+    "outputs": [
+      {
+        "internalType": "euint128",
+        "name": "",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "burnerRegistry",
     "outputs": [
@@ -2480,6 +2672,30 @@ export const JurorCourt = {
         "internalType": "uint256",
         "name": "ruling",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "round",
+        "type": "uint8"
+      }
+    ],
+    "name": "decryptionPending",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
       }
     ],
     "stateMutability": "view",
@@ -2603,16 +2819,6 @@ export const JurorCourt = {
         "type": "uint256"
       },
       {
-        "internalType": "euint128",
-        "name": "sellerVotesEnc",
-        "type": "bytes32"
-      },
-      {
-        "internalType": "euint128",
-        "name": "buyerVotesEnc",
-        "type": "bytes32"
-      },
-      {
         "internalType": "uint256",
         "name": "numJurors",
         "type": "uint256"
@@ -2649,27 +2855,17 @@ export const JurorCourt = {
         "type": "uint256"
       },
       {
-        "internalType": "uint256",
-        "name": "_decryptedSellerVotes",
-        "type": "uint256"
+        "internalType": "bytes",
+        "name": "cleartexts",
+        "type": "bytes"
       },
       {
-        "internalType": "uint256",
-        "name": "_decryptedBuyerVotes",
-        "type": "uint256"
-      },
-      {
-        "internalType": "address[]",
-        "name": "_votedSeller",
-        "type": "address[]"
-      },
-      {
-        "internalType": "address[]",
-        "name": "_votedBuyer",
-        "type": "address[]"
+        "internalType": "bytes",
+        "name": "decryptionProof",
+        "type": "bytes"
       }
     ],
-    "name": "executeRuling",
+    "name": "finalize",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2786,6 +2982,19 @@ export const JurorCourt = {
   {
     "inputs": [
       {
+        "internalType": "uint256",
+        "name": "disputeID",
+        "type": "uint256"
+      }
+    ],
+    "name": "requestFinalize",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "address",
         "name": "_ai1",
         "type": "address"
@@ -2812,6 +3021,19 @@ export const JurorCourt = {
     "name": "setBurnerRegistry",
     "outputs": [],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "voteWindow",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   }
 ] as const,

@@ -6,9 +6,21 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   const { deployer } = await hre.getNamedAccounts();
   const { deploy, get } = hre.deployments;
 
+  // M16.1: court windows / finality block-deltas / ETH price are now
+  // constructor-configured. Defaults reproduce production values (24h windows,
+  // +4/+64 finality, 2000 USD/ETH); the short-window e2e Sepolia stack
+  // overrides them via env (e.g. VOTE_WINDOW_SECONDS=30 ... SAFE_FINALITY_BLOCKS=2).
+  const voteWindow = process.env.VOTE_WINDOW_SECONDS ?? 86400;
+  const disputeWindow = process.env.DISPUTE_WINDOW_SECONDS ?? 86400;
+  const appealWindow = process.env.APPEAL_WINDOW_SECONDS ?? 86400;
+  const safeFinalityBlocks = process.env.SAFE_FINALITY_BLOCKS ?? 4;
+  const hardFinalityBlocks = process.env.HARD_FINALITY_BLOCKS ?? 64;
+  const ethPriceUsd8Dec = process.env.ETH_PRICE_USD_8DEC ?? "200000000000"; // 2000_00000000
+
   // Deploy JurorCourt
   const deployedJurorCourt = await deploy("JurorCourt", {
     from: deployer,
+    args: [voteWindow],
     log: true,
   });
   console.log(`JurorCourt contract: `, deployedJurorCourt.address);
@@ -16,6 +28,7 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   // Deploy FHEListingsGate
   const deployedFHEListingsGate = await deploy("FHEListingsGate", {
     from: deployer,
+    args: [disputeWindow, appealWindow, safeFinalityBlocks, hardFinalityBlocks, ethPriceUsd8Dec],
     log: true,
   });
   console.log(`FHEListingsGate contract: `, deployedFHEListingsGate.address);

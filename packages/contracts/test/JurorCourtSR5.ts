@@ -14,8 +14,10 @@ import { time } from "@nomicfoundation/hardhat-network-helpers";
 import {
   CourtVoters,
   CreateListingArgs,
+  GATE_CTOR_ARGS,
   TEST_IV,
   TEST_MANIFEST_ID,
+  TEST_WINDOWS,
   createListingViaProxy,
   deployBurnerStack,
   ruleViaCourt,
@@ -78,13 +80,13 @@ async function deployGate(deployer: HardhatEthersSigner) {
     "FHEListingsGate",
     deployer,
   )) as FHEListingsGate__factory;
-  const contract = (await factory.deploy()) as FHEListingsGate;
+  const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(
     "JurorCourt",
     deployer,
   )) as JurorCourt__factory;
-  const courtContract = (await courtFactory.deploy()) as JurorCourt;
+  const courtContract = (await courtFactory.deploy(TEST_WINDOWS.voteWindow)) as JurorCourt;
 
   await contract.setArbitrator(await courtContract.getAddress());
 

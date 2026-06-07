@@ -134,6 +134,37 @@ export const TEST_MANIFEST_ID: string =
 export const ZERO_MANIFEST_ID: string =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
 
+/// M16.1: the court-window / finality / ETH-price constructor args, threaded
+/// into every `JurorCourt` + `FHEListingsGate` deploy across the suites. Held
+/// at the PRODUCTION defaults (24h windows, +4/+64 finality, 2000 USD/ETH) so
+/// the time-travelling tests stay behaviourally identical — the existing
+/// `time.increase(24h)` calls still land past these deadlines. The
+/// short-window stack used for live e2e on Sepolia is a deploy-time override
+/// only; unit tests never need it.
+export const TEST_WINDOWS = {
+  /// JurorCourt `voteWindow` (per-round, seconds).
+  voteWindow: 24 * 60 * 60,
+  /// Gate `disputeWindow` → `EscrowLib.createEscrow` disputeDeadline.
+  disputeWindow: 24 * 60 * 60,
+  /// Gate `appealWindow` → `EscrowLib.resolveDispute` retrialDeadline.
+  appealWindow: 24 * 60 * 60,
+  /// Gate SafeFinality block-delta (`allowBuyerToAccess`).
+  safeFinalityBlocks: 4,
+  /// Gate HardFinality block-delta (`allowBuyerToAccess`).
+  hardFinalityBlocks: 64,
+  /// Gate `ethPriceUsd8Dec` (8-decimal USD price of 1 ETH = 2000_00000000).
+  ethPriceUsd8Dec: 2000_00000000n,
+} as const;
+
+/// Spread into a `FHEListingsGate` deploy: the 5 constructor args in order.
+export const GATE_CTOR_ARGS = [
+  TEST_WINDOWS.disputeWindow,
+  TEST_WINDOWS.appealWindow,
+  TEST_WINDOWS.safeFinalityBlocks,
+  TEST_WINDOWS.hardFinalityBlocks,
+  TEST_WINDOWS.ethPriceUsd8Dec,
+] as const;
+
 /// Route a `createListing` call through `proxy.executeBatch` — the only
 /// shape `FHEListingsGate` accepts after M4. Any ETH supplied through
 /// `opts.value` is forwarded as `msg.value` to `createListing` (and the
@@ -294,7 +325,7 @@ export async function ruleViaCourt(
     await castVoteViaProxy(court, courtAddress, voters.ai2, disputeId, votes.ai2);
 
   if (!opts?.allVoted) {
-    await time.increase(24 * 60 * 60 + 10);
+    await time.increase(TEST_WINDOWS.voteWindow + 10);
     await court.connect(from).requestFinalize(disputeId);
   }
   return finalizeDispute(court, voters, disputeId, from);

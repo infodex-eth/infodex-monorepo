@@ -158,18 +158,21 @@ library EscrowLib {
     }
 
     // SR5: arbitrator callback transitions status into a holding state for the
-    // 24h appeal window. No funds move and no reputation flips here —
+    // appeal window. No funds move and no reputation flips here —
     // `_ruling == 0` lands the escrow in `AwaitingRetrial` (buyer can tie-
     // appeal at 0, otherwise `triggerDefaultFinalization` after the window);
     // `_ruling == 1 / 2` lands in `AwaitingFinalization` (the losing party
     // may file a majority appeal during the window; otherwise
-    // `finalizeIfAppealWindowClosed` settles the ruling). Both timers align
-    // to `appealWindow = 24h` per game-theory.md §"Appeals".
+    // `finalizeIfAppealWindowClosed` settles the ruling). M16.1: a library
+    // can't hold immutables, so the gate threads its deploy-configured
+    // `appealWindow` (production default 24h per game-theory.md §"Appeals")
+    // in via `_appealWindow` rather than a hardcoded literal.
     function resolveDispute(
         State storage self,
         uint256 _escrowId,
         address _caller,
-        uint256 _ruling
+        uint256 _ruling,
+        uint48 _appealWindow
     ) internal returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(_caller == escrow.arbitrator, OnlyArbitrator());
@@ -179,7 +182,7 @@ library EscrowLib {
         );
         require(_ruling == 0 || _ruling == 1 || _ruling == 2, InvalidWinner());
 
-        escrow.retrialDeadline = uint48(block.timestamp + 24 hours);
+        escrow.retrialDeadline = uint48(block.timestamp + _appealWindow);
         escrow.status = _ruling == 0 ? Status.AwaitingRetrial : Status.AwaitingFinalization;
 
         return (escrow.buyer, escrow.seller);

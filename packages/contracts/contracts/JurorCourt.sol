@@ -56,6 +56,15 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     address public ai1;
     address public ai2;
 
+    /// @notice M16.1: per-round vote window in seconds, frozen at deploy time.
+    ///         Production default is 24h (game-theory.md §"Court"); the e2e
+    ///         stack deploys a short (~30s) window so the full court lifecycle
+    ///         — dispute → vote → finalize → appeal → re-vote → fallback —
+    ///         runs in real time against live Sepolia (no block-time
+    ///         fast-forward there). Both `createDispute` and `appeal` set
+    ///         `voteDeadline = block.timestamp + voteWindow`.
+    uint64 public immutable voteWindow;
+
     /// @notice One vote per voter per dispute per round. SR5 makes the
     ///         mapping round-aware so appeals reuse the disputeId and
     ///         `castVote` resets organically when `appealRound` increments.
@@ -167,8 +176,11 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         watches this to drive permissionless finalization.
     event FinalizationReady(uint256 indexed disputeID, uint8 round);
 
-    constructor() {
+    /// @param _voteWindow M16.1: per-round vote window in seconds. Production
+    ///        default 24h; e2e short-window stack passes ~30s.
+    constructor(uint64 _voteWindow) {
         admin = msg.sender;
+        voteWindow = _voteWindow;
     }
 
     /// @notice Wire the `BurnerRegistry` consulted by `castVote` to resolve
@@ -237,8 +249,8 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         d.choices = _choices;
         d.fee = msg.value;
         d.status = DisputeStatus.Waiting;
-        // game-theory.md §"Court tiers": v1 voteWindow = 24h.
-        d.voteDeadline = block.timestamp + 24 hours;
+        // M16.1: deploy-configurable vote window (production default 24h).
+        d.voteDeadline = block.timestamp + voteWindow;
         d.tier = tier;
         d.snapshotCourtCostWei = uint128(courtCostWei);
 
@@ -502,7 +514,8 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         d.appealRound += 1;
         d.status = DisputeStatus.Waiting;
         d.finalRuling = 0;
-        d.voteDeadline = block.timestamp + 24 hours;
+        // M16.1: same deploy-configurable vote window as the original round.
+        d.voteDeadline = block.timestamp + voteWindow;
         d.votesCast = 0;
         // M16.0: arm a fresh set of round ballots. The prior round's slots and
         // `decryptionPending` flag remain in storage but are never read again —

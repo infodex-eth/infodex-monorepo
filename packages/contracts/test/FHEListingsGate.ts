@@ -16,8 +16,10 @@ import { mine, time } from "@nomicfoundation/hardhat-network-helpers";
 import {
   CourtVoters,
   CreateListingArgs,
+  GATE_CTOR_ARGS,
   TEST_IV,
   TEST_MANIFEST_ID,
+  TEST_WINDOWS,
   ZERO_IV,
   ZERO_MANIFEST_ID,
   castVoteViaProxy,
@@ -103,13 +105,13 @@ async function deploy(deployer: HardhatEthersSigner) {
     "FHEListingsGate",
     deployer,
   )) as FHEListingsGate__factory;
-  const contract = (await factory.deploy()) as FHEListingsGate;
+  const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(
     "JurorCourt",
     deployer,
   )) as JurorCourt__factory;
-  const courtContract = (await courtFactory.deploy()) as JurorCourt;
+  const courtContract = (await courtFactory.deploy(TEST_WINDOWS.voteWindow)) as JurorCourt;
 
   await contract.setArbitrator(await courtContract.getAddress());
 
@@ -334,7 +336,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         "FHEListingsGate",
         signers.deployer,
       )) as FHEListingsGate__factory;
-      const fresh = (await freshFactory.deploy()) as FHEListingsGate;
+      const fresh = (await freshFactory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
       await expect(
         fresh.connect(signers.deployer).setBurnerRegistry(ethers.ZeroAddress),
       ).to.be.revertedWithCustomError(fresh, "InvalidBurnerRegistry");
@@ -382,6 +384,49 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         signers.alice,
       );
       expect(decrypted).to.eq(clearKey);
+    });
+  });
+
+  // ============== M16.1: juror content access on dispute ==============
+  describe("M16.1 — juror content access on dispute", () => {
+    it("grants the v1 juror set FHE ACL on the disputed key; a non-juror cannot decrypt", async () => {
+      const clearKey = 0xc0de_face_feed_babe_0123_4567_89ab_cdefn;
+      const priceCents = 10_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+
+      // Publish (alice) with a known content key, then buy (bob) + dispute.
+      const args = await makeArgs({ priceCentsUSD: priceCents, clearKey });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+
+      const costWei = priceCents * WEI_PER_CENT;
+      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+
+      const { keyCt } = await contract.listings(0);
+
+      // Each v1 juror {admin (= deployer), ai1, ai2} can now userDecrypt the
+      // listing's content key — the grant the dispute path added.
+      for (const juror of [signers.deployer, signers.ai1, signers.ai2]) {
+        const decrypted = await fhevm.userDecryptEuint(
+          FhevmType.euint128,
+          keyCt,
+          contractAddress,
+          juror,
+        );
+        expect(decrypted).to.eq(clearKey);
+      }
+
+      // A non-juror, non-buyer (charlie) is not on the ACL and cannot decrypt.
+      let charlieDecryptFailed = false;
+      try {
+        await fhevm.userDecryptEuint(FhevmType.euint128, keyCt, contractAddress, signers.charlie);
+      } catch {
+        charlieDecryptFailed = true;
+      }
+      expect(charlieDecryptFailed).to.eq(true);
     });
   });
 

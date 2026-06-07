@@ -18,6 +18,16 @@ interface IJurorCourt is IArbitrator {
     ) external view returns (address[] memory majority, address[] memory minority);
 
     function getAppealRound(uint256 disputeID) external view returns (uint8);
+
+    // M16.1: the v1 fast-lane juror identities. Concrete `JurorCourt` exposes
+    // these as public state-variable getters; the gate up-casts via
+    // `IJurorCourt(address(arbitratorContract))` to grant each juror FHE ACL
+    // on a disputed listing's content key (see `raiseDispute`).
+    function admin() external view returns (address);
+
+    function ai1() external view returns (address);
+
+    function ai2() external view returns (address);
 }
 
 /// @title FHE gate for listings
@@ -150,17 +160,56 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         `LISTING_FLOW_ROADMAP.md`.
     BurnerRegistry public burnerRegistry;
 
-    uint256 private constant ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000;
+    /// @notice M16.1: 8-decimal USD price of 1 ETH used to convert
+    ///         priceCentsUSD → wei for listing purchase and create-time
+    ///         snapshot. Was a `private constant`; now a storage var seeded
+    ///         from the constructor and mutable via `setEthPriceUsd` (OG-only).
+    ///         Settlement reads the frozen `snapshotCourtCostWei` /
+    ///         `snapshotDeterrenceWei`, never this live price, so the setter
+    ///         cannot perturb in-flight dispute payouts — it exists only to
+    ///         demonstrate that drift-immunity (M16.4 case 10).
+    uint256 public ethPriceUsd8Dec;
     // Wei-denominated base court cost per STAKE_REDESIGN_SPEC.md §3.3.1 and
     // game-theory.md §"Court tiers" (Small base). Pinned in wei so dispute
     // payouts do not drift with a future ETH/USD oracle.
     uint256 private constant BASE_COURT_COST_WEI = 0.0025 ether;
 
-    constructor() {
+    /// @notice M16.1: deploy-configurable court windows + finality block-deltas
+    ///         (production defaults: 24h dispute-raise window, 24h appeal
+    ///         window, +4 safe-finality blocks, +64 hard-finality blocks). The
+    ///         e2e stack deploys short windows so the full lifecycle runs in
+    ///         real time on live Sepolia. Immutable: frozen at deploy, never
+    ///         mutated (unlike the ETH price, which has a setter).
+    uint64 public immutable disputeWindow;
+    uint48 public immutable appealWindow;
+    uint64 public immutable safeFinalityBlocks;
+    uint64 public immutable hardFinalityBlocks;
+
+    /// @param _disputeWindow      Seconds a buyer has to raise a dispute after
+    ///                            purchase (threaded into `createEscrow`).
+    /// @param _appealWindow       Seconds the appeal/retrial window stays open
+    ///                            (threaded into `EscrowLib.resolveDispute`).
+    /// @param _safeFinalityBlocks Block-delta for SafeFinality content release.
+    /// @param _hardFinalityBlocks Block-delta for HardFinality content release.
+    /// @param _ethPriceUsd8Dec    Initial 8-decimal USD price of 1 ETH
+    ///                            (production default `2000_00000000`).
+    constructor(
+        uint64 _disputeWindow,
+        uint48 _appealWindow,
+        uint64 _safeFinalityBlocks,
+        uint64 _hardFinalityBlocks,
+        uint256 _ethPriceUsd8Dec
+    ) {
         linkedListings.initialize();
         publishers.push(Publisher({selfAddress: address(0), listingsIdxs: new uint64[](0)}));
         publishers.push(Publisher({selfAddress: msg.sender, listingsIdxs: new uint64[](0)}));
         publisherToIdx[msg.sender] = 1;
+
+        disputeWindow = _disputeWindow;
+        appealWindow = _appealWindow;
+        safeFinalityBlocks = _safeFinalityBlocks;
+        hardFinalityBlocks = _hardFinalityBlocks;
+        ethPriceUsd8Dec = _ethPriceUsd8Dec;
     }
 
     error NotOg();
@@ -236,6 +285,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     function setArbitrator(address _arbitrator) external isOg {
         arbitratorContract = IArbitrator(_arbitrator);
+    }
+
+    /// @notice M16.1: update the live ETH/USD price (8 decimals). OG-only.
+    ///         Only `createListing` (snapshotting fresh costs) and `buyListing`
+    ///         (computing the purchase price) read it; every dispute payout
+    ///         reads the per-listing snapshot frozen at create time, so this
+    ///         setter cannot retroactively perturb an in-flight settlement.
+    /// @param  _ethPriceUsd8Dec New 8-decimal USD price of 1 ETH.
+    function setEthPriceUsd(uint256 _ethPriceUsd8Dec) external isOg {
+        ethPriceUsd8Dec = _ethPriceUsd8Dec;
     }
 
     /// @notice Wire the `BurnerRegistry` consulted by `createListing` to
@@ -379,8 +438,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         // Freeze dispute-cost split into the listing at create time per
         // STAKE_REDESIGN_SPEC.md §3.3.2. BASE_COURT_COST_WEI is wei-flat;
-        // the percentage components remain price-proportional.
-        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        // the percentage components remain price-proportional. M16.1: reads
+        // the live `ethPriceUsd8Dec` and snapshots the result, so a later
+        // `setEthPriceUsd` only affects listings created after it.
+        uint256 weiPerCent = 1e24 / ethPriceUsd8Dec;
         uint128 courtCostWei = uint128(
             BASE_COURT_COST_WEI + ((uint256(priceCentsUSD) * 3) / 100) * weiPerCent
         );
@@ -543,7 +604,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         Listing memory listing = listings[listingIdx];
         if (listing.status != ListingStatus.Active) revert ListingIsSoldOut();
 
-        uint256 weiPerCent = 1e24 / uint256(ETH_PRICE_IN_USD_8_DECIMALS);
+        // M16.1: live ETH price (OG-tunable). The buyer pays at the current
+        // price; the listing's frozen snapshot governs any later dispute.
+        uint256 weiPerCent = 1e24 / ethPriceUsd8Dec;
         uint256 costWei = uint256(listing.priceCentsUSD) * weiPerCent;
 
         if (msg.value < costWei) revert InsufficientFunds();
@@ -575,16 +638,17 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
 
         // SR1: F_L_i = 0. The full price routes to escrow; platform revenue
-        // is sourced solely from dispute deterrence. SR4 (game-theory.md
-        // §"Court" opening paragraph): the dispute-raise window is a flat
-        // 24h.
+        // is sourced solely from dispute deterrence. M16.1: the dispute-raise
+        // window is deploy-configurable (production default 24h, game-theory.md
+        // §"Court" opening paragraph). `createEscrow` stores it in the uint48
+        // `disputeDeadline`, so narrow the uint64 here.
         uint256 escrowId = escrowState.createEscrow(
             msg.sender,
             listing.publisher,
             address(arbitratorContract),
             listingIdx,
             uint96(costWei),
-            24 hours
+            uint48(disputeWindow)
         );
         emit CopyPurchased(msg.sender, listingIdx, escrowId);
 
@@ -631,6 +695,21 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 disputeID = arbitratorContract.createDispute(2, extraData);
         disputeToEscrow[disputeID] = escrowId;
         escrowDispute[escrowId] = disputeID + 1;
+
+        // M16.1: grant the v1 fast-lane juror set {admin, ai1, ai2} FHE ACL on
+        // the disputed listing's content key so each juror can `userDecrypt`
+        // it (exactly like a buyer does) and judge the dispute against the
+        // actual content. The gate kept persistent access via `allowThis` at
+        // create time, so it can re-grant here in this later tx. The grant is
+        // one-shot yet covers every appeal round because the v1 juror set is
+        // fixed. NOTE: FHE ACL grants are permanent / non-revocable, so these
+        // jurors retain content access after the dispute resolves — acceptable
+        // for the trusted v1 set. Per-round re-grants for *drafted* jurors and
+        // the retained-access trust implication are M19+ (token-pool) work.
+        IJurorCourt court = IJurorCourt(address(arbitratorContract));
+        FHE.allow(listing.keyCt, court.admin());
+        FHE.allow(listing.keyCt, court.ai1());
+        FHE.allow(listing.keyCt, court.ai2());
 
         emit Dispute(arbitratorContract, disputeID, escrow.itemIdx, escrowId);
 
@@ -699,7 +778,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (msg.sender != address(arbitratorContract)) revert CallerNotArbitrator();
         uint256 escrowId = disputeToEscrow[_disputeID];
 
-        escrowState.resolveDispute(escrowId, msg.sender, _ruling);
+        // M16.1: thread the deploy-configured appeal window (a library can't
+        // hold immutables) into the holding-state transition.
+        escrowState.resolveDispute(escrowId, msg.sender, _ruling, appealWindow);
 
         // No-majority verdict → escrow lands in AwaitingRetrial (EscrowLib
         // .resolveDispute), opening the 24h retrial / tie-appeal window.
@@ -1137,9 +1218,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         if (
             (listing.releaseStrategy == ReleaseStrategy.SafeFinality &&
-                block.number > boughtAtBlock + 4) ||
+                block.number > boughtAtBlock + safeFinalityBlocks) ||
             (listing.releaseStrategy == ReleaseStrategy.HardFinality &&
-                block.number > boughtAtBlock + 64)
+                block.number > boughtAtBlock + hardFinalityBlocks)
         ) {
             FHE.allow(listing.keyCt, msg.sender);
             listingReleasedTo[listingIdx][msg.sender] = true;
