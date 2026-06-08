@@ -1,0 +1,86 @@
+// e2e environment + gating (M16.2).
+//
+// The Playwright suite drives a LIVE short-window Sepolia stack (deployed +
+// exported by M16.1), so it never runs by default. Two gates apply:
+//
+//   1. The opt-in flag `E2E_SEPOLIA=1` — keeps the suite off in normal CI /
+//      local `pnpm test` runs (those are vitest-only, under `src/**`).
+//   2. Per-role private keys — a run with the flag set but keys absent skips
+//      cleanly (no crash) via `test.skip(...)` in the specs.
+//
+// `playwright.config.ts` only spins up the `pnpm dev` webServer when
+// `SHOULD_START_SERVER` is true (flag + publisher key), so a no-key run is a
+// fast, clean, server-less skip.
+
+import { sepolia } from "viem/chains";
+
+export type Role = "publisher" | "buyer" | "admin" | "ai1" | "ai2";
+
+/** Per-role private-key env var names. The publisher is the only role the
+ *  smoke test needs; the court roles (admin/ai1/ai2) and the buyer are
+ *  consumed by M16.3 / M16.4 and gated per-test via `hasRole`. */
+export const PK_ENV: Record<Role, string> = {
+  publisher: "E2E_PUBLISHER_PK",
+  buyer: "E2E_BUYER_PK",
+  admin: "E2E_ADMIN_PK",
+  ai1: "E2E_AI1_PK",
+  ai2: "E2E_AI2_PK",
+};
+
+export const E2E_CHAIN = sepolia;
+export const E2E_CHAIN_ID: number = sepolia.id; // 11155111
+/** `localStorage.selectedChain` literal the app maps to viem's `sepolia`. */
+export const SELECTED_CHAIN = "sepolia" as const;
+
+/** Sepolia RPC the injected wallet uses to broadcast txs (M16.3/M16.4 funding
+ *  tx) and the public client uses for on-chain assertions. Overridable so a
+ *  funded/private endpoint can replace the rate-limited public default. The
+ *  smoke test barely touches it (the burner path is pure signing). */
+export const E2E_RPC_URL =
+  process.env.E2E_SEPOLIA_RPC_URL?.trim() || "https://ethereum-sepolia-rpc.publicnode.com";
+
+/** Where the Vite dev server (and the spec navigations) live. The webServer
+ *  `url` Playwright polls must match. */
+export const BASE_URL = process.env.E2E_BASE_URL?.trim() || "http://localhost:5173";
+
+/** Master opt-in. The suite is inert unless this is exactly "1". */
+export const E2E_ENABLED = process.env.E2E_SEPOLIA === "1";
+
+function normalizePk(raw: string | undefined): `0x${string}` | undefined {
+  if (!raw) return undefined;
+  const t = raw.trim();
+  if (!t) return undefined;
+  const hex = t.startsWith("0x") ? t : `0x${t}`;
+  return /^0x[0-9a-fA-F]{64}$/.test(hex) ? (hex as `0x${string}`) : undefined;
+}
+
+/** The validated 32-byte key for `role`, or undefined if unset/malformed. */
+export function pkFor(role: Role): `0x${string}` | undefined {
+  return normalizePk(process.env[PK_ENV[role]]);
+}
+
+export function hasRole(role: Role): boolean {
+  return pkFor(role) !== undefined;
+}
+
+/** Throwing accessor for fixtures — only reached after `hasRole` gating, so a
+ *  throw here is a genuine misconfiguration, not the skip path. */
+export function requirePk(role: Role): `0x${string}` {
+  const pk = pkFor(role);
+  if (!pk) {
+    throw new Error(
+      `Missing/invalid ${PK_ENV[role]} — set a 32-byte hex private key for the "${role}" role.`,
+    );
+  }
+  return pk;
+}
+
+/** Smoke test (and the webServer) require only the publisher. */
+export const SMOKE_READY = E2E_ENABLED && hasRole("publisher");
+/** Gate the `pnpm dev` webServer so a no-key run never even boots Vite. */
+export const SHOULD_START_SERVER = SMOKE_READY;
+
+/** Human-readable skip reason, surfaced by `test.skip(...)`. */
+export const E2E_SKIP_REASON = !E2E_ENABLED
+  ? "E2E_SEPOLIA != 1 — opt in with E2E_SEPOLIA=1 to run the Sepolia e2e suite (see e2e/README.md)"
+  : "E2E_PUBLISHER_PK missing/invalid — provide the role private keys (see e2e/README.md)";

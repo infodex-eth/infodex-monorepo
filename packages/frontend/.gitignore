@@ -27,5 +27,11 @@ dist-ssr
 
 bundle-analysis.html
 
+# Playwright (e2e)
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+
 # Local notes
 # notes.md
