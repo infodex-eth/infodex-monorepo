@@ -57,9 +57,28 @@ address matches an independently computed one.
   (seller `withdrawFromEscrow`, M16.4 juror automation) and a `calls` tally.
 - `sepoliaPublic` — viem public client for on-chain assertions.
 
+## Helper modules
+
+- `onchain.ts` — contract handles, enums (`LISTING_STATUS` / `ESCROW_STATUS` /
+  `COURT_TIER`), sentinels (`SENTINEL_UNSOLD` / `SENTINEL_UNDERSTAKED`), the
+  `costWeiFor` price helper, typed `getListing`/`getEscrow`/`getPendingBalance`
+  reads, indexed event-log readers, and `waitForChainTimestamp` /
+  `waitForBlockNumber` for the short windows. Imports only the alias-free
+  `../src/contracts` + `../src/lib/publish/stake` (Playwright resolves the
+  closest tsconfig, which has no `@/` paths).
+- `flows.ts` — `publishListing` (drives the real form to "Listing published."
+  and resolves the new index), `buyViaUi`, `ensureBurner` /
+  `deriveBurnerInPlace`.
+
 ## Status
 
-- **M16.2 (this PR):** harness + injected wallet + `smoke.spec.ts` only.
-- **M16.3 / M16.4:** the actual case suites, added on top. They may add
-  `data-testid`s (deferred "M16.2a" pass) to harden text anchors; `selectors.ts`
-  exposes `byTestIdOrText` for incremental adoption.
+- **M16.2:** harness + injected wallet + `smoke.spec.ts`.
+- **M16.3 (this PR):** no-ruling case suites — `publish` (1–5), `stake` (6–9),
+  `buyer` (16/17/20/24), `negatives` (21–23), `robustness`. Added four
+  `data-testid`s (`stake-input`, `rating-select`, `listing-row-*`,
+  `purchased-row-*`) for the controls/rows that text/role can't target uniquely;
+  everything else stays on verbatim text/role anchors (`byTestIdOrText` remains
+  for incremental adoption). The live green run is gated on funded role keys +
+  the M16.1 short-window stack and was **not** executed here (same posture as the
+  M16.2 smoke test).
+- **M16.4:** court/dispute/appeal cases + juror automation, on top of these.

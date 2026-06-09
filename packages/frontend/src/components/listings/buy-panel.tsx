@@ -173,6 +173,7 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
               <div class="flex flex-wrap items-center gap-2">
                 <select
                   class="select select-bordered select-sm"
+                  data-testid="rating-select"
                   value={rating ?? ""}
                   onChange={(e) => setRating(Number((e.target as HTMLSelectElement).value))}
                 >

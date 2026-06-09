@@ -77,8 +77,27 @@ export function requirePk(role: Role): `0x${string}` {
 
 /** Smoke test (and the webServer) require only the publisher. */
 export const SMOKE_READY = E2E_ENABLED && hasRole("publisher");
-/** Gate the `pnpm dev` webServer so a no-key run never even boots Vite. */
+/** Gate the `pnpm dev` webServer so a no-key run never even boots Vite. The
+ *  M16.3 case suites all need the publisher (every flow starts from a real
+ *  listing), so the publisher key is the single server-gate even when a spec
+ *  also needs the buyer/court roles. */
 export const SHOULD_START_SERVER = SMOKE_READY;
+
+/** Multi-role gate for the M16.3/M16.4 case suites. True only when the opt-in
+ *  flag is set AND every named role has a valid key — so a partial-key run
+ *  skips the specs it can't satisfy instead of failing. */
+export function rolesReady(...roles: Role[]): boolean {
+  return E2E_ENABLED && roles.every(hasRole);
+}
+
+/** Human-readable skip reason for `rolesReady(...)`, naming the missing keys. */
+export function rolesSkipReason(...roles: Role[]): string {
+  if (!E2E_ENABLED) return E2E_SKIP_REASON;
+  const missing = roles.filter((r) => !hasRole(r)).map((r) => PK_ENV[r]);
+  return missing.length
+    ? `Missing/invalid role key(s): ${missing.join(", ")} — see e2e/README.md`
+    : E2E_SKIP_REASON;
+}
 
 /** Human-readable skip reason, surfaced by `test.skip(...)`. */
 export const E2E_SKIP_REASON = !E2E_ENABLED

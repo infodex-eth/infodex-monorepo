@@ -64,6 +64,7 @@ export function StakeInput({
           type="text"
           inputmode="decimal"
           class="grow"
+          data-testid="stake-input"
           value={value}
           onInput={(e) => onInput((e.target as HTMLInputElement).value)}
           placeholder={recommendedEth}

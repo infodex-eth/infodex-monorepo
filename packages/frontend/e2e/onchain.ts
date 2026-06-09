@@ -1,0 +1,230 @@
+// On-chain helpers for the M16.3 case suites.
+//
+// IMPORT-SAFETY: specs run Node-side under Playwright's esbuild transform,
+// which resolves the *closest* tsconfig (`e2e/tsconfig.json`, no path aliases).
+// So this module may import only modules that are self-contained or
+// alias-free: `../src/contracts` (generated, zero imports) and
+// `../src/lib/publish/stake` (zero imports). Anything reaching through the
+// app's `@/` alias (escrow.ts, buy.ts, dispute.ts, …) would fail to resolve at
+// runtime — hence the enums below are re-declared locally rather than imported.
+
+import type { Address, PublicClient, ReadContractReturnType } from "viem";
+import { FHEListingsGate, JurorCourt, BurnerProxy, BurnerRegistry } from "../src/contracts";
+import { WEI_PER_CENT } from "../src/lib/publish/stake";
+
+export { FHEListingsGate, JurorCourt, BurnerProxy, BurnerRegistry };
+
+/** Gate address + ABI — the surface every read/assert below hits. */
+export const GATE = FHEListingsGate.address;
+export const GATE_ABI = FHEListingsGate.abi;
+
+// ── enums (mirrors of the on-chain sources; FE copies live behind `@/`) ──
+
+/** `FHEListingsGate.Listing.status`. */
+export const LISTING_STATUS = { Active: 0, Sold: 1, Delisted: 2 } as const;
+
+/** `EscrowLib.Status` (verified order; same as `lib/purchase/escrow.ts`). */
+export const ESCROW_STATUS = {
+  AwaitingBuyerDecision: 0,
+  Reviewed: 1,
+  ChallengePeriodEnded: 2,
+  InDispute: 3,
+  AwaitingRetrial: 4,
+  DisputeEndedBuyerWon: 5,
+  DisputeEndedPublisherWon: 6,
+  AwaitingFinalization: 7,
+} as const;
+
+/** `JurorCourt.CourtTier` — only `Small` is live in v1. */
+export const COURT_TIER = { Small: 0, Medium: 1, Large: 2 } as const;
+
+export const RATING_MIN = 0;
+export const RATING_MAX = 10;
+
+/** Doubly-linked-list sentinels read by `getListings(start, …)`. */
+export const SENTINEL_UNSOLD = 0n; // main feed
+export const SENTINEL_UNDERSTAKED = 3n; // under-staked (SR3) bucket
+
+/** Wei a buyer forwards for a listing — `priceCentsUSD × WEI_PER_CENT`
+ *  (mirrors `lib/purchase/buy.ts#costWeiFor`; wei-pinned, no Chainlink read). */
+export function costWeiFor(priceCentsUSD: bigint): bigint {
+  return priceCentsUSD <= 0n ? 0n : priceCentsUSD * WEI_PER_CENT;
+}
+
+// ── typed reads (the const ABI gives viem full return inference) ──
+
+export type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
+export type Escrow = ReadContractReturnType<typeof FHEListingsGate.abi, "getEscrow">;
+
+export function getListing(pc: PublicClient, idx: bigint): Promise<Listing> {
+  return pc.readContract({ address: GATE, abi: GATE_ABI, functionName: "getListing", args: [idx] });
+}
+
+export function getEscrow(pc: PublicClient, escrowId: bigint): Promise<Escrow> {
+  return pc.readContract({
+    address: GATE,
+    abi: GATE_ABI,
+    functionName: "getEscrow",
+    args: [escrowId],
+  });
+}
+
+export function getPendingBalance(pc: PublicClient, user: Address): Promise<bigint> {
+  return pc.readContract({
+    address: GATE,
+    abi: GATE_ABI,
+    functionName: "getPendingBalance",
+    args: [user],
+  });
+}
+
+/** One page of a sentinel feed, walking forward from `start`. */
+export async function getListingsFrom(
+  pc: PublicClient,
+  start: bigint,
+  cnt = 40,
+): Promise<{ listings: readonly Listing[]; idxs: readonly bigint[] }> {
+  const [listings, idxs] = await pc.readContract({
+    address: GATE,
+    abi: GATE_ABI,
+    functionName: "getListings",
+    args: [start, cnt, false],
+  });
+  return { listings, idxs };
+}
+
+/** Listing indices in a sentinel feed owned by `publisher` (the WALLET — the
+ *  publisher field is sealed to the wallet by `_resolveWallet` at create). */
+export async function idxsForPublisher(
+  pc: PublicClient,
+  publisher: Address,
+  start: bigint,
+): Promise<bigint[]> {
+  const { listings, idxs } = await getListingsFrom(pc, start);
+  const want = publisher.toLowerCase();
+  return idxs.filter((_, i) => listings[i].publisher.toLowerCase() === want);
+}
+
+/** Whether `idx` is currently linked under `start`'s sentinel feed. */
+export async function isInFeed(pc: PublicClient, start: bigint, idx: bigint): Promise<boolean> {
+  const { idxs } = await getListingsFrom(pc, start);
+  return idxs.includes(idx);
+}
+
+// ── event reads (indexed-arg filters; pass a `fromBlock` captured before the
+//    action that emits them) ──
+
+export function copyPurchasedLogs(
+  pc: PublicClient,
+  args: { buyer?: Address; listingIdx?: bigint },
+  fromBlock: bigint,
+) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "CopyPurchased",
+    args,
+    fromBlock,
+  });
+}
+
+export function listingSoldLogs(pc: PublicClient, listingIdx: bigint, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "ListingSold",
+    args: { listingIdx },
+    fromBlock,
+  });
+}
+
+export function listingDelistedLogs(pc: PublicClient, listingIdx: bigint, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "ListingDelisted",
+    args: { listingIdx },
+    fromBlock,
+  });
+}
+
+export function stakeRefundedOnDelistLogs(
+  pc: PublicClient,
+  args: { listingIdx?: bigint; publisher?: Address },
+  fromBlock: bigint,
+) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "StakeRefundedOnDelist",
+    args,
+    fromBlock,
+  });
+}
+
+export function stakeRefundedOnSoldOutLogs(
+  pc: PublicClient,
+  args: { listingIdx?: bigint; publisher?: Address },
+  fromBlock: bigint,
+) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "StakeRefundedOnSoldOut",
+    args,
+    fromBlock,
+  });
+}
+
+export function metaEvidenceLogs(pc: PublicClient, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "MetaEvidence",
+    fromBlock,
+  });
+}
+
+// ── time / polling helpers (short-window stack: deadlines are seconds away) ──
+
+/** Latest block timestamp (seconds). */
+export async function chainNow(pc: PublicClient): Promise<bigint> {
+  const block = await pc.getBlock();
+  return block.timestamp;
+}
+
+/** Poll the chain clock until it passes `tsSeconds` (or `timeoutMs` elapses).
+ *  Used to cross the short dispute / finality windows the M16.1 stack ships. */
+export async function waitForChainTimestamp(
+  pc: PublicClient,
+  tsSeconds: bigint | number,
+  { timeoutMs = 120_000, pollMs = 3_000 }: { timeoutMs?: number; pollMs?: number } = {},
+): Promise<void> {
+  const ts = BigInt(tsSeconds);
+  const deadline = Date.now() + timeoutMs;
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    if ((await chainNow(pc)) > ts) return;
+    if (Date.now() > deadline) {
+      throw new Error(`waitForChainTimestamp: chain clock never passed ${ts} within ${timeoutMs}ms`);
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/** Poll until the head block reaches `target` (block-delta finality windows). */
+export async function waitForBlockNumber(
+  pc: PublicClient,
+  target: bigint,
+  { timeoutMs = 120_000, pollMs = 3_000 }: { timeoutMs?: number; pollMs?: number } = {},
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    if ((await pc.getBlockNumber()) >= target) return;
+    if (Date.now() > deadline) {
+      throw new Error(`waitForBlockNumber: head never reached ${target} within ${timeoutMs}ms`);
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
