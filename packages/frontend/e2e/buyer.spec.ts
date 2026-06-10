@@ -87,10 +87,12 @@ test.describe("M16.3 buyer happy path (cases 16, 17, 24 — shared listing)", ()
     await expect(row.getByText("Awaiting your decision")).toBeVisible();
     // Client-side countdown (useNow) — either ticking or "window closed".
     await expect(row.getByText(/to approve or raise a dispute|window closed/i)).toBeVisible();
-    // Re-download deep-links to the listing page (not inline).
+    // Re-download deep-links to the listing page (not inline). wouter renders
+    // the href without the hash prefix (the hash location hook adds it on
+    // navigation) — live-run-discovered.
     await expect(row.getByRole("link", { name: "Receive / Approve" })).toHaveAttribute(
       "href",
-      `#/listings/${listingIdx}`,
+      new RegExp(`#?/listings/${listingIdx}$`),
     );
   });
 

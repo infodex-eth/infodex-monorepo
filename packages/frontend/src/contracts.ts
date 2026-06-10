@@ -394,7 +394,7 @@ export const BurnerRegistry = {
 } as const;
 
 export const FHEListingsGate = {
-  address: "0x1E3D0c0e3eD17BE662237c5230ba5F37f65305db",
+  address: "0xA765F5040Fb78243dF11f215aed2C0DF16BFA692",
   abi: [
   {
     "inputs": [
@@ -2177,7 +2177,7 @@ export const FHEListingsGate = {
 } as const;
 
 export const JurorCourt = {
-  address: "0x9FFda13b61634d3B965b4Fa807424c32fA96D131",
+  address: "0x52eD9003051cF5583b26A7147Ee228348C72085a",
   abi: [
   {
     "inputs": [

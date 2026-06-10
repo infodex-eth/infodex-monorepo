@@ -92,17 +92,27 @@ export function MyListingsSection() {
       try {
         const collected: OwnedRow[] = [];
         for (const sentinel of SENTINELS) {
-          const [listings_, idxs] = await publicClient.readContract({
-            address: FHEListingsGate.address,
-            abi: FHEListingsGate.abi,
-            functionName: "getListings",
-            args: [sentinel.idx, 20, false],
-          });
-          listings_.forEach((listing, i) => {
-            if (listing.publisher.toLowerCase() === address.toLowerCase()) {
-              collected.push({ listingIdx: idxs[i], listing, sentinel: sentinel.kind });
-            }
-          });
+          // Page-walk the whole feed: getListings caps a fetch at 20 and new
+          // listings link at the TAIL, so a single page would silently hide
+          // every listing past the first 20. Continuation start is the last
+          // returned listing's node (node idx = listing idx + 4; sentinels
+          // occupy nodes 0–3) and the walk is start-exclusive.
+          let start = sentinel.idx;
+          for (let page = 0; page < 50; page++) {
+            const [listings_, idxs] = await publicClient.readContract({
+              address: FHEListingsGate.address,
+              abi: FHEListingsGate.abi,
+              functionName: "getListings",
+              args: [start, 20, false],
+            });
+            listings_.forEach((listing, i) => {
+              if (listing.publisher.toLowerCase() === address.toLowerCase()) {
+                collected.push({ listingIdx: idxs[i], listing, sentinel: sentinel.kind });
+              }
+            });
+            if (idxs.length < 20) break;
+            start = idxs[idxs.length - 1] + 4n;
+          }
         }
         setRows(collected);
       } catch (err) {
