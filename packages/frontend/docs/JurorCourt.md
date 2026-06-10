@@ -2,6 +2,22 @@
 
 ## JurorCourt
 
+### CourtTier
+
+Court tier picked by the buyer at `raiseDispute` time (and by
+        the appellant on appeal, see SR5). v1 only accepts `Small`;
+        `Medium` / `Large` are ABI-prepped and unlocked alongside the
+        token-based juror pool (M19+). See game-theory.md §"Court
+        tiers".
+
+```solidity
+enum CourtTier {
+  Small,
+  Medium,
+  Large
+}
+```
+
 ### Dispute
 
 ```solidity
@@ -12,10 +28,11 @@ struct Dispute {
   uint256 voteDeadline;
   enum IArbitrator.DisputeStatus status;
   uint256 finalRuling;
-  euint128 sellerVotesEnc;
-  euint128 buyerVotesEnc;
   uint256 numJurors;
   uint256 votesCast;
+  enum JurorCourt.CourtTier tier;
+  uint8 appealRound;
+  uint128 snapshotCourtCostWei;
 }
 ```
 
@@ -36,6 +53,88 @@ uint256 nextDisputeId
 ```solidity
 address admin
 ```
+
+### ai1
+
+```solidity
+address ai1
+```
+
+The two automated AI oracle voters that complete the v1
+        fast-lane voter set `{admin, ai1, ai2}`. Wired post-deploy via
+        `setAIVoters` (one-shot, symmetric to `setBurnerRegistry`).
+
+### ai2
+
+```solidity
+address ai2
+```
+
+### voteWindow
+
+```solidity
+uint64 voteWindow
+```
+
+M16.1: per-round vote window in seconds, frozen at deploy time.
+        Production default is 24h (game-theory.md §"Court"); the e2e
+        stack deploys a short (~30s) window so the full court lifecycle
+        — dispute → vote → finalize → appeal → re-vote → fallback —
+        runs in real time against live Sepolia (no block-time
+        fast-forward there). Both `createDispute` and `appeal` set
+        `voteDeadline = block.timestamp + voteWindow`.
+
+### hasVoted
+
+```solidity
+mapping(uint256 => mapping(uint8 => mapping(address => bool))) hasVoted
+```
+
+One vote per voter per dispute per round. SR5 makes the
+        mapping round-aware so appeals reuse the disputeId and
+        `castVote` resets organically when `appealRound` increments.
+
+### ballotOf
+
+```solidity
+mapping(uint256 => mapping(uint8 => mapping(address => euint128))) ballotOf
+```
+
+M16.0: per-juror, per-round encrypted ballot. The v1 voter set
+        `{admin, ai1, ai2}` is fixed before any dispute opens, so each
+        round has exactly three slots. Slots are initialised to a
+        trivial encrypted zero (with persistent `allowThis`) at
+        `createDispute` / `appeal` time so a non-voter's slot decodes as
+        "no vote" (0) and every slot is a valid handle to mark publicly
+        decryptable at finalize. `castVote` overwrites the caller's slot
+        with their real ballot (1 = seller, 2 = buyer).
+
+### decryptionPending
+
+```solidity
+mapping(uint256 => mapping(uint8 => bool)) decryptionPending
+```
+
+M16.0: set once the round's three ballots have been marked
+        publicly decryptable (all-voted trigger in `castVote`, or the
+        window-close `requestFinalize`). `finalize` requires it so the
+        KMS-signed tally can only be submitted after the handles are
+        actually decryptable. Round-aware: each appeal round re-arms.
+
+### burnerRegistry
+
+```solidity
+contract BurnerRegistry burnerRegistry
+```
+
+Registry resolving a burner EOA to the wallet that authorised
+        it. M4: `castVote` consults this to identify the underlying
+        juror wallet behind a calling `BurnerProxy`. The full juror
+        pool (token-based, drafted by stake) is still §5 outstanding
+        work — until that lands, the resolved wallet is required to
+        equal `admin`, which preserves the current admin-only
+        invariant while making the contract coherent with the
+        burner-routed publish/vote flow.
 
 ### InsufficientFee
 
@@ -73,17 +172,211 @@ error AlreadyResolved()
 error VotingNotEnded()
 ```
 
-### AppealsNotImplemented
+### OnlyArbitrable
 
 ```solidity
-error AppealsNotImplemented()
+error OnlyArbitrable()
 ```
+
+Reverted when `appeal` is called by anything other than the
+        arbitrable contract that owns the dispute. The arbitrable
+        (FHEListingsGate) is the only caller authorised to bump
+        `appealRound`; direct calls from EOAs / other contracts
+        could otherwise reset the voter state mid-window.
+
+### AppealRoundsExhausted
+
+```solidity
+error AppealRoundsExhausted()
+```
+
+Reverted when a 3rd appeal attempt is made on a dispute.
+        Game-theory.md §"Appeals" caps appeals at 2 rounds.
+
+### BurnerNotRegistered
+
+```solidity
+error BurnerNotRegistered()
+```
+
+Reverted when `castVote` cannot resolve a wallet for the
+        calling `BurnerProxy` — either no registry is wired up, the
+        caller is not a `BurnerProxy`, or its burner was never
+        registered. M4: the resolver is mandatory.
+
+### InvalidBurnerRegistry
+
+```solidity
+error InvalidBurnerRegistry()
+```
+
+Reverted when the admin attempts to wire a zero address as
+        the burner registry.
+
+### RegistryAlreadySet
+
+```solidity
+error RegistryAlreadySet()
+```
+
+Reverted when `setBurnerRegistry` is called after the registry
+        is already set. Pinning the registry pointer is the
+        non-upgradeable anchor that protects the FHE ACL recipient
+        from a compromised admin key.
+
+### UnsupportedTierInV1
+
+```solidity
+error UnsupportedTierInV1()
+```
+
+Reverted by `arbitrationCost` / `createDispute` when extraData
+        carries a `CourtTier` other than `Small`. v1 only routes the
+        fast-lane; `Medium` / `Large` unlock with the juror pool in
+        M19+. See game-theory.md §"Court tiers".
+
+### NotAuthorizedVoter
+
+```solidity
+error NotAuthorizedVoter()
+```
+
+Reverted by `castVote` when the resolved wallet is not one of
+        the v1 fast-lane voters (`{admin, ai1, ai2}`).
+
+### AlreadyVoted
+
+```solidity
+error AlreadyVoted()
+```
+
+Reverted by `castVote` when the same voter wallet tries to
+        cast a second vote on the same dispute. One-vote-per-voter is
+        the v1 quorum prerequisite.
+
+### VotersAlreadySet
+
+```solidity
+error VotersAlreadySet()
+```
+
+Reverted when `setAIVoters` is called after the voters are
+        already set. One-shot, symmetric to `setBurnerRegistry` —
+        hot-swapping the voter set after disputes are open would let a
+        compromised admin redirect the 2-of-3 quorum.
+
+### InvalidAIVoters
+
+```solidity
+error InvalidAIVoters()
+```
+
+Reverted when `setAIVoters` is called with a zero address for
+        either voter slot.
+
+### VotersNotSet
+
+```solidity
+error VotersNotSet()
+```
+
+M16.0: reverted by `createDispute` when the v1 voter set has
+        not been wired yet (`setAIVoters` un-called). The three ballot
+        slots are keyed by `{admin, ai1, ai2}`, so opening a dispute
+        before the voters exist would alias the two unset slots to
+        `address(0)` and break the fixed 3-slot finalize decode.
+
+### NotMarkedForDecryption
+
+```solidity
+error NotMarkedForDecryption()
+```
+
+M16.0: reverted by `finalize` when the round's ballots have not
+        been marked publicly decryptable yet (neither the all-voted
+        trigger nor `requestFinalize` has run). Submitting a tally
+        before the handles are decryptable is meaningless.
+
+### JurorVoted
+
+```solidity
+event JurorVoted(uint256 disputeID, address juror, uint8 round)
+```
+
+A v1 fast-lane voter cast their (encrypted) ballot. Emits only
+        the voter identity + round — NEVER the vote direction, which
+        stays FHE-encrypted.
+
+### RulingExecuted
+
+```solidity
+event RulingExecuted(uint256 disputeID, uint256 ruling, uint8 round)
+```
+
+A dispute round was tallied. `ruling`: 1 = seller-wins, 2 =
+        buyer-wins, 0 = no-majority. `round` is the appeal round decided.
+
+### FinalizationReady
+
+```solidity
+event FinalizationReady(uint256 disputeID, uint8 round)
+```
+
+M16.0: a round's three ballots are now publicly decryptable, so
+        anyone can fetch the KMS-signed public decryption and call
+        `finalize`. Emitted by the all-voted trigger in `castVote` and
+        by the window-close `requestFinalize`. A keeper / the frontend
+        watches this to drive permissionless finalization.
 
 ### constructor
 
 ```solidity
-constructor() public
+constructor(uint64 _voteWindow) public
 ```
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| _voteWindow | uint64 | M16.1: per-round vote window in seconds. Production        default 24h; e2e short-window stack passes ~30s. |
+
+### setBurnerRegistry
+
+```solidity
+function setBurnerRegistry(address _registry) external
+```
+
+Wire the `BurnerRegistry` consulted by `castVote` to resolve
+        the juror wallet behind a calling `BurnerProxy`. Admin-gated
+        and ONE-SHOT — subsequent calls revert with
+        `RegistryAlreadySet`. Hot-swapping the registry is total
+        privacy compromise.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| _registry | address | The deployed `BurnerRegistry` singleton. |
+
+### setAIVoters
+
+```solidity
+function setAIVoters(address _ai1, address _ai2) external
+```
+
+Wire the two automated AI oracle voters that complete the v1
+        fast-lane voter set `{admin, ai1, ai2}`. Admin-gated and
+        ONE-SHOT — subsequent calls revert with `VotersAlreadySet`.
+        Symmetric to `setBurnerRegistry`: hot-swapping the voter set
+        after disputes are open would let a compromised admin
+        redirect the 2-of-3 quorum.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| _ai1 | address | The first AI oracle EOA. |
+| _ai2 | address | The second AI oracle EOA. |
 
 ### arbitrationCost
 
@@ -91,19 +384,13 @@ constructor() public
 function arbitrationCost(bytes _extraData) public pure returns (uint256 cost)
 ```
 
-_Compute the cost of arbitration. It is recommended not to increase it often, as it can be highly time and gas consuming for the arbitrated contracts to cope with fee augmentation._
-
-#### Parameters
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| _extraData | bytes | Can be used to give additional info on the dispute to be created. |
-
-#### Return Values
-
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| cost | uint256 | Amount to be paid. |
+ERC-792 cost estimator. Post-SR4 the extraData blob carries
+        `(uint256 courtCostWei, CourtTier tier)`: the wei-denominated
+        court cost sealed onto the listing at create time
+        (STAKE_REDESIGN_SPEC.md §3.3.3 option (a)) plus the buyer's
+        chosen tier. v1 reverts `UnsupportedTierInV1` on anything
+        other than `Small` — `Medium` / `Large` arrive with the juror
+        pool (M19+).
 
 ### createDispute
 
@@ -133,22 +420,130 @@ Must be paid at least arbitrationCost(_extraData)._
 function castVote(uint256 disputeID, externalEuint128 inputKeyCt, bytes inputProof) external
 ```
 
-### executeRuling
+### _resolveWallet
 
 ```solidity
-function executeRuling(uint256 disputeID, uint256 _decryptedSellerVotes, uint256 _decryptedBuyerVotes, address[] _votedSeller, address[] _votedBuyer) external
+function _resolveWallet() internal view returns (address wallet)
 ```
+
+Resolve the wallet that owns the burner controlling
+        `msg.sender` (a `BurnerProxy`). Reverts with
+        `BurnerNotRegistered` if the registry is unset, the caller is
+        not a proxy, or its burner has no recorded owner.
+
+#### Return Values
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| wallet | address | The wallet authorised at registry time. |
+
+### _initBallots
+
+```solidity
+function _initBallots(uint256 disputeID, uint8 round) internal
+```
+
+M16.0: initialise a round's three ballot slots to DISTINCT
+        "no vote" placeholders with persistent contract ACL. Called for
+        round 0 at `createDispute` and for each new round at `appeal`.
+        A juror who never votes keeps their placeholder, which tallies
+        as an abstention.
+
+_The placeholders MUST be distinct per slot: FHEVM derives a
+        trivial ciphertext's handle deterministically from its
+        plaintext, and public decryption rejects a handle list that
+        contains duplicates. A shared zero would hand `finalize` three
+        identical handles whenever ≥2 jurors abstain (e.g. a 0-vote
+        dispute), failing KMS verification. We use a high reserved band
+        (`type(uint128).max - slot`): never equal to a real ballot
+        value (1 = seller / 2 = buyer), and a real ballot is an input
+        ciphertext so it never collides with a trivial placeholder by
+        handle either._
+
+### _noVoteBallot
+
+```solidity
+function _noVoteBallot(uint128 slot) internal returns (euint128 placeholder)
+```
+
+M16.0: build a distinct, contract-owned "no vote" placeholder
+        ballot for slot `slot` (0/1/2). See `_initBallots` for why the
+        per-slot offset is required.
+
+### _markDecryptable
+
+```solidity
+function _markDecryptable(uint256 disputeID, uint8 round) internal
+```
+
+M16.0: mark the round's three ballots publicly decryptable and
+        flag the round ready for `finalize`. Idempotent — invoked by the
+        all-voted trigger in `castVote` and (defensively re-invoked) by
+        the window-close `requestFinalize`.
+
+### requestFinalize
+
+```solidity
+function requestFinalize(uint256 disputeID) external
+```
+
+M16.0 (permissionless): when the vote window has closed without
+        all three jurors voting, anyone may mark the round's ballots
+        publicly decryptable so `finalize` can proceed. The all-voted
+        path already marks inside `castVote`; this is the window-close
+        path. Re-marking an already-marked round is a harmless no-op.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| disputeID | uint256 | The dispute whose current round is being finalised. |
+
+### finalize
+
+```solidity
+function finalize(uint256 disputeID, bytes cleartexts, bytes decryptionProof) external
+```
+
+M16.0 (permissionless) — replaces the admin-gated
+        `executeRuling`. Submits the KMS-signed public decryption of the
+        round's three ballots; `FHE.checkSignatures` is the trust anchor
+        that replaces `msg.sender == admin`. Applies the unchanged 2-of-3
+        quorum and fires the `rule()` callback. The installed Zama FHE
+        Solidity lib (v0.11.1) exposes no on-chain decryption oracle, so
+        the off-chain `publicDecrypt` + on-chain signature check is the
+        only trustless decryption model available.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| disputeID | uint256 | The dispute being finalised (its current round). |
+| cleartexts | bytes | ABI-encoded `(uint256,uint256,uint256)` — the                        decrypted ballots for `{admin, ai1, ai2}` in that                        fixed order. |
+| decryptionProof | bytes | The KMS public-decryption proof over the ordered                        ballot handle list. |
+
+### _recordVoter
+
+```solidity
+function _recordVoter(uint256 disputeID, uint8 round, address juror, uint256 vote) internal
+```
+
+M16.0 helper: record a decoded ballot direction into the
+        round-indexed payout ledgers iff it is a real vote (1 = seller,
+        2 = buyer). Abstentions / malformed ballots (anything else) are
+        skipped, mirroring the old executeRuling which only pushed the
+        explicit `votedSeller[]` / `votedBuyer[]` entries.
 
 ### disputeJurors
 
 ```solidity
-mapping(uint256 => mapping(address => uint256)) disputeJurors
+mapping(uint256 => mapping(uint8 => mapping(address => uint256))) disputeJurors
 ```
 
 ### disputeVoters
 
 ```solidity
-mapping(uint256 => address[]) disputeVoters
+mapping(uint256 => mapping(uint8 => address[])) disputeVoters
 ```
 
 ### getJurorPayoutData
@@ -163,35 +558,57 @@ function getJurorPayoutData(uint256 disputeID) external view returns (address[] 
 function appeal(uint256 _disputeID, bytes _extraData) external payable
 ```
 
-_Appeal a ruling. Note that it has to be called before the arbitrator contract calls rule._
+Bump `appealRound` and reset vote state so the v1 fast-lane
+        voter set can re-vote within a fresh 24h window. Only the
+        arbitrable contract that owns the dispute (the gate) may
+        call this — the gate is the bookkeeper for appellant
+        eligibility (loser-only for majority, buyer-only for tie),
+        contingent contribution accounting, and the per-round
+        `appealCost`. The 2-round cap is enforced here as a
+        defense-in-depth backstop. SR5: extraData carries the
+        appellant-chosen tier; v1 only accepts `Small` (cross-tier
+        escalation is M19+).
 
 #### Parameters
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| _disputeID | uint256 | ID of the dispute to be appealed. |
-| _extraData | bytes | Can be used to give extra info on the appeal. |
+| _disputeID | uint256 | The dispute being appealed. |
+| _extraData | bytes |  |
 
 ### appealCost
 
 ```solidity
-function appealCost(uint256 _disputeID, bytes _extraData) external view returns (uint256 cost)
+function appealCost(uint256 _disputeID, bytes) external view returns (uint256 cost)
 ```
 
-_Compute the cost of appeal. It is recommended not to increase it often, as it can be highly time and gas consuming for the arbitrated contracts to cope with fee augmentation._
+Returns the wei-denominated stake the next appellant must
+        attach. `2 × snapshotCourtCostWei` for round-1 majority,
+        `4 × snapshotCourtCostWei` for round-2 majority, 0 for the
+        buyer-only tie path. Caller (the gate) layers the appellant
+        eligibility check on top — this view is shape-only.
 
-#### Parameters
+### getAppealRound
 
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| _disputeID | uint256 | ID of the dispute to be appealed. |
-| _extraData | bytes | Can be used to give additional info on the dispute to be created. |
+```solidity
+function getAppealRound(uint256 _disputeID) external view returns (uint8)
+```
 
-#### Return Values
+Helper accessor for the appeal-round counter. The default
+        public-mapping getter on `disputes` returns the full tuple,
+        which the gate would otherwise need to destructure across
+        13 fields including FHE-typed slots — this view keeps the
+        gate's appeal path readable.
 
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| cost | uint256 | Amount to be paid. |
+### getRulingAndCourtCost
+
+```solidity
+function getRulingAndCourtCost(uint256 _disputeID) external view returns (uint256 ruling, uint128 snapshotCourtCostWei)
+```
+
+View companion to `currentRuling` that also returns the
+        snapshot court cost. Saves the gate a second SLOAD on the
+        appeal hot path.
 
 ### disputeStatus
 
