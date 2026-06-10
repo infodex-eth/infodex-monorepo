@@ -82,14 +82,19 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   }
 
   // SR4: wire the two AI oracle voters that complete the v1 fast-lane voter
-  // set `{admin, ai1, ai2}`. Read from env (AI1_ADDRESS / AI2_ADDRESS) for
-  // sepolia; fall back to signers[1] / signers[2] for the local mnemonic so
-  // `pnpm hardhat:deploy:localhost` works out of the box.
+  // set `{admin, ai1, ai2}`. Prefer deriving each address from the voter's
+  // private key (AI_ORACLE_VOTER_*_KEY — the same vars the juror bot signs
+  // with, so the wired address can never drift from the key); else use an
+  // explicit AI1_ADDRESS / AI2_ADDRESS; else fall back to signers[1] /
+  // signers[2] for the local mnemonic so `pnpm hardhat:deploy:localhost`
+  // works out of the box.
   const currentAi1 = await jurorCourt.ai1();
   const currentAi2 = await jurorCourt.ai2();
   if (currentAi1 === ethers.ZeroAddress && currentAi2 === ethers.ZeroAddress) {
-    let ai1Address = process.env.AI1_ADDRESS;
-    let ai2Address = process.env.AI2_ADDRESS;
+    const ai1Key = process.env.AI_ORACLE_VOTER_1_KEY;
+    const ai2Key = process.env.AI_ORACLE_VOTER_2_KEY;
+    let ai1Address = ai1Key ? new ethers.Wallet(ai1Key).address : process.env.AI1_ADDRESS;
+    let ai2Address = ai2Key ? new ethers.Wallet(ai2Key).address : process.env.AI2_ADDRESS;
     if (!ai1Address || !ai2Address) {
       const signers = await ethers.getSigners();
       if (signers.length < 3) {
