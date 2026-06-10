@@ -78,11 +78,12 @@ export function getPendingBalance(pc: PublicClient, user: Address): Promise<bigi
   });
 }
 
-/** One page of a sentinel feed, walking forward from `start`. */
+/** One page of a sentinel feed, walking forward from `start`. The on-chain
+ *  page cap is 20 — more reverts `CantFetchMoreListingsThan(20)`. */
 export async function getListingsFrom(
   pc: PublicClient,
   start: bigint,
-  cnt = 40,
+  cnt = 20,
 ): Promise<{ listings: readonly Listing[]; idxs: readonly bigint[] }> {
   const [listings, idxs] = await pc.readContract({
     address: GATE,

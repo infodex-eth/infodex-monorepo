@@ -24,11 +24,18 @@ import { SENTINEL_UNSOLD, getListing, idxsForPublisher, type Listing } from "./o
  *  The burner lives in memory only, so a fresh navigation re-derives it. */
 export async function ensureBurner(page: Page): Promise<void> {
   await page.goto(routes.publish);
-  const derive = deriveBurnerButton(page);
+  // Several DeriveBurnerButton instances can coexist (publish gate + pending-
+  // uploads banner's "Derive burner to resume") — `.first()` keeps the locator
+  // strict-mode-safe; a bare isVisible() would throw on the 2-element match and
+  // the catch would silently skip the click (live-run-discovered). Wait for
+  // either surface (button or already-derived strip) instead of polling once.
+  const derive = deriveBurnerButton(page).first();
+  const strip = burnerReadyStrip(page);
+  await expect(derive.or(strip).first()).toBeVisible({ timeout: 30_000 });
   if (await derive.isVisible().catch(() => false)) {
     await derive.click();
   }
-  await expect(burnerReadyStrip(page)).toBeVisible({ timeout: 30_000 });
+  await expect(strip).toBeVisible({ timeout: 30_000 });
 }
 
 /** Derive a burner on whatever page is loaded (the inline DeriveBurnerButton on
