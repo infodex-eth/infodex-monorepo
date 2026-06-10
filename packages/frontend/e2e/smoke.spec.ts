@@ -65,9 +65,11 @@ test.describe("M16.2 smoke — injected wallet + EIP-712 burner derivation", () 
     // 3) Trigger derivation — this is wallet popup #1 (eth_signTypedData_v4).
     await deriveBtn.click();
 
-    // 4) The burner-ready strip renders the derived address.
+    // 4) The burner-ready strip renders the derived address. The address also
+    //    appears in the header wallet area, so scope to `main` to stay
+    //    single-match (Playwright strict mode rejects a 2-element locator).
     await expect(burnerReadyStrip(page)).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByText(expectedBurner)).toBeVisible();
+    await expect(page.getByRole("main").getByText(expectedBurner)).toBeVisible();
 
     // The EIP-712 popup was genuinely served by the injected wallet.
     expect(calls["eth_signTypedData_v4"] ?? 0).toBeGreaterThanOrEqual(1);

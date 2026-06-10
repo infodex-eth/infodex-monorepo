@@ -388,6 +388,9 @@ importers:
       daisyui:
         specifier: ^5.5.18
         version: 5.5.19
+      dotenv:
+        specifier: ^17.4.2
+        version: 17.4.2
       eslint:
         specifier: ^10.0.0
         version: 10.4.0(jiti@2.7.0)

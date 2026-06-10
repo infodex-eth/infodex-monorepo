@@ -19,6 +19,22 @@ First run on a fresh machine needs the browser binary once:
 pnpm exec playwright install chromium
 ```
 
+## Keys via `.env.local` (instead of inline)
+
+Instead of passing vars inline every run, drop them in a **gitignored** `.env.local` — either next to
+the harness (`packages/frontend/e2e/.env.local`) or at the package root
+(`packages/frontend/.env.local`); `e2e/env.ts` loads whichever exists. Then just run `pnpm test:e2e`:
+
+```
+E2E_SEPOLIA=1
+E2E_PUBLISHER_PK=0x<32-byte-key>
+E2E_SEPOLIA_RPC_URL=https://eth-sepolia.api.onfinality.io/rpc?apikey=<key>
+```
+
+`*.local` is gitignored — use `.env.local`, **not** `.env` (which is not ignored in this package).
+Inline / shell-exported vars override the file. Redeploy keys (`SEPOLIA_PRIVATE_KEY` etc.) stay in
+`packages/contracts/.env`, not here.
+
 ## Environment
 
 | var                   | required           | purpose                                                                      |

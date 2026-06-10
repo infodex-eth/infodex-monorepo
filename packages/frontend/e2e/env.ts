@@ -13,6 +13,16 @@
 // fast, clean, server-less skip.
 
 import { sepolia } from "viem/chains";
+import * as dotenv from "dotenv";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+
+// Load e2e secrets from .env.local (gitignored via *.local) into process.env before the reads
+// below. Resolved relative to THIS file (not cwd), checking the e2e dir first then the package
+// root, so the file can sit next to the harness (e2e/.env.local) or at packages/frontend/.
+// Inline / shell-exported vars still win (dotenv does not override).
+const envDir = dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: [resolve(envDir, ".env.local"), resolve(envDir, "..", ".env.local")] });
 
 export type Role = "publisher" | "buyer" | "admin" | "ai1" | "ai2";
 
