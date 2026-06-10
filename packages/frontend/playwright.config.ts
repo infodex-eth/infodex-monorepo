@@ -17,7 +17,11 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   reporter: [["list"]],
-  timeout: 120_000,
+  // Live publishes (FHE encrypt + Turbo upload + commit) vary 30s–3min, and a
+  // case can chain publish + buy + approve — 120s killed a healthy case-20
+  // publish mid-flight (live-run-discovered). Serial single-worker suite, so a
+  // generous cap only costs wall-clock on genuine failures.
+  timeout: 360_000,
   expect: { timeout: 15_000 },
   use: {
     baseURL: BASE_URL,

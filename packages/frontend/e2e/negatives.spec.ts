@@ -8,7 +8,7 @@ import { sepolia } from "viem/chains";
 import { parseEther, type Address, type PublicClient } from "viem";
 import { test, expect } from "./fixtures";
 import { hasRole, rolesReady, rolesSkipReason } from "./env";
-import { buyViaUi, publishListing } from "./flows";
+import { buyViaUi, delistViaUi, publishListing } from "./flows";
 import {
   COURT_TIER,
   ESCROW_STATUS,
@@ -107,16 +107,10 @@ test.describe("M16.3 buyer-guard negatives (case 21)", () => {
       priceUsd: "1.00",
     });
 
-    // Delist (raw, publisher-only) so the listing is no longer buyable.
-    const hash = await seller.walletClient.writeContract({
-      address: GATE,
-      abi: GATE_ABI,
-      functionName: "delistListing",
-      args: [listingIdx],
-      account: seller.walletClient.account!,
-      chain: sepolia,
-    });
-    await sepoliaPublic.waitForTransactionReceipt({ hash });
+    // Delist through the UI so the listing is no longer buyable. A raw wallet
+    // delistListing is impossible by design — the function resolves its caller
+    // via the burner registry and reverts for EOAs (live-run-discovered).
+    await delistViaUi(seller, sepoliaPublic, listingIdx);
 
     await expectRevert(
       sepoliaPublic,

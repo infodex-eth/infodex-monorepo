@@ -14,11 +14,18 @@ import {
   burnerReadyStrip,
   buyPanel,
   deriveBurnerButton,
+  ownedRow,
   publishDone,
   publishForm,
   routes,
 } from "./selectors";
-import { SENTINEL_UNSOLD, getListing, idxsForPublisher, type Listing } from "./onchain";
+import {
+  LISTING_STATUS,
+  SENTINEL_UNSOLD,
+  getListing,
+  idxsForPublisher,
+  type Listing,
+} from "./onchain";
 
 /** Navigate to /#/publish and ensure a burner is derived (one EIP-712 sig).
  *  The burner lives in memory only, so a fresh navigation re-derives it. */
@@ -144,6 +151,27 @@ export async function buyViaUi(buyer: RoleSession, listingIdx: bigint): Promise<
   await expect(buy).toBeEnabled();
   await buy.click();
   await expect(page.getByText(/Purchased ✓/)).toBeVisible({ timeout: 60_000 });
+}
+
+/** Delist via the Account → Published row (native confirm + burner-proxy tx)
+ *  and wait until the chain shows Delisted. On-chain `delistListing` is
+ *  proxy-gated — `_resolveWallet` reverts for EOA callers (live-run-
+ *  discovered) — so the UI's BurnerProxy path is the only delist vehicle. */
+export async function delistViaUi(
+  sess: RoleSession,
+  pc: PublicClient,
+  listingIdx: bigint,
+): Promise<void> {
+  const { page } = sess;
+  await page.goto(routes.accountPublished);
+  await deriveBurnerInPlace(page);
+  const row = ownedRow(page, listingIdx);
+  await expect(row).toBeVisible();
+  page.once("dialog", (d) => d.accept()); // native confirm()
+  await row.getByRole("button", { name: "Delist" }).click();
+  await expect
+    .poll(async () => Number((await getListing(pc, listingIdx)).status), { timeout: 60_000 })
+    .toBe(LISTING_STATUS.Delisted);
 }
 
 /** A `<select>` whose option set contains `optionSubstr` — disambiguates the

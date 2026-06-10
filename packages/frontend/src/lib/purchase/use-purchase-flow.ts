@@ -144,15 +144,26 @@ export function usePurchaseFlow({ listing, listingIdx }: UsePurchaseFlowArgs): U
 
   const strategy = Number(listing.releaseStrategy);
 
+  // Latest deps for the restore effect without depending on `getDeps`'s
+  // identity: the provider contexts may hand out fresh (but equivalent) object
+  // references on unrelated re-renders (e.g. the header's per-block ticks), and
+  // a re-run of the effect synchronously resets the phase — which would clobber
+  // a just-completed buy back to "idle" while the RPC's log index still lags
+  // its state reads (live-run-discovered: the buyer of the last copy saw
+  // "no longer available" instead of their purchase).
+  const getDepsRef = useRef(getDeps);
+  getDepsRef.current = getDeps;
+
   // Cold-reload restore. Resets to idle whenever the (wallet, listing, chain)
-  // identity changes, then — on a buy-capable chain — looks up a prior
-  // CopyPurchased and rehydrates the phase from the live escrow status. The
-  // `phaseRef.current.kind === "idle"` guards prevent clobbering an in-session
-  // action that started while the async lookup was in flight.
+  // identity REALLY changes — primitive deps only, see `getDepsRef` above —
+  // then, on a buy-capable chain, looks up a prior CopyPurchased and rehydrates
+  // the phase from the live escrow status. The `phaseRef.current.kind ===
+  // "idle"` guards prevent clobbering an in-session action that started while
+  // the async lookup was in flight.
   useEffect(() => {
     let cancelled = false;
     setPhase({ kind: "idle" });
-    const deps = getDeps();
+    const deps = getDepsRef.current();
     if (!address || !features.fheWritesEnabled || !deps) return;
     (async () => {
       setRestoring(true);
@@ -200,7 +211,7 @@ export function usePurchaseFlow({ listing, listingIdx }: UsePurchaseFlowArgs): U
     return () => {
       cancelled = true;
     };
-  }, [getDeps, address, features.fheWritesEnabled, listingIdx, strategy]);
+  }, [chain.id, address, features.fheWritesEnabled, listingIdx, strategy]);
 
   // Finality block-watch — mounted only while waiting. Re-checks `p.kind` inside
   // the updater so it never clobbers a phase the user advanced between ticks.

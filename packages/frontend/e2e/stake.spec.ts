@@ -9,6 +9,7 @@ import { rolesReady, rolesSkipReason } from "./env";
 import { buyPanel, ownedRow, routes } from "./selectors";
 import {
   buyViaUi,
+  delistViaUi,
   deriveBurnerInPlace,
   publishListing,
   waitForNewIdx,
@@ -75,19 +76,7 @@ test.describe("M16.3 stake mutation (cases 6–8)", () => {
     const { listingIdx } = await publishListing(sess, sepoliaPublic, { titleSuffix: "c7" });
     const fromBlock = await sepoliaPublic.getBlockNumber();
 
-    await sess.page.goto(routes.accountPublished);
-    await deriveBurnerInPlace(sess.page);
-    const row = ownedRow(sess.page, listingIdx);
-    await expect(row).toBeVisible();
-
-    sess.page.once("dialog", (d) => d.accept()); // native confirm()
-    await row.getByRole("button", { name: "Delist" }).click();
-
-    await expect
-      .poll(async () => Number((await getListing(sepoliaPublic, listingIdx)).status), {
-        timeout: 60_000,
-      })
-      .toBe(LISTING_STATUS.Delisted);
+    await delistViaUi(sess, sepoliaPublic, listingIdx);
     expect(
       (await listingDelistedLogs(sepoliaPublic, listingIdx, fromBlock)).length,
     ).toBeGreaterThanOrEqual(1);
