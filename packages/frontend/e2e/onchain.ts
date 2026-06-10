@@ -78,12 +78,16 @@ export function getPendingBalance(pc: PublicClient, user: Address): Promise<bigi
   });
 }
 
-/** One page of a sentinel feed, walking forward from `start`. The on-chain
- *  page cap is 20 — more reverts `CantFetchMoreListingsThan(20)`. */
+/** On-chain `getListings` page cap — more reverts `CantFetchMoreListingsThan(20)`. */
+const FETCH_PAGE = 20;
+/** Linked-list node idx = listing idx + 4 (nodes 0–3 are the sentinels). */
+const NODE_IDX_OFFSET = 4n;
+
+/** One page of a sentinel feed, walking forward from `start` (exclusive). */
 export async function getListingsFrom(
   pc: PublicClient,
   start: bigint,
-  cnt = 20,
+  cnt = FETCH_PAGE,
 ): Promise<{ listings: readonly Listing[]; idxs: readonly bigint[] }> {
   const [listings, idxs] = await pc.readContract({
     address: GATE,
@@ -94,6 +98,27 @@ export async function getListingsFrom(
   return { listings, idxs };
 }
 
+/** The WHOLE feed under a sentinel, page-walking past the 20-item cap. The e2e
+ *  stack accumulates listings across runs, and new listings link at the feed
+ *  TAIL — a single page silently misses them once the feed exceeds 20
+ *  (live-run-discovered: waitForNewIdx timed out on a successful publish). */
+export async function getAllListingsFrom(
+  pc: PublicClient,
+  sentinel: bigint,
+): Promise<{ listings: Listing[]; idxs: bigint[] }> {
+  const listings: Listing[] = [];
+  const idxs: bigint[] = [];
+  let start = sentinel;
+  for (let page = 0; page < 50; page++) {
+    const res = await getListingsFrom(pc, start);
+    listings.push(...res.listings);
+    idxs.push(...res.idxs);
+    if (res.idxs.length < FETCH_PAGE) return { listings, idxs };
+    start = res.idxs[res.idxs.length - 1] + NODE_IDX_OFFSET; // last node, exclusive
+  }
+  return { listings, idxs };
+}
+
 /** Listing indices in a sentinel feed owned by `publisher` (the WALLET — the
  *  publisher field is sealed to the wallet by `_resolveWallet` at create). */
 export async function idxsForPublisher(
@@ -101,14 +126,14 @@ export async function idxsForPublisher(
   publisher: Address,
   start: bigint,
 ): Promise<bigint[]> {
-  const { listings, idxs } = await getListingsFrom(pc, start);
+  const { listings, idxs } = await getAllListingsFrom(pc, start);
   const want = publisher.toLowerCase();
   return idxs.filter((_, i) => listings[i].publisher.toLowerCase() === want);
 }
 
 /** Whether `idx` is currently linked under `start`'s sentinel feed. */
 export async function isInFeed(pc: PublicClient, start: bigint, idx: bigint): Promise<boolean> {
-  const { idxs } = await getListingsFrom(pc, start);
+  const { idxs } = await getAllListingsFrom(pc, start);
   return idxs.includes(idx);
 }
 

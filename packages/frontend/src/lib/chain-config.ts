@@ -61,6 +61,11 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
     fheWritesEnabled: true,
     label: "Sepolia (Testnet)",
     rpcUrls: [
+      // Env-supplied private endpoint takes priority when provided (the e2e
+      // harness hands its funded RPC through here — the public defaults
+      // rate-limit under the suite's read load: purchases getLogs, receipt
+      // waits). Keyed URLs flow env→env only; never commit one.
+      ...(import.meta.env.VITE_SEPOLIA_RPC_URL ? [import.meta.env.VITE_SEPOLIA_RPC_URL] : []),
       "https://ethereum-sepolia-rpc.publicnode.com",
       "https://rpc.sepolia.org",
     ],

@@ -8,7 +8,7 @@
 import { sepolia } from "viem/chains";
 import { test, expect } from "./fixtures";
 import { rolesReady, rolesSkipReason } from "./env";
-import { buyPanel, purchasedRowBox, routes } from "./selectors";
+import { buyPanel, purchasedRow, purchasedRowBox, routes } from "./selectors";
 import { buyViaUi, publishListing } from "./flows";
 import {
   ESCROW_STATUS,
@@ -72,7 +72,17 @@ test.describe("M16.3 buyer happy path (cases 16, 17, 24 — shared listing)", ()
     const buyer = await wallets.session("buyer");
     await buyer.page.goto(routes.accountPurchased);
 
+    // The purchases scan (CopyPurchased getLogs) rides the app's hardcoded
+    // public RPC, which can flake under suite load; the view's own remedy is
+    // the Refresh button — press it like a user would (bounded retries).
     const row = purchasedRowBox(buyer.page, listingIdx);
+    for (let i = 0; i < 4 && !(await row.isVisible().catch(() => false)); i++) {
+      const failed = buyer.page.getByText(/Couldn't load your purchases/i);
+      if (await failed.isVisible().catch(() => false)) {
+        await purchasedRow.refresh(buyer.page).click();
+      }
+      await buyer.page.waitForTimeout(5_000);
+    }
     await expect(row).toBeVisible({ timeout: 20_000 });
     await expect(row.getByText("Awaiting your decision")).toBeVisible();
     // Client-side countdown (useNow) — either ticking or "window closed".
