@@ -3,6 +3,7 @@
 
 import { Buffer } from "node:buffer";
 import { parseEther } from "viem";
+import { sepolia } from "viem/chains";
 import { test, expect } from "./fixtures";
 import { rolesReady, rolesSkipReason } from "./env";
 import { buyPanel, ownedRow, routes } from "./selectors";
@@ -13,9 +14,13 @@ import {
   waitForNewIdx,
 } from "./flows";
 import {
+  GATE,
+  GATE_ABI,
   LISTING_STATUS,
   SENTINEL_UNDERSTAKED,
   SENTINEL_UNSOLD,
+  copyPurchasedLogs,
+  costWeiFor,
   getListing,
   getPendingBalance,
   idxsForPublisher,
@@ -155,8 +160,7 @@ test.describe("M16.3 sold-out stake refund (case 9)", () => {
     const buyer = await wallets.session("buyer");
 
     // Single-copy SoftFinality listing → buyer access is immediate, and buying
-    // the only copy sells it out. (Multi-copy sold-out needs ≥2 buyer keys —
-    // carry-forward to a later pass.)
+    // the only copy sells it out. (Multi-copy N=2 is case 9b below.)
     const { listingIdx } = await publishListing(seller, sepoliaPublic, {
       titleSuffix: "c9",
       priceUsd: "1.00",
@@ -188,6 +192,80 @@ test.describe("M16.3 sold-out stake refund (case 9)", () => {
         )
       ).length,
     ).toBeGreaterThanOrEqual(1);
+    expect(await getPendingBalance(sepoliaPublic, seller.address)).toBeGreaterThan(beforeBal);
+  });
+});
+
+test.describe("M16.3 multi-copy sold-out stake refund (case 9b, N=2)", () => {
+  test.skip(
+    !rolesReady("publisher", "buyer", "admin"),
+    rolesSkipReason("publisher", "buyer", "admin"),
+  );
+
+  test("case 9b — N=2: ListingSold on the last buy, refund only on the LAST settle", async ({
+    wallets,
+    sepoliaPublic,
+  }) => {
+    const seller = await wallets.session("publisher");
+    const buyer = await wallets.session("buyer");
+    // Buyer #2 is the admin wallet — no extra role/env var needed; it buys and
+    // approves via raw contract writes (the cases-20/21/23 pattern).
+    const admin = await wallets.session("admin");
+
+    const { listingIdx, listing } = await publishListing(seller, sepoliaPublic, {
+      titleSuffix: "c9b",
+      priceUsd: "1.00",
+      copies: 2,
+      releaseStrategy: 0,
+    });
+    const fromBlock = await sepoliaPublic.getBlockNumber();
+    const beforeBal = await getPendingBalance(sepoliaPublic, seller.address);
+
+    await buyViaUi(buyer, listingIdx);
+    const cost = costWeiFor(listing.priceCentsUSD);
+    const buyHash = await admin.walletClient.writeContract({
+      address: GATE,
+      abi: GATE_ABI,
+      functionName: "buyListing",
+      args: [listingIdx],
+      value: cost,
+      account: admin.walletClient.account!,
+      chain: sepolia,
+    });
+    await sepoliaPublic.waitForTransactionReceipt({ hash: buyHash });
+
+    // Selling the LAST copy fires ListingSold immediately…
+    expect(
+      (await listingSoldLogs(sepoliaPublic, listingIdx, fromBlock)).length,
+    ).toBeGreaterThanOrEqual(1);
+    // …but the residual-stake refund must wait until EVERY escrow settles.
+    const refunds = () =>
+      stakeRefundedOnSoldOutLogs(sepoliaPublic, { listingIdx, publisher: seller.address }, fromBlock);
+    expect((await refunds()).length).toBe(0);
+
+    // Settle #1 — the buyer approves honestly through the UI.
+    await buyPanel.receiveButton(buyer.page).click();
+    await expect(buyPanel.decryptedBanner(buyer.page)).toBeVisible({ timeout: 60_000 });
+    await buyPanel.ratingSelect(buyer.page).selectOption("7");
+    await buyPanel.approveButton(buyer.page).click();
+    await expect(buyPanel.completedBanner(buyer.page)).toBeVisible({ timeout: 60_000 });
+    expect((await refunds()).length).toBe(0); // one of two settled — still held
+
+    // Settle #2 — the admin approves via raw approveDelivery (the LAST settle).
+    const adminEscrowId = (
+      await copyPurchasedLogs(sepoliaPublic, { buyer: admin.address, listingIdx }, fromBlock)
+    )[0].args.escrowId!;
+    const approveHash = await admin.walletClient.writeContract({
+      address: GATE,
+      abi: GATE_ABI,
+      functionName: "approveDelivery",
+      args: [adminEscrowId, 6],
+      account: admin.walletClient.account!,
+      chain: sepolia,
+    });
+    await sepoliaPublic.waitForTransactionReceipt({ hash: approveHash });
+
+    expect((await refunds()).length).toBeGreaterThanOrEqual(1);
     expect(await getPendingBalance(sepoliaPublic, seller.address)).toBeGreaterThan(beforeBal);
   });
 });

@@ -16,7 +16,7 @@ import {
   routes,
   stakeControls,
 } from "./selectors";
-import { ensureBurner, publishListing } from "./flows";
+import { deriveBurnerInPlace, ensureBurner, publishListing } from "./flows";
 import {
   LISTING_STATUS,
   SENTINEL_UNSOLD,
@@ -107,16 +107,22 @@ test.describe("M16.3 publish (cases 1–5)", () => {
 
     // A bricked listing (committed on-chain, manifest never reached Arweave)
     // surfaces an "upload unfinished" badge + "Finish upload" → RecoverUploadModal.
-    // Producing one requires a mid-batch Turbo failure (see robustness.spec.ts);
-    // when none is present on the stack this case has nothing to recover.
+    // The robustness.spec Turbo mid-batch outage test seeds one permanently on
+    // the stack; when none is present this case has nothing to recover.
     const finish = stakeControls.finishUploadButton(sess.page);
     const present = await finish
       .first()
-      .waitFor({ state: "visible", timeout: 10_000 })
+      .waitFor({ state: "visible", timeout: 30_000 })
       .then(() => true)
       .catch(() => false);
-    test.skip(!present, "No bricked listing on the stack — seed one via a mid-batch upload failure");
+    test.skip(
+      !present,
+      "No bricked listing on the stack — run the robustness.spec Turbo-outage test once to seed it",
+    );
 
+    // The CTA renders without a burner but is enabled only once one is derived
+    // (`writesReady` — the recovery modal needs the burner signature).
+    await deriveBurnerInPlace(sess.page);
     await finish.first().click();
     await expect(sess.page.getByRole("heading", { name: "Finish upload" })).toBeVisible();
     await expect(
