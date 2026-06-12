@@ -17,5 +17,10 @@
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["**/*.ts", "../src/lib/burner/master-key.ts", "../src/lib/burner/burner-signer.ts"]
+  "include": [
+    "**/*.ts",
+    "../src/lib/burner/master-key.ts",
+    "../src/lib/burner/burner-signer.ts",
+    "../src/lib/burner/register-burner.ts"
+  ]
 }

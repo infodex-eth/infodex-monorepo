@@ -5,7 +5,7 @@
 // overpay-refund and the dispute setup send real txs.
 
 import { sepolia } from "viem/chains";
-import { parseEther, type Address, type PublicClient } from "viem";
+import { parseEther, type Address } from "viem";
 import { test, expect } from "./fixtures";
 import { hasRole, rolesReady, rolesSkipReason } from "./env";
 import { buyViaUi, delistViaUi, publishListing } from "./flows";
@@ -16,30 +16,12 @@ import {
   GATE_ABI,
   copyPurchasedLogs,
   costWeiFor,
+  expectRevert,
   getEscrow,
   getListing,
   metaEvidenceLogs,
   waitForBlockNumber,
 } from "./onchain";
-
-/** Assert an eth_call from `account` reverts with the named custom error. */
-async function expectRevert(
-  pc: PublicClient,
-  account: Address,
-  call: { functionName: string; args: readonly unknown[]; value?: bigint },
-  errorName: string,
-): Promise<void> {
-  await expect(
-    pc.simulateContract({
-      address: GATE,
-      abi: GATE_ABI,
-      account,
-      functionName: call.functionName as never,
-      args: call.args as never,
-      value: call.value,
-    }),
-  ).rejects.toThrow(new RegExp(errorName));
-}
 
 test.describe("M16.3 buyer-guard negatives (case 21)", () => {
   test.skip(!rolesReady("publisher", "buyer"), rolesSkipReason("publisher", "buyer"));

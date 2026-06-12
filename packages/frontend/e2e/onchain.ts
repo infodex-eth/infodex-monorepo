@@ -8,7 +8,8 @@
 // app's `@/` alias (escrow.ts, buy.ts, dispute.ts, …) would fail to resolve at
 // runtime — hence the enums below are re-declared locally rather than imported.
 
-import type { Address, PublicClient, ReadContractReturnType } from "viem";
+import { expect } from "@playwright/test";
+import type { Abi, Address, PublicClient, ReadContractReturnType } from "viem";
 import { FHEListingsGate, JurorCourt, BurnerProxy, BurnerRegistry } from "../src/contracts";
 import { WEI_PER_CENT } from "../src/lib/publish/stake";
 
@@ -209,6 +210,92 @@ export function metaEvidenceLogs(pc: PublicClient, fromBlock: bigint) {
     eventName: "MetaEvidence",
     fromBlock,
   });
+}
+
+// ── court-lifecycle events (M16.4) ──
+
+/** ERC-1497 `Evidence` (gate) — `_party` is the submitting buyer/seller. */
+export function evidenceLogs(pc: PublicClient, evidenceGroupID: bigint, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "Evidence",
+    args: { _evidenceGroupID: evidenceGroupID },
+    fromBlock,
+  });
+}
+
+export function retrialTriggeredLogs(pc: PublicClient, escrowId: bigint, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "RetrialTriggered",
+    args: { escrowId },
+    fromBlock,
+  });
+}
+
+export function defaultFinalizedLogs(pc: PublicClient, escrowId: bigint, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "DefaultFinalized",
+    args: { escrowId },
+    fromBlock,
+  });
+}
+
+export function fallbackSettledLogs(pc: PublicClient, escrowId: bigint, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: GATE,
+    abi: GATE_ABI,
+    eventName: "FallbackSettled",
+    args: { escrowId },
+    fromBlock,
+  });
+}
+
+/** `RulingExecuted(disputeID, ruling, round)` (court). */
+export function rulingExecutedLogs(pc: PublicClient, disputeID: bigint, fromBlock: bigint) {
+  return pc.getContractEvents({
+    address: JurorCourt.address,
+    abi: JurorCourt.abi,
+    eventName: "RulingExecuted",
+    args: { disputeID },
+    fromBlock,
+  });
+}
+
+// ── revert assertion (lifted from negatives.spec.ts for M16.4 reuse) ──
+
+/** Assert an eth_call from `account` reverts with the named custom error.
+ *  `simulateContract`: no gas, no state change; viem decodes the error name
+ *  from the supplied ABI. Default target is the gate — pass `address`/`abi`
+ *  for other contracts, or a merged ABI when the error is declared elsewhere
+ *  (e.g. `UnsupportedTierInV1` lives on the JurorCourt and bubbles through
+ *  `raiseDispute`). */
+export async function expectRevert(
+  pc: PublicClient,
+  account: Address,
+  call: {
+    address?: Address;
+    abi?: Abi;
+    functionName: string;
+    args: readonly unknown[];
+    value?: bigint;
+  },
+  errorName: string,
+): Promise<void> {
+  await expect(
+    pc.simulateContract({
+      address: call.address ?? GATE,
+      abi: call.abi ?? GATE_ABI,
+      account,
+      functionName: call.functionName as never,
+      args: call.args as never,
+      value: call.value,
+    }),
+  ).rejects.toThrow(new RegExp(errorName));
 }
 
 // ── time / polling helpers (short-window stack: deadlines are seconds away) ──
