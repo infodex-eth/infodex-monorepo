@@ -1,3 +1,4 @@
+import * as courtLib from "../tasks/lib/court";
 import {
   BurnerProxy,
   BurnerProxyFactory,
@@ -8,7 +9,7 @@ import {
   JurorCourt,
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
-import { ContractTransactionResponse, HDNodeWallet, Wallet, Signer } from "ethers";
+import { ContractTransactionResponse, Signer } from "ethers";
 import { ethers, fhevm } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 
@@ -24,6 +25,16 @@ import { time } from "@nomicfoundation/hardhat-network-helpers";
 /// burner stack and provide a `createListingViaProxy` convenience to keep the
 /// existing test bodies focused on listing/escrow logic rather than burner
 /// plumbing.
+///
+/// JuryWiring: the burner-stack and court-automation bodies live in
+/// `tasks/lib/court.ts` (hre-injected, raw-`Wallet`-friendly, no
+/// `time.increase`) so Hardhat tasks can reuse them on a real network. This
+/// module keeps its exact pre-JuryWiring API as thin wrappers binding the
+/// Hardhat singletons (`ethers`, `fhevm`, `time`).
+
+/// The `{ ethers, fhevm }` context the lifted helpers run against — in tests,
+/// always the Hardhat singletons.
+const ctx: courtLib.CourtCtx = { ethers, fhevm };
 
 /// Deploy a fresh `BurnerRegistry` + `BurnerProxyFactory` pair. Both are
 /// stateless across publishers, so a single pair is reused inside a single
@@ -49,7 +60,7 @@ export async function deployBurnerStack(
 /// Burner-style signer for tests. Either a Hardhat-managed signer or an
 /// ephemeral `ethers.Wallet` derived from a private key — both implement the
 /// `signTypedData` method that EIP-712 sigs require.
-export type BurnerSigner = HardhatEthersSigner | Wallet | HDNodeWallet;
+export type BurnerSigner = courtLib.BurnerSigner;
 
 /// Build a `RegisterBurner({wallet})` EIP-712 signature with `burner` as the
 /// signer. The domain mirrors the on-chain `EIP712("InfoDEX-BurnerRegistry",
@@ -61,19 +72,7 @@ export async function signRegisterBurner(
   registry: BurnerRegistry,
   wallet: string,
 ): Promise<string> {
-  const network = await ethers.provider.getNetwork();
-  const registryAddr = await registry.getAddress();
-  const domain = {
-    name: "InfoDEX-BurnerRegistry",
-    version: "1",
-    chainId: network.chainId,
-    verifyingContract: registryAddr,
-  };
-  const types = {
-    RegisterBurner: [{ name: "wallet", type: "address" }],
-  };
-  const value = { wallet };
-  return burner.signTypedData(domain, types, value);
+  return courtLib.signRegisterBurner(ctx, burner, registry, wallet);
 }
 
 /// Register `burner` under `wallet` in the registry (using the burner's
@@ -88,14 +87,7 @@ export async function setupBurnerProxy(
   burner: HardhatEthersSigner,
   opts?: { fundWei?: bigint },
 ): Promise<{ proxy: BurnerProxy; proxyAddr: string }> {
-  const sig = await signRegisterBurner(burner, registry, wallet.address);
-  await registry
-    .connect(wallet)
-    .fundAndRegister(burner.address, sig, { value: opts?.fundWei ?? 0n });
-  await factory.connect(burner).deployProxy(burner.address);
-  const proxyAddr = await factory.predictProxyAddress(burner.address);
-  const proxy = (await ethers.getContractAt("BurnerProxy", proxyAddr, burner)) as BurnerProxy;
-  return { proxy, proxyAddr };
+  return courtLib.setupBurnerProxy(ctx, registry, factory, wallet, burner, opts);
 }
 
 /// Tuple matching the Phase 1 `createListing` ABI ordering (manifestId
@@ -207,27 +199,20 @@ export async function wireBurnerRegistry(
 // publicly decryptable (all-voted trigger in `castVote`, or the window-close
 // `requestFinalize`) → an off-chain `hre.fhevm.publicDecrypt` yields the
 // KMS-signed cleartexts + proof → anyone calls `finalize`, where
-// `FHE.checkSignatures` is the trust anchor. These helpers keep the (large)
-// number of ported call sites DRY.
+// `FHE.checkSignatures` is the trust anchor.
+//
+// JuryWiring: the bodies moved to `tasks/lib/court.ts` so `task:arbitrate`
+// can drive the same flow on live Sepolia. These wrappers bind the Hardhat
+// singletons and the `time.increase` window-close shortcut, keeping the
+// (large) number of ported call sites unchanged.
 // ─────────────────────────────────────────────────────────────────────────
 
 /// A single v1 juror wired to a burner proxy, so encrypted `castVote` calls
 /// route through `JurorCourt._resolveWallet()` to the juror wallet.
-export type JurorProxy = {
-  proxy: BurnerProxy;
-  proxyAddr: string;
-  burner: HardhatEthersSigner;
-  /// The resolved juror wallet (admin / ai1 / ai2 address) — the canonical
-  /// key into `ballotOf` and the order `finalize` rebuilds handles in.
-  wallet: string;
-};
+export type JurorProxy = courtLib.JurorProxy;
 
 /// The fixed v1 fast-lane voter set `{admin, ai1, ai2}`, each behind a proxy.
-export type CourtVoters = {
-  admin: JurorProxy;
-  ai1: JurorProxy;
-  ai2: JurorProxy;
-};
+export type CourtVoters = courtLib.CourtVoters;
 
 /// Wire the AI voter slots on the court and stand up burner proxies for all
 /// three v1 jurors. `admin` must be the court's deployer/admin (its resolved
@@ -243,15 +228,18 @@ export async function setupCourtVoters(
   ai2: HardhatEthersSigner,
   ai2Burner: HardhatEthersSigner,
 ): Promise<CourtVoters> {
-  await court.connect(admin).setAIVoters(ai1.address, ai2.address);
-  const a = await setupBurnerProxy(registry, factory, admin, adminBurner);
-  const b = await setupBurnerProxy(registry, factory, ai1, ai1Burner);
-  const c = await setupBurnerProxy(registry, factory, ai2, ai2Burner);
-  return {
-    admin: { ...a, burner: adminBurner, wallet: admin.address },
-    ai1: { ...b, burner: ai1Burner, wallet: ai1.address },
-    ai2: { ...c, burner: ai2Burner, wallet: ai2.address },
-  };
+  return courtLib.setupCourtVoters(
+    ctx,
+    registry,
+    factory,
+    court,
+    admin,
+    adminBurner,
+    ai1,
+    ai1Burner,
+    ai2,
+    ai2Burner,
+  );
 }
 
 /// Cast one encrypted ballot (1 = seller wins, 2 = buyer wins) through a
@@ -265,16 +253,7 @@ export async function castVoteViaProxy(
   disputeId: bigint | number,
   vote: bigint,
 ): Promise<ContractTransactionResponse> {
-  const enc = await fhevm
-    .createEncryptedInput(courtAddress, juror.proxyAddr)
-    .add128(vote)
-    .encrypt();
-  const data = court.interface.encodeFunctionData("castVote", [
-    disputeId,
-    enc.handles[0] as unknown as string,
-    enc.inputProof as unknown as string,
-  ]);
-  return juror.proxy.connect(juror.burner).executeBatch([{ to: courtAddress, value: 0n, data }]);
+  return courtLib.castVoteViaProxy(ctx, court, courtAddress, juror, disputeId, vote);
 }
 
 /// Read the round's three ballot handles in the canonical `{admin, ai1, ai2}`
@@ -289,25 +268,18 @@ export async function finalizeDispute(
   disputeId: bigint | number,
   from: Signer,
 ): Promise<ContractTransactionResponse> {
-  const round = await court.getAppealRound(disputeId);
-  const handles = [
-    await court.ballotOf(disputeId, round, voters.admin.wallet),
-    await court.ballotOf(disputeId, round, voters.ai1.wallet),
-    await court.ballotOf(disputeId, round, voters.ai2.wallet),
-  ];
-  const { abiEncodedClearValues, decryptionProof } = await fhevm.publicDecrypt(handles);
-  return court.connect(from).finalize(disputeId, abiEncodedClearValues, decryptionProof);
+  return courtLib.finalizeDispute(ctx, court, voters, disputeId, from);
 }
 
 /// End-to-end replacement for the old `executeRuling(id, s, b, …)` shortcut.
 /// Casts the given per-juror ballots inside the vote window, then drives the
 /// permissionless finalize path. `votes` maps jurors to 1 (seller) / 2
 /// (buyer); omit a juror to abstain. With fewer than three voters the window
-/// must close first, so the helper time-travels past the 24h deadline and
-/// calls `requestFinalize`; pass `opts.allVoted` when all three vote (the
-/// in-`castVote` trigger already marked the round, so no time-travel). `from`
-/// drives `requestFinalize` + `finalize` — any signer, to exercise
-/// permissionlessness.
+/// must close first, so the wrapper binds a `waitPastVoteDeadline` that
+/// time-travels past the 24h deadline before `requestFinalize`; pass
+/// `opts.allVoted` when all three vote (the in-`castVote` trigger already
+/// marked the round, so no time-travel). `from` drives `requestFinalize` +
+/// `finalize` — any signer, to exercise permissionlessness.
 export async function ruleViaCourt(
   court: JurorCourt,
   courtAddress: string,
@@ -317,16 +289,10 @@ export async function ruleViaCourt(
   from: Signer,
   opts?: { allVoted?: boolean },
 ): Promise<ContractTransactionResponse> {
-  if (votes.admin !== undefined)
-    await castVoteViaProxy(court, courtAddress, voters.admin, disputeId, votes.admin);
-  if (votes.ai1 !== undefined)
-    await castVoteViaProxy(court, courtAddress, voters.ai1, disputeId, votes.ai1);
-  if (votes.ai2 !== undefined)
-    await castVoteViaProxy(court, courtAddress, voters.ai2, disputeId, votes.ai2);
-
-  if (!opts?.allVoted) {
-    await time.increase(TEST_WINDOWS.voteWindow + 10);
-    await court.connect(from).requestFinalize(disputeId);
-  }
-  return finalizeDispute(court, voters, disputeId, from);
+  return courtLib.ruleViaCourt(ctx, court, courtAddress, voters, disputeId, votes, from, {
+    allVoted: opts?.allVoted,
+    waitPastVoteDeadline: async () => {
+      await time.increase(TEST_WINDOWS.voteWindow + 10);
+    },
+  });
 }

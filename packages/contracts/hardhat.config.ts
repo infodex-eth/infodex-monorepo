@@ -74,7 +74,10 @@ const config: HardhatUserConfig = {
       // If the private key exists in .env, use it. Otherwise, fallback to an empty array
       accounts: SEPOLIA_PRIVATE_KEY ? [SEPOLIA_PRIVATE_KEY] : [],
       chainId: 11155111,
-      url: `https://sepolia.drpc.org`,
+      // JuryWiring deliverable 7: the arbitration daemon polls events
+      // continuously and needs a non-rate-limited endpoint; the public dRPC
+      // fallback is fine for one-shot deploys/tasks.
+      url: process.env.SEPOLIA_RPC_URL || "https://sepolia.drpc.org",
     },
   },
   paths: {
