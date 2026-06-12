@@ -19,6 +19,7 @@ import "./tasks/FHECounter";
 import "./tasks/probeWallet";
 import "./tasks/seedListings";
 import "./tasks/relistBundle";
+import "./tasks/courtOnboard";
 
 // Run 'npx hardhat vars setup' to see the list of variables that need to be set
 const MNEMONIC: string = vars.get(
