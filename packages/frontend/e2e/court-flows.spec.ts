@@ -12,7 +12,7 @@
 //
 // Wall-clock: each vote round burns its ~30s window only when fewer than
 // three jurors vote (all-voted rounds finalize early); appeal/retrial windows
-// always burn ~30s. The multi-round traces override the per-test timeout.
+// always burn ~90s. The multi-round traces override the per-test timeout.
 
 import { sepolia } from "viem/chains";
 import { encodeFunctionData, type Address, type PublicClient } from "viem";
@@ -26,7 +26,6 @@ import {
   ESCROW_STATUS,
   GATE,
   GATE_ABI,
-  copyPurchasedLogs,
   costWeiFor,
   defaultFinalizedLogs,
   expectRevert,
@@ -43,6 +42,7 @@ import {
   VOTE,
   appealContribution,
   appealViaProxy,
+  buyAndRaise,
   castBallots,
   courtExtraData,
   courtVoters,
@@ -54,7 +54,6 @@ import {
   preEncryptBallots,
   prefundAppeal,
   proxyActor,
-  raiseDisputeRaw,
   runVoteRound,
   settleAfterWindow,
   userDecryptHandle,
@@ -79,32 +78,26 @@ function majorityOf(
     .map((v) => voters[v].wallet);
 }
 
-/** Publish a fresh $10 one-copy listing through the UI and buy it raw from the
- *  buyer wallet. Returns the dispute-ready escrow. */
-async function publishAndBuy(
+/** Publish a fresh $10 one-copy listing through the UI (the only way to mint
+ *  one). The buy is deliberately NOT here: the dispute window (120s) opens at
+ *  the buy block, so every case stages its funding/ballots/prefunds first and
+ *  then runs the window-critical `buyAndRaise` pair back-to-back. */
+async function publishFor(
   seller: RoleSession,
-  buyer: RoleSession,
   pc: PublicClient,
   suffix: string,
-): Promise<{ listingIdx: bigint; listing: Listing; escrowId: bigint }> {
-  const { listingIdx, listing } = await publishListing(seller, pc, {
-    titleSuffix: suffix,
-    priceUsd: "10.00",
-  });
-  const fromBlock = await pc.getBlockNumber();
-  const hash = await buyer.walletClient.writeContract({
-    address: GATE,
-    abi: GATE_ABI,
-    functionName: "buyListing",
-    args: [listingIdx],
-    value: costWeiFor(listing.priceCentsUSD),
-    account: buyer.walletClient.account!,
-    chain: sepolia,
-  });
-  await pc.waitForTransactionReceipt({ hash });
-  const logs = await copyPurchasedLogs(pc, { buyer: buyer.address, listingIdx }, fromBlock);
-  expect(logs.length).toBe(1);
-  return { listingIdx, listing, escrowId: logs[0].args.escrowId! };
+): Promise<{ listingIdx: bigint; listing: Listing }> {
+  return publishListing(seller, pc, { titleSuffix: suffix, priceUsd: "10.00" });
+}
+
+/** The staged buy → immediate raise (see `court.ts#buyAndRaise`). */
+function buyAndRaiseStaged(
+  pc: PublicClient,
+  buyer: RoleSession,
+  listingIdx: bigint,
+  listing: Listing,
+): Promise<{ escrowId: bigint; disputeId: bigint }> {
+  return buyAndRaise(pc, buyer.walletClient, listingIdx, listing, costWeiFor(listing.priceCentsUSD));
 }
 
 /** Wallet hygiene at trace start: park refunds from prior traces back into the
@@ -127,18 +120,22 @@ test.describe("M16.4 court A — snapshot stability, tier dispatch, quorum, plat
     const voters = await courtVoters(pc);
     await drainRoles(pc, seller, buyer, admin);
 
-    const { listingIdx, listing, escrowId } = await publishAndBuy(seller, buyer, pc, "c10");
+    const { listingIdx, listing } = await publishFor(seller, pc, "c10");
     const C = listing.snapshotCourtCostWei;
     const D = listing.snapshotDeterrenceWei;
 
-    // Everything that costs a block happens BEFORE the dispute window opens:
-    // voter gas + ballot ciphertexts (dispute-independent by construction).
+    // Everything that costs a block happens BEFORE the buy opens the dispute
+    // window: voter gas + ballot ciphertexts (dispute-independent by
+    // construction) + the case-10 price move.
     await fundVotersForRounds(pc, voters, admin.walletClient, 1);
     const ballots = await preEncryptBallots(voters, SELLER_2_BUYER_1);
 
-    // ── case 11 — tier dispatch. Small is the only v1 lane; Medium/Large die
-    // in JurorCourt.arbitrationCost / createDispute and bubble up through
-    // raiseDispute. Simulated (no gas, no state), at both ABI layers.
+    // ── case 11 — tier dispatch at the JurorCourt ABI layer (direct viem
+    // calls): `arbitrationCost` is pure and `createDispute` has no caller
+    // gate — both die at the tier decode. The gate-layer bubble through
+    // `raiseDispute` is real but un-simulatable outside the buy→raise gap
+    // (EscrowLib's window/status guards run first), so the court layer is
+    // where the negative is asserted.
     for (const tier of [COURT_TIER.Medium, COURT_TIER.Large]) {
       await expectRevert(
         pc,
@@ -155,17 +152,19 @@ test.describe("M16.4 court A — snapshot stability, tier dispatch, quorum, plat
         pc,
         buyer.address,
         {
-          abi: [...GATE_ABI, ...COURT_ABI],
-          functionName: "raiseDispute",
-          args: [escrowId, tier],
-          value: C + D,
+          address: COURT,
+          abi: COURT_ABI,
+          functionName: "createDispute",
+          args: [2n, courtExtraData(C, tier)],
         },
         "UnsupportedTierInV1",
       );
     }
 
     // ── case 10 — freeze-check setup: move the live ETH price AFTER the
-    // listing snapshotted S. Every payout below must keep deriving from S.
+    // listing snapshotted S (and before the buy — the buy itself prices off
+    // the live var, with the constant-cost excess refunded; every dispute
+    // value below must keep deriving from S).
     const priceBefore = await pc.readContract({
       address: GATE,
       abi: GATE_ABI,
@@ -185,8 +184,9 @@ test.describe("M16.4 court A — snapshot stability, tier dispatch, quorum, plat
     await setPrice(priceBefore * 2n);
 
     try {
-      // raiseDispute(Small) — case 11's positive arm.
-      const disputeId = await raiseDisputeRaw(pc, buyer.walletClient, escrowId, listing);
+      // The window-critical pair, staged: buy → immediate raiseDispute(Small)
+      // (case 11's positive arm).
+      const { escrowId, disputeId } = await buyAndRaiseStaged(pc, buyer, listingIdx, listing);
       expect(Number((await getEscrow(pc, escrowId)).status)).toBe(ESCROW_STATUS.InDispute);
 
       // ── case 12 (route 1), votes first — 2 same-side + 1 differing. The
@@ -273,8 +273,9 @@ test.describe("M16.4 court A — snapshot stability, tier dispatch, quorum, plat
 test.describe("M16.4 court B — no-majority chain: quorum route 2, tie appeals, 50/50 fallback (cases 12/14/15 + 18-negative)", () => {
   test.skip(!rolesReady(...ROLES), rolesSkipReason(...ROLES));
 
-  // One it for the whole chain: the tie appeals must land inside ~30s appeal
-  // windows, which inter-test overhead would eat. One listing, one dispute,
+  // One it for the whole chain: the tie appeals must land inside the 90s
+  // appeal windows, which inter-test overhead would eat. One listing, one
+  // dispute,
   // three no-majority rounds bridged by the buyer's two free tie appeals
   // (JuryWiring dispute-7 shape).
   test("cases 12+14+15 — split vote → tie appeal ×2 → 50/50 fallback (+ case 18/15 negatives)", async ({
@@ -288,19 +289,22 @@ test.describe("M16.4 court B — no-majority chain: quorum route 2, tie appeals,
     const voters = await courtVoters(pc);
     await drainRoles(pc, seller, buyer, admin);
 
-    const { listingIdx, listing, escrowId } = await publishAndBuy(seller, buyer, pc, "c12b");
+    const { listingIdx, listing } = await publishFor(seller, pc, "c12b");
     const C = listing.snapshotCourtCostWei;
     const D = listing.snapshotDeterrenceWei;
 
     // EVERYTHING that costs a block or a relayer round-trip happens before
-    // the dispute opens: voter gas, the buyer's appeal gas (tie appeals are
-    // value-0 but the proxy batch still needs gas), the publisher actor for
-    // the negative, and the round-0 ballots.
+    // the buy opens the dispute window: voter gas, the buyer's appeal gas
+    // (tie appeals are value-0 but the proxy batch still needs gas), the
+    // publisher actor for the negative, and the round-0 ballots.
     await fundVotersForRounds(pc, voters, admin.walletClient, 1);
     const buyerActor = await proxyActor(pc, "buyer");
     const publisherActor = await proxyActor(pc, "publisher");
     await prefundAppeal(pc, buyerActor, 0n);
     const ballots = await preEncryptBallots(voters, SPLIT_1_1);
+
+    const fromBlock = await pc.getBlockNumber();
+    const { escrowId, disputeId } = await buyAndRaiseStaged(pc, buyer, listingIdx, listing);
     const publisherTieAppealSim = {
       address: publisherActor.proxyAddr,
       abi: [...BurnerProxy.abi, ...GATE_ABI],
@@ -319,9 +323,6 @@ test.describe("M16.4 court B — no-majority chain: quorum route 2, tie appeals,
         ],
       ],
     } as const;
-
-    const fromBlock = await pc.getBlockNumber();
-    const disputeId = await raiseDisputeRaw(pc, buyer.walletClient, escrowId, listing);
 
     // ── case 12 (route 2): two ballots cast, one abstention → the vote
     // window must close, then any wallet drives requestFinalize →
@@ -432,12 +433,13 @@ test.describe("M16.4 court C — majority appeal mechanics (case 13)", () => {
     const voters = await courtVoters(pc);
     await drainRoles(pc, seller, buyer, admin);
 
-    const { listingIdx, listing, escrowId } = await publishAndBuy(seller, buyer, pc, "c13");
+    const { listingIdx, listing } = await publishFor(seller, pc, "c13");
     const C = listing.snapshotCourtCostWei;
     const D = listing.snapshotDeterrenceWei;
 
     // Both rounds' gas + ballots + the buyer's 2C appeal float are staged
-    // BEFORE the dispute opens — nothing burns a block inside a window.
+    // BEFORE the buy opens the dispute window — nothing burns a block inside
+    // a window.
     await fundVotersForRounds(pc, voters, admin.walletClient, 2);
     const buyerActor = await proxyActor(pc, "buyer");
     const publisherActor = await proxyActor(pc, "publisher");
@@ -449,7 +451,7 @@ test.describe("M16.4 court C — majority appeal mechanics (case 13)", () => {
       ai2: VOTE.seller,
     });
 
-    const disputeId = await raiseDisputeRaw(pc, buyer.walletClient, escrowId, listing);
+    const { escrowId, disputeId } = await buyAndRaiseStaged(pc, buyer, listingIdx, listing);
     expect((await runVoteRound(pc, voters, disputeId, round0, buyer.walletClient)).ruling).toBe(1);
 
     // appealCost: 2C for the first majority appeal.
@@ -543,13 +545,13 @@ test.describe("M16.4 court D — verdict-flip 2-round trace, final = seller (cas
     const voters = await courtVoters(pc);
     await drainRoles(pc, seller, buyer, admin);
 
-    const { listingIdx, listing, escrowId } = await publishAndBuy(seller, buyer, pc, "c13a1");
+    const { listingIdx, listing } = await publishFor(seller, pc, "c13a1");
     const C = listing.snapshotCourtCostWei;
     const D = listing.snapshotDeterrenceWei;
 
-    // Stage all three rounds before the dispute opens: voter gas, both
-    // appellants' floats, and every round's ballots (encryption binds only
-    // (court, proxy) — never the round).
+    // Stage all three rounds before the buy opens the dispute window: voter
+    // gas, both appellants' floats, and every round's ballots (encryption
+    // binds only (court, proxy) — never the round).
     const buyerActor = await proxyActor(pc, "buyer");
     const publisherActor = await proxyActor(pc, "publisher");
     await fundVotersForRounds(pc, voters, admin.walletClient, 3);
@@ -568,7 +570,7 @@ test.describe("M16.4 court D — verdict-flip 2-round trace, final = seller (cas
     });
 
     // Round 0 — seller wins 2–1.
-    const disputeId = await raiseDisputeRaw(pc, buyer.walletClient, escrowId, listing);
+    const { escrowId, disputeId } = await buyAndRaiseStaged(pc, buyer, listingIdx, listing);
     expect((await runVoteRound(pc, voters, disputeId, r0, buyer.walletClient)).ruling).toBe(1);
 
     // Round 1 — buyer (loser) appeals at 2C; buyer wins 2–1.
@@ -624,7 +626,7 @@ test.describe("M16.4 court E — verdict-flip 2-round trace, final = buyer (case
     const voters = await courtVoters(pc);
     await drainRoles(pc, seller, buyer, admin);
 
-    const { listingIdx, listing, escrowId } = await publishAndBuy(seller, buyer, pc, "c13a2");
+    const { listingIdx, listing } = await publishFor(seller, pc, "c13a2");
     const C = listing.snapshotCourtCostWei;
     const D = listing.snapshotDeterrenceWei;
 
@@ -645,7 +647,7 @@ test.describe("M16.4 court E — verdict-flip 2-round trace, final = buyer (case
       ai2: VOTE.buyer,
     });
 
-    const disputeId = await raiseDisputeRaw(pc, buyer.walletClient, escrowId, listing);
+    const { escrowId, disputeId } = await buyAndRaiseStaged(pc, buyer, listingIdx, listing);
     expect((await runVoteRound(pc, voters, disputeId, r0, buyer.walletClient)).ruling).toBe(1);
 
     await appealViaProxy(pc, buyerActor, escrowId, 2n * C);
@@ -698,11 +700,11 @@ test.describe("M16.4 court F — buyer-abandons-dispute default (case 18)", () =
     const voters = await courtVoters(pc);
     await drainRoles(pc, seller, buyer, admin);
 
-    const { listingIdx, listing, escrowId } = await publishAndBuy(seller, buyer, pc, "c18");
+    const { listingIdx, listing } = await publishFor(seller, pc, "c18");
     const C = listing.snapshotCourtCostWei;
     const D = listing.snapshotDeterrenceWei;
 
-    const disputeId = await raiseDisputeRaw(pc, buyer.walletClient, escrowId, listing);
+    const { escrowId, disputeId } = await buyAndRaiseStaged(pc, buyer, listingIdx, listing);
 
     // Zero votes cast: the window closes, ANY wallet runs requestFinalize and
     // finalize over the three distinct no-vote placeholders (the M16.0

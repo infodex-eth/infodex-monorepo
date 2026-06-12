@@ -14,7 +14,7 @@
 //   1. Ballots are encrypted BEFORE the vote window opens — encryption binds
 //      only `(courtAddress, proxyAddr)`, never the disputeId.
 //   2. All funding tops up happen BEFORE `raiseDispute`/`appeal` — a top-up tx
-//      inside a ~30s window costs a block and loses the race.
+//      inside a short window costs a block and loses the race.
 //   3. Vote txs go out in PARALLEL (independent burner EOAs) with a ~400k
 //      gasLimit margin — the third vote runs the all-voted `_markDecryptable`
 //      trigger that a `votesCast < 2`-time estimate misses.
@@ -464,28 +464,98 @@ export async function runVoteRound(
 
 // ── dispute / appeal drives (gate side) ──
 
+/** `raiseDispute` gas ceiling: createDispute + 3 ballot-slot inits + 3 juror
+ *  `FHE.allow`s on the content key are ACL/FHE-heavy. Passing an explicit
+ *  limit skips viem's estimate/fill round-trips — see `raiseDisputeRaw`. */
+const RAISE_DISPUTE_GAS = 2_000_000n;
+
 /** Raw buyer `raiseDispute(escrowId, Small)`; resolves the disputeId from the
- *  ERC-1497 `Dispute` event in the same receipt. */
+ *  ERC-1497 `Dispute` event in the same receipt.
+ *
+ *  The dispute window (120s on the e2e stack) starts at the BUY block, so
+ *  this tx broadcasts without detours. Everything that costs a round-trip is
+ *  preempted:
+ *  explicit gas (no estimate, no `eth_fillTransaction` pre-simulation — both
+ *  added seconds AND made viem refuse to broadcast once the window closed),
+ *  explicit nonce, and pre-fetched fees with a priority boost for same-block
+ *  inclusion (live-discovered: the default prepare pipeline missed the window
+ *  on ~half the attempts). */
 export async function raiseDisputeRaw(
   pc: PublicClient,
   buyer: WalletClient,
   escrowId: bigint,
   stakes: { snapshotCourtCostWei: bigint; snapshotDeterrenceWei: bigint },
+  fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint },
 ): Promise<bigint> {
+  const account = buyer.account!;
+  const [nonce, feeEstimate] = await Promise.all([
+    pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
+    fees ? Promise.resolve(null) : pc.estimateFeesPerGas(),
+  ]);
+  const maxPriorityFeePerGas =
+    fees?.maxPriorityFeePerGas ?? (feeEstimate!.maxPriorityFeePerGas ?? parseGwei("1")) * 2n;
+  const maxFeePerGas = fees?.maxFeePerGas ?? (feeEstimate!.maxFeePerGas ?? parseGwei("30")) * 2n;
   const hash = await buyer.writeContract({
     address: GATE,
     abi: GATE_ABI,
     functionName: "raiseDispute",
     args: [escrowId, COURT_TIER.Small],
     value: stakes.snapshotCourtCostWei + stakes.snapshotDeterrenceWei,
-    account: buyer.account!,
+    gas: RAISE_DISPUTE_GAS,
+    nonce,
+    maxFeePerGas,
+    maxPriorityFeePerGas,
+    account,
     chain: sepolia,
   });
   const receipt = await pc.waitForTransactionReceipt({ hash });
+  if (receipt.status !== "success") {
+    throw new Error(
+      `raiseDisputeRaw: tx ${hash} reverted — most likely the dispute window ` +
+        `(opens at the buy block) closed before inclusion`,
+    );
+  }
   const disputes = parseEventLogs({ abi: GATE_ABI, logs: receipt.logs, eventName: "Dispute" });
   const mine = disputes.find((l) => l.args._evidenceGroupID === escrowId);
   if (!mine) throw new Error(`raiseDisputeRaw: no Dispute event for escrow ${escrowId}`);
   return mine.args._disputeID;
+}
+
+/** Raw `buyListing` + immediate `raiseDispute` — the window-critical pair.
+ *  The escrowId comes off the buy receipt's own `CopyPurchased` log (no extra
+ *  round-trip) and the raise broadcasts with pre-staged fee params. */
+export async function buyAndRaise(
+  pc: PublicClient,
+  buyer: WalletClient,
+  listingIdx: bigint,
+  listing: { priceCentsUSD: bigint; snapshotCourtCostWei: bigint; snapshotDeterrenceWei: bigint },
+  costWei: bigint,
+): Promise<{ escrowId: bigint; disputeId: bigint }> {
+  const account = buyer.account!;
+  const feeEstimate = await pc.estimateFeesPerGas();
+  const fees = {
+    maxPriorityFeePerGas: (feeEstimate.maxPriorityFeePerGas ?? parseGwei("1")) * 2n,
+    maxFeePerGas: (feeEstimate.maxFeePerGas ?? parseGwei("30")) * 2n,
+  };
+  const hash = await buyer.writeContract({
+    address: GATE,
+    abi: GATE_ABI,
+    functionName: "buyListing",
+    args: [listingIdx],
+    value: costWei,
+    account,
+    chain: sepolia,
+  });
+  const receipt = await pc.waitForTransactionReceipt({ hash });
+  const purchases = parseEventLogs({
+    abi: GATE_ABI,
+    logs: receipt.logs,
+    eventName: "CopyPurchased",
+  });
+  const escrowId = purchases[0]?.args.escrowId;
+  if (escrowId === undefined) throw new Error("buyAndRaise: buy receipt carried no CopyPurchased");
+  const disputeId = await raiseDisputeRaw(pc, buyer, escrowId, listing, fees);
+  return { escrowId, disputeId };
 }
 
 /** Appeal-batch gas ceiling (FHE-free, but proxy + court round re-init). */
@@ -493,7 +563,7 @@ const APPEAL_GAS_BUDGET = 1_200_000n;
 
 /** Pre-fund `actor`'s burner for an upcoming appeal of `valueWei`. MUST run
  *  before the verdict that opens the appeal window — a top-up between verdict
- *  and appeal costs a block of the ~30s window (JuryWiring rule 2). */
+ *  and appeal costs a block of the 90s window (JuryWiring rule 2). */
 export function prefundAppeal(
   pc: PublicClient,
   actor: ProxyActor,
