@@ -28,10 +28,16 @@ during normal `pnpm test` (that's vitest, `src/**` only) or `pnpm build`.
    where `dotenv { override: true }` would silently poison every future deploy):
 
    ```bash
-   VOTE_WINDOW_SECONDS=30 DISPUTE_WINDOW_SECONDS=30 APPEAL_WINDOW_SECONDS=30 \
+   VOTE_WINDOW_SECONDS=30 DISPUTE_WINDOW_SECONDS=120 APPEAL_WINDOW_SECONDS=90 \
    SAFE_FINALITY_BLOCKS=2 HARD_FINALITY_BLOCKS=4 \
    pnpm hardhat:deploy:sepolia && pnpm hardhat:export:sepolia
    ```
+
+   Window asymmetry is deliberate (M16.4): only the harness automation votes, so 30s suffices
+   there, but the dispute window starts at the **buy** block and must absorb a UI click-path
+   (case 25: receipt → navigate → refresh → modal → wallet tx, 35–55s), and the appeal window
+   must absorb the UI appeal clicks (case 26, ~15–35s). 120/30/90 keeps every UI-driven court
+   case reliably inside its window while the suite still settles each round in seconds.
 
    `deploy.ts` wires the court AI voters by deriving addresses from
    `AI_ORACLE_VOTER_1_KEY`/`AI_ORACLE_VOTER_2_KEY` in `packages/contracts/.env` (`setAIVoters` is
