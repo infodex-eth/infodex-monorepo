@@ -43,7 +43,10 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
     const { chainId } = await ethers.provider.getNetwork();
 
     const gateAddr = (await deployments.get("FHEListingsGate")).address;
-    const gate = (await ethers.getContractAt("FHEListingsGate", gateAddr)) as unknown as FHEListingsGate;
+    const gate = (await ethers.getContractAt(
+      "FHEListingsGate",
+      gateAddr,
+    )) as unknown as FHEListingsGate;
     const registry = (await ethers.getContractAt(
       "BurnerRegistry",
       (await deployments.get("BurnerRegistry")).address,
@@ -62,7 +65,9 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
     }
     const proxyAddr = await factory.predictProxyAddress(burner.address);
     if ((await ethers.provider.getCode(proxyAddr)) === "0x") {
-      throw new Error(`Deployer BurnerProxy missing at ${proxyAddr} — run task:court-onboard first.`);
+      throw new Error(
+        `Deployer BurnerProxy missing at ${proxyAddr} — run task:court-onboard first.`,
+      );
     }
     const proxy = (await ethers.getContractAt("BurnerProxy", proxyAddr, burner)) as BurnerProxy;
 
@@ -78,7 +83,14 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
     // The burner funds the create (stake forwards through the proxy) and its
     // own gas; the FHE-carrying executeBatch estimates ~1.4M gas, so cover
     // the node's upfront `value + gasLimit × maxFeePerGas` check.
-    await ensureBalanceForCall(hre, deployer, burner.address, stakeWei, 2_000_000n, "publisher burner");
+    await ensureBalanceForCall(
+      hre,
+      deployer,
+      burner.address,
+      stakeWei,
+      2_000_000n,
+      "publisher burner",
+    );
 
     // 1. Create the listing via the proxy (the only call shape the gate
     // accepts). One copy → the buy below sells it out and the stake's
@@ -100,13 +112,21 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
       ethers.keccak256(ethers.toUtf8Bytes(`jury-seed-manifest-${suffix}`)),
       `ipfs://jury-seed-${suffix}`,
     ]);
-    console.log(`Creating listing (price ${priceCents}¢, stake ${ethers.formatEther(stakeWei)} ETH)...`);
+    console.log(
+      `Creating listing (price ${priceCents}¢, stake ${ethers.formatEther(stakeWei)} ETH)...`,
+    );
     const createReceipt = await (
       await proxy.executeBatch([{ to: gateAddr, value: stakeWei, data: createData }], {
         value: stakeWei,
       })
     ).wait();
-    const listingIdx = parseEventArg(gate, createReceipt!.logs, gateAddr, "ListingPosted", "listingIdx");
+    const listingIdx = parseEventArg(
+      gate,
+      createReceipt!.logs,
+      gateAddr,
+      "ListingPosted",
+      "listingIdx",
+    );
     console.log(`Listing ${listingIdx} created.`);
 
     // 2. Self-buy with the deployer wallet (buyers are plain EOAs).
@@ -120,7 +140,9 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
     // 3. Raise the dispute immediately — the short-window stack's dispute
     // window is ~30s from the buy.
     const disputeValue = courtCostWei + deterrenceWei;
-    console.log(`Raising Small dispute on escrow ${escrowId} (value ${ethers.formatEther(disputeValue)} ETH)...`);
+    console.log(
+      `Raising Small dispute on escrow ${escrowId} (value ${ethers.formatEther(disputeValue)} ETH)...`,
+    );
     const disputeReceipt = await (
       await gate.connect(deployer).raiseDispute(escrowId, 0, { value: disputeValue })
     ).wait();

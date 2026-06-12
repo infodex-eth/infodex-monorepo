@@ -55,7 +55,13 @@ export function masterFromSignature(signature: string): Uint8Array {
 /// `burner-signer.ts` `deriveBurnerPrivateKey` (no salt → RFC 5869 zero-salt,
 /// info "burner-v1").
 export function burnerKeyFromMaster(master: Uint8Array): string {
-  const key = hkdfSync("sha256", Buffer.from(master), Buffer.alloc(0), Buffer.from("burner-v1"), 32);
+  const key = hkdfSync(
+    "sha256",
+    Buffer.from(master),
+    Buffer.alloc(0),
+    Buffer.from("burner-v1"),
+    32,
+  );
   return "0x" + Buffer.from(key).toString("hex");
 }
 
@@ -64,7 +70,11 @@ export async function signBurnerDerivation(
   voter: TypedDataSigner,
   chainId: bigint | number,
 ): Promise<string> {
-  return voter.signTypedData(burnerEip712Domain(chainId), BURNER_EIP712_TYPES, BURNER_EIP712_MESSAGE);
+  return voter.signTypedData(
+    burnerEip712Domain(chainId),
+    BURNER_EIP712_TYPES,
+    BURNER_EIP712_MESSAGE,
+  );
 }
 
 /// Derive the voter's burner wallet exactly as the app does. Re-running for

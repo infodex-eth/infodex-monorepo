@@ -138,7 +138,9 @@ task(
         const walletBal = await ethers.provider.getBalance(signer.address);
         if (walletBal < walletMinWei) {
           const topUp = walletTargetWei - walletBal;
-          console.log(`[${name}] wallet below ${WALLET_MIN_ETH} ETH — sending ${ethers.formatEther(topUp)} from deployer`);
+          console.log(
+            `[${name}] wallet below ${WALLET_MIN_ETH} ETH — sending ${ethers.formatEther(topUp)} from deployer`,
+          );
           await (await deployer.sendTransaction({ to: signer.address, value: topUp })).wait();
         }
       }
@@ -164,7 +166,9 @@ task(
         console.log(`[${name}] burner ${burner.address} already registered`);
         if (burnerBal < burnerMinWei) {
           const refill = burnerTargetWei - burnerBal;
-          console.log(`[${name}] burner below ${BURNER_MIN_ETH} ETH — refilling ${ethers.formatEther(refill)} from deployer`);
+          console.log(
+            `[${name}] burner below ${BURNER_MIN_ETH} ETH — refilling ${ethers.formatEther(refill)} from deployer`,
+          );
           await (await deployer.sendTransaction({ to: burner.address, value: refill })).wait();
         }
       }

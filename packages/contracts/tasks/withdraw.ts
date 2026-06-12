@@ -15,8 +15,8 @@ import type { FHEListingsGate } from "../types";
  * Usage:
  *   npx hardhat --network sepolia task:withdraw
  */
-task("task:withdraw", "Drains the caller's pendingWithdrawals from FHEListingsGate")
-  .setAction(async function (_taskArguments: TaskArguments, hre: HardhatRuntimeEnvironment) {
+task("task:withdraw", "Drains the caller's pendingWithdrawals from FHEListingsGate").setAction(
+  async function (_taskArguments: TaskArguments, hre: HardhatRuntimeEnvironment) {
     const { ethers, deployments } = hre;
     const [caller] = await ethers.getSigners();
     const gate = (await ethers.getContractAt(
@@ -33,4 +33,5 @@ task("task:withdraw", "Drains the caller's pendingWithdrawals from FHEListingsGa
     await (await gate.connect(caller).withdrawFromEscrow()).wait();
     const balance = await ethers.provider.getBalance(caller.address);
     console.log(`Done. Wallet balance now ${ethers.formatEther(balance)} ETH.`);
-  });
+  },
+);

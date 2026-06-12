@@ -1,7 +1,13 @@
 import { task } from "hardhat/config";
 import type { HardhatRuntimeEnvironment } from "hardhat/types";
 import type { TaskArguments } from "hardhat/types";
-import type { BurnerProxy, BurnerProxyFactory, BurnerRegistry, FHEListingsGate, JurorCourt } from "../types";
+import type {
+  BurnerProxy,
+  BurnerProxyFactory,
+  BurnerRegistry,
+  FHEListingsGate,
+  JurorCourt,
+} from "../types";
 import { deriveBurnerWallet } from "./lib/burnerDerivation";
 import {
   ensureBalanceForCall,
@@ -167,7 +173,9 @@ async function buildJuror(
   }
   const proxyAddr = await factory.predictProxyAddress(burner.address);
   if ((await ethers.provider.getCode(proxyAddr)) === "0x") {
-    throw new Error(`[${name}] BurnerProxy missing at ${proxyAddr} — run task:court-onboard first.`);
+    throw new Error(
+      `[${name}] BurnerProxy missing at ${proxyAddr} — run task:court-onboard first.`,
+    );
   }
   const proxy = (await ethers.getContractAt("BurnerProxy", proxyAddr, burner)) as BurnerProxy;
   return { proxy, proxyAddr, burner, wallet: signer.address };
@@ -188,8 +196,20 @@ async function buildVoters(
   }
   const voters: CourtVoters = {
     admin: await buildJuror(hre, registry, factory, "admin", deployer),
-    ai1: await buildJuror(hre, registry, factory, "ai1", new ethers.Wallet(ai1Key, ethers.provider)),
-    ai2: await buildJuror(hre, registry, factory, "ai2", new ethers.Wallet(ai2Key, ethers.provider)),
+    ai1: await buildJuror(
+      hre,
+      registry,
+      factory,
+      "ai1",
+      new ethers.Wallet(ai1Key, ethers.provider),
+    ),
+    ai2: await buildJuror(
+      hre,
+      registry,
+      factory,
+      "ai2",
+      new ethers.Wallet(ai2Key, ethers.provider),
+    ),
   };
   const [courtAdmin, courtAi1, courtAi2] = await Promise.all([
     court.admin(),
@@ -256,7 +276,14 @@ async function castRoundVotes(
   if (!opts?.skipFunding) {
     const [deployer] = await hre.ethers.getSigners();
     for (const { name, juror } of pending) {
-      await ensureBalanceForCall(hre, deployer, juror.burner.address, 0n, VOTE_GAS_BUDGET, `${name} burner`);
+      await ensureBalanceForCall(
+        hre,
+        deployer,
+        juror.burner.address,
+        0n,
+        VOTE_GAS_BUDGET,
+        `${name} burner`,
+      );
     }
   }
 
@@ -321,7 +348,8 @@ async function castRoundVotes(
   results.forEach((result, i) => {
     if (result.status === "fulfilled") console.log(`   [${pending[i].name}] ballot landed`);
     else {
-      const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      const message =
+        result.reason instanceof Error ? result.reason.message : String(result.reason);
       console.log(
         `   [${pending[i].name}] vote failed → counts as abstention: ${message.slice(0, 160)}`,
       );
@@ -404,7 +432,14 @@ async function fileAppeal(
     console.log(`   cannot appeal: appellant ${appellantWallet} is not a controlled voter wallet`);
     return false;
   }
-  await ensureBalanceForCall(hre, deployer, juror.burner.address, cost, APPEAL_GAS_BUDGET, "appellant burner");
+  await ensureBalanceForCall(
+    hre,
+    deployer,
+    juror.burner.address,
+    cost,
+    APPEAL_GAS_BUDGET,
+    "appellant burner",
+  );
 
   console.log(
     cost > 0n
@@ -513,7 +548,8 @@ async function driveDispute(
         const nextPre = new Map<VoterName, Promise<EncryptedBallot>>();
         for (const name of VOTER_NAMES) {
           const vote = nextBallots[name];
-          if (vote !== undefined) nextPre.set(name, encryptBallot(hre, courtAddr, voters[name], vote));
+          if (vote !== undefined)
+            nextPre.set(name, encryptBallot(hre, courtAddr, voters[name], vote));
         }
         if (await fileAppeal(hre, gate, gateAddr, court, voters, escrowId, disputeId)) {
           appealsLeft -= 1;
@@ -571,13 +607,22 @@ async function runDaemon(
   const [deployer] = await ethers.getSigners();
   const tracked = new Map<bigint, { escrowId: bigint; warned?: boolean }>();
   let cursor = fromBlock;
-  console.log(`Daemon watching ${courtAddr} from block ${cursor} (poll ${pollSecs}s, policy ${fmtBallots(ballotsFor(0, policy))})`);
+  console.log(
+    `Daemon watching ${courtAddr} from block ${cursor} (poll ${pollSecs}s, policy ${fmtBallots(ballotsFor(0, policy))})`,
+  );
 
   // Funding happens OUTSIDE the vote race: a top-up tx inside the ~30s
   // window costs a block and the votes revert VotingEnded (live-observed).
   const fundVoterBurners = async () => {
     for (const name of VOTER_NAMES) {
-      await ensureBalanceForCall(hre, deployer, voters[name].burner.address, 0n, VOTE_GAS_BUDGET, `${name} burner`);
+      await ensureBalanceForCall(
+        hre,
+        deployer,
+        voters[name].burner.address,
+        0n,
+        VOTE_GAS_BUDGET,
+        `${name} burner`,
+      );
     }
   };
   await fundVoterBurners();
@@ -610,13 +655,22 @@ async function runDaemon(
           const preEncrypted = new Map<VoterName, Promise<EncryptedBallot>>();
           for (const name of VOTER_NAMES) {
             const vote = ballots[name];
-            if (vote !== undefined) preEncrypted.set(name, encryptBallot(hre, courtAddr, voters[name], vote));
+            if (vote !== undefined)
+              preEncrypted.set(name, encryptBallot(hre, courtAddr, voters[name], vote));
           }
           const now = await chainNow(hre);
           if (now <= dispute.voteDeadline) {
             await castRoundVotes(
-              hre, court, courtAddr, voters, disputeId, round,
-              dispute.voteDeadline, ballots, preEncrypted, { skipFunding: true },
+              hre,
+              court,
+              courtAddr,
+              voters,
+              disputeId,
+              round,
+              dispute.voteDeadline,
+              ballots,
+              preEncrypted,
+              { skipFunding: true },
             );
             if ((await court.disputes(disputeId)).votesCast === 3n) {
               await finalizeRound(hre, court, voters, disputeId);
@@ -643,18 +697,24 @@ async function runDaemon(
             await (await gate.connect(deployer).executeAppealFallback(info.escrowId)).wait();
           } else if (!info.warned) {
             info.warned = true;
-            console.log(`dispute ${disputeId}: round-${round} no-majority, unsettleable — leaving to parties`);
+            console.log(
+              `dispute ${disputeId}: round-${round} no-majority, unsettleable — leaving to parties`,
+            );
           }
           continue;
         }
         if (escrow.status !== InDispute) {
-          console.log(`dispute ${disputeId}: terminal (${ESCROW_STATUS[Number(escrow.status)]}) — untracking`);
+          console.log(
+            `dispute ${disputeId}: terminal (${ESCROW_STATUS[Number(escrow.status)]}) — untracking`,
+          );
           tracked.delete(disputeId);
           await fundVoterBurners(); // restock vote gas between disputes
         }
       }
     } catch (error) {
-      console.log(`daemon tick error (retrying next poll): ${error instanceof Error ? error.message : error}`);
+      console.log(
+        `daemon tick error (retrying next poll): ${error instanceof Error ? error.message : error}`,
+      );
     }
     await sleep(pollSecs * 1000);
   }
@@ -667,7 +727,11 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
     "votes",
     "Per-round ballots 'admin,ai1,ai2' joined by '|' (1=seller, 2=buyer, x=abstain); later rounds reuse the last spec. Default: JURY_POLICY env or '1,1,2'",
   )
-  .addOptionalParam("appeals", "File up to N appeals after non-final verdicts (controlled wallets only)", "0")
+  .addOptionalParam(
+    "appeals",
+    "File up to N appeals after non-final verdicts (controlled wallets only)",
+    "0",
+  )
   .addOptionalParam("priceCents", "Listing price for --seed", "1000")
   .addOptionalParam("poll", "Daemon poll interval in seconds", "6")
   .addOptionalParam("fromBlock", "Daemon backfill start block (default: latest)")
@@ -685,7 +749,10 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
     const courtAddr = (await deployments.get("JurorCourt")).address;
     const gateAddr = (await deployments.get("FHEListingsGate")).address;
     const court = (await ethers.getContractAt("JurorCourt", courtAddr)) as unknown as JurorCourt;
-    const gate = (await ethers.getContractAt("FHEListingsGate", gateAddr)) as unknown as FHEListingsGate;
+    const gate = (await ethers.getContractAt(
+      "FHEListingsGate",
+      gateAddr,
+    )) as unknown as FHEListingsGate;
     const registry = (await ethers.getContractAt(
       "BurnerRegistry",
       (await deployments.get("BurnerRegistry")).address,
@@ -696,7 +763,9 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
     )) as unknown as BurnerProxyFactory;
 
     const voters = await buildVoters(hre, court, registry, factory);
-    console.log(`Voters ready: admin=${voters.admin.wallet} ai1=${voters.ai1.wallet} ai2=${voters.ai2.wallet}`);
+    console.log(
+      `Voters ready: admin=${voters.admin.wallet} ai1=${voters.ai1.wallet} ai2=${voters.ai2.wallet}`,
+    );
 
     if (taskArguments.seed) {
       // Fund the voting burners BEFORE the dispute opens — a mid-window
@@ -705,7 +774,14 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
       const round0 = ballotsFor(0, policy);
       for (const name of VOTER_NAMES) {
         if (round0[name] === undefined) continue;
-        await ensureBalanceForCall(hre, deployer, voters[name].burner.address, 0n, VOTE_GAS_BUDGET, `${name} burner`);
+        await ensureBalanceForCall(
+          hre,
+          deployer,
+          voters[name].burner.address,
+          0n,
+          VOTE_GAS_BUDGET,
+          `${name} burner`,
+        );
       }
       // Pre-encrypt round-0 ballots BEFORE the dispute opens: encryption only
       // binds (court, proxy), and the relayer round-trip would otherwise eat
@@ -713,32 +789,59 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
       const preEncrypted = new Map<VoterName, Promise<EncryptedBallot>>();
       for (const name of VOTER_NAMES) {
         const vote = round0[name];
-        if (vote !== undefined) preEncrypted.set(name, encryptBallot(hre, courtAddr, voters[name], vote));
+        if (vote !== undefined)
+          preEncrypted.set(name, encryptBallot(hre, courtAddr, voters[name], vote));
       }
       const seeded = (await hre.run("task:seed-dispute", {
         priceCents: taskArguments.priceCents as string,
       })) as { disputeId: bigint };
       await driveDispute(
-        hre, court, courtAddr, gate, gateAddr, voters,
-        seeded.disputeId, policy, appeals, settle, preEncrypted,
+        hre,
+        court,
+        courtAddr,
+        gate,
+        gateAddr,
+        voters,
+        seeded.disputeId,
+        policy,
+        appeals,
+        settle,
+        preEncrypted,
       );
       return;
     }
 
     if (taskArguments.dispute !== undefined) {
       await driveDispute(
-        hre, court, courtAddr, gate, gateAddr, voters,
-        BigInt(taskArguments.dispute as string), policy, appeals, settle,
+        hre,
+        court,
+        courtAddr,
+        gate,
+        gateAddr,
+        voters,
+        BigInt(taskArguments.dispute as string),
+        policy,
+        appeals,
+        settle,
       );
       return;
     }
 
-    if (appeals > 0) console.log("note: --appeals is ignored in daemon mode (appeals are party actions)");
-    const fromBlock = taskArguments.fromBlock !== undefined
-      ? parseInt(taskArguments.fromBlock as string, 10)
-      : await ethers.provider.getBlockNumber();
+    if (appeals > 0)
+      console.log("note: --appeals is ignored in daemon mode (appeals are party actions)");
+    const fromBlock =
+      taskArguments.fromBlock !== undefined
+        ? parseInt(taskArguments.fromBlock as string, 10)
+        : await ethers.provider.getBlockNumber();
     await runDaemon(
-      hre, court, courtAddr, gate, voters, policy, settle,
-      parseInt(taskArguments.poll as string, 10), fromBlock,
+      hre,
+      court,
+      courtAddr,
+      gate,
+      voters,
+      policy,
+      settle,
+      parseInt(taskArguments.poll as string, 10),
+      fromBlock,
     );
   });
