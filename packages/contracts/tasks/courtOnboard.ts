@@ -28,9 +28,16 @@ import { signRegisterBurner, type BurnerSigner } from "./lib/court";
  *      AI voter wallets pay `fundAndRegister` gas, and each burner pays for
  *      its own `deployProxy` + every `castVote` (FHE calldata is gas-heavy).
  *
+ * `--sweep` additionally returns each burner's excess above the standing
+ * target to the deployer (signed by the derived burner keys) — the inverse of
+ * the top-ups, mirroring the e2e global-setup's publisher-burner sweep so
+ * repeated live runs stay self-sustaining instead of stranding ETH on the
+ * burners.
+ *
  * Usage:
  *   npx hardhat --network sepolia task:court-onboard
- *   npx hardhat --network sepolia task:court-onboard --burner-target 0.03
+ *   npx hardhat --network sepolia task:court-onboard --burner-target 0.05
+ *   npx hardhat --network sepolia task:court-onboard --sweep
  */
 
 /// Top a voter wallet up to this when it cannot pay its own onboarding gas.
@@ -47,8 +54,9 @@ task(
   .addOptionalParam(
     "burnerTarget",
     "ETH each voter's burner is funded up to (gas for deployProxy + castVote calls)",
-    "0.02",
+    "0.04",
   )
+  .addFlag("sweep", "Return each burner's excess above the target to the deployer")
   .setAction(async function (taskArguments: TaskArguments, hre: HardhatRuntimeEnvironment) {
     const { ethers, deployments } = hre;
 
@@ -167,6 +175,17 @@ task(
         await (await factory.connect(burner).deployProxy(burner.address)).wait();
       } else {
         console.log(`[${name}] BurnerProxy already deployed at ${proxyAddr}`);
+      }
+
+      if (taskArguments.sweep) {
+        // Leave the standing target plus dust headroom; only sweep what a
+        // plain transfer's gas cannot eat into.
+        const balance = await ethers.provider.getBalance(burner.address);
+        const excess = balance - burnerTargetWei;
+        if (excess > ethers.parseEther("0.002")) {
+          console.log(`[${name}] sweeping ${ethers.formatEther(excess)} ETH burner → deployer`);
+          await (await burner.sendTransaction({ to: deployer.address, value: excess })).wait();
+        }
       }
 
       const [walletBal, burnerBalNow] = await Promise.all([

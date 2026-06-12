@@ -32,6 +32,37 @@ export type CourtCtx = Pick<HardhatRuntimeEnvironment, "ethers" | "fhevm">;
 /// the `Signer` surface contract calls need.
 export type BurnerSigner = HardhatEthersSigner | Wallet | HDNodeWallet;
 
+/// Top `address` up from `funder` so it can carry a call attaching
+/// `valueWei` with `gasBudget` gas: nodes reject a tx upfront unless the
+/// sender holds `value + gasLimit × maxFeePerGas` (the FHE-heavy
+/// `executeBatch` calls estimate well past 1M gas, so a flat buffer is never
+/// right). The trigger threshold is exact (1.0×) while the refill targets
+/// 1.5× — an asymmetry that matters inside the ~30s vote window: a
+/// margin-on-the-threshold design re-tops dust on every fee-estimate uptick,
+/// and each such tx costs a block of the window (live-discovered: two dust
+/// top-ups pushed all three round-0 votes past `VotingEnded`).
+export async function ensureBalanceForCall(
+  ctx: CourtCtx,
+  funder: Signer,
+  address: string,
+  valueWei: bigint,
+  gasBudget: bigint,
+  label: string,
+): Promise<void> {
+  const feeData = await ctx.ethers.provider.getFeeData();
+  const maxFee = feeData.maxFeePerGas ?? ctx.ethers.parseUnits("30", "gwei");
+  const threshold = valueWei + gasBudget * maxFee;
+  const balance = await ctx.ethers.provider.getBalance(address);
+  if (balance >= threshold) return;
+  const target = valueWei + (gasBudget * maxFee * 15n) / 10n;
+  console.log(
+    `   topping up ${label} ${ctx.ethers.formatEther(target - balance)} ETH ` +
+      `(value ${ctx.ethers.formatEther(valueWei)} + ${gasBudget} gas headroom)`,
+  );
+  const tx = await funder.sendTransaction({ to: address, value: target - balance });
+  await tx.wait();
+}
+
 /// Build a `RegisterBurner({wallet})` EIP-712 signature with `burner` as the
 /// signer. The domain mirrors the on-chain `EIP712("InfoDEX-BurnerRegistry",
 /// "1")` constructor, with `verifyingContract = registry`.

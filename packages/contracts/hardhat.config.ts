@@ -20,6 +20,9 @@ import "./tasks/probeWallet";
 import "./tasks/seedListings";
 import "./tasks/relistBundle";
 import "./tasks/courtOnboard";
+import "./tasks/seedDispute";
+import "./tasks/arbitrate";
+import "./tasks/withdraw";
 
 // Run 'npx hardhat vars setup' to see the list of variables that need to be set
 const MNEMONIC: string = vars.get(
