@@ -19,6 +19,7 @@ import {
   expectRevert,
   getEscrow,
   getListing,
+  getPendingBalance,
   metaEvidenceLogs,
   waitForBlockNumber,
 } from "./onchain";
@@ -205,8 +206,21 @@ test.describe("M16.3 evidence / withdraw negatives (case 23)", () => {
       "NotAParty",
     );
 
-    // withdrawFromEscrow with a zero pending balance → NoFundsToWithdraw (the
-    // same guard a double-withdraw hits once the balance is drained).
+    // withdrawFromEscrow with a zero pending balance → NoFundsToWithdraw. The
+    // buyer accumulates pendingWithdrawals (dispute refunds) across runs, so a
+    // single withdraw would SUCCEED — drain first; the empty-withdraw guard only
+    // fires once the balance is zero (the double-withdraw case the comment means).
+    if ((await getPendingBalance(sepoliaPublic, buyer.address)) > 0n) {
+      const drainHash = await buyer.walletClient.writeContract({
+        address: GATE,
+        abi: GATE_ABI,
+        functionName: "withdrawFromEscrow",
+        args: [],
+        account: buyer.walletClient.account!,
+        chain: sepolia,
+      });
+      await sepoliaPublic.waitForTransactionReceipt({ hash: drainHash });
+    }
     await expectRevert(
       sepoliaPublic,
       buyer.address,

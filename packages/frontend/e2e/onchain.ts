@@ -307,11 +307,16 @@ export async function chainNow(pc: PublicClient): Promise<bigint> {
 }
 
 /** Poll the chain clock until it passes `tsSeconds` (or `timeoutMs` elapses).
- *  Used to cross the short dispute / finality windows the M16.1 stack ships. */
+ *  Used to cross the dispute / finality / appeal windows the stack ships.
+ *  Default timeout is 180s: the 120/30/90 M16.4 stack's dispute window is 120s,
+ *  and block discretization means a wait started right after the buy can't see
+ *  the deadline pass within exactly 120s (the old default), so case 20's
+ *  `claimPassedDeadline` wait flaked. Appeal/retrial-window callers pass their
+ *  own explicit 180s. */
 export async function waitForChainTimestamp(
   pc: PublicClient,
   tsSeconds: bigint | number,
-  { timeoutMs = 120_000, pollMs = 3_000 }: { timeoutMs?: number; pollMs?: number } = {},
+  { timeoutMs = 180_000, pollMs = 3_000 }: { timeoutMs?: number; pollMs?: number } = {},
 ): Promise<void> {
   const ts = BigInt(tsSeconds);
   const deadline = Date.now() + timeoutMs;
