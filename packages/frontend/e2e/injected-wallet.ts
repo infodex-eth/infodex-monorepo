@@ -22,7 +22,6 @@
 import {
   createWalletClient,
   hexToBigInt,
-  http,
   toHex,
   type Address,
   type Hex,
@@ -30,7 +29,7 @@ import {
 } from "viem";
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
-import { E2E_CHAIN_ID, E2E_RPC_URL } from "./env";
+import { E2E_CHAIN_ID, e2eTransport } from "./env";
 
 export interface InjectedWallet {
   readonly address: Address;
@@ -67,7 +66,7 @@ export function createInjectedWallet(privateKey: Hex): InjectedWallet {
   const walletClient = createWalletClient({
     account,
     chain: sepolia,
-    transport: http(E2E_RPC_URL),
+    transport: e2eTransport(),
   });
   const calls: Record<string, number> = {};
   const chainIdHex = toHex(E2E_CHAIN_ID);

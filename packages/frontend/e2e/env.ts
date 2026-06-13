@@ -12,6 +12,7 @@
 // `SHOULD_START_SERVER` is true (flag + publisher key), so a no-key run is a
 // fast, clean, server-less skip.
 
+import { fallback, http, type Transport } from "viem";
 import { sepolia } from "viem/chains";
 import * as dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
@@ -48,6 +49,39 @@ export const SELECTED_CHAIN = "sepolia" as const;
  *  smoke test barely touches it (the burner path is pure signing). */
 export const E2E_RPC_URL =
   process.env.E2E_SEPOLIA_RPC_URL?.trim() || "https://ethereum-sepolia-rpc.publicnode.com";
+
+/** Additional public Sepolia endpoints the harness fails over to when the
+ *  primary (`E2E_RPC_URL`, typically the keyed OnFinality endpoint) rate-limits
+ *  (429) or drops (DNS). The court-ui read volume — tight on-chain polls AND the
+ *  app's block-watcher/getLogs on the SAME endpoint — sustained-429'd a single
+ *  key mid-case (live-run-discovered, M16.4), which `retries: 1` could not
+ *  absorb (both attempts hit it). Override with comma-separated
+ *  `E2E_SEPOLIA_RPC_FALLBACKS`. */
+const FALLBACK_RPC_DEFAULTS = [
+  "https://ethereum-sepolia-rpc.publicnode.com",
+  "https://sepolia.drpc.org",
+  "https://1rpc.io/sepolia",
+];
+
+/** Primary endpoint first, then de-duplicated public fallbacks. */
+export function e2eRpcUrls(): string[] {
+  const override = process.env.E2E_SEPOLIA_RPC_FALLBACKS?.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const fallbacks = override?.length ? override : FALLBACK_RPC_DEFAULTS;
+  return [E2E_RPC_URL, ...fallbacks.filter((u) => u !== E2E_RPC_URL)];
+}
+
+/** Resilient viem transport shared by the harness public + wallet clients: a
+ *  `fallback` that keeps `E2E_RPC_URL` primary (happy path is identical to the
+ *  prior bare `http(E2E_RPC_URL)`) and rotates to the next endpoint on error,
+ *  so a sustained 429 on one endpoint no longer hard-fails a read mid-case.
+ *  `retryCount: 0` per endpoint = rotate immediately rather than backing off on
+ *  the rate-limited one; the fallback's own default retry covers a chain-wide
+ *  blip. */
+export function e2eTransport(): Transport {
+  return fallback(e2eRpcUrls().map((url) => http(url, { retryCount: 0, timeout: 15_000 })));
+}
 
 /** Where the Vite dev server (and the spec navigations) live. The webServer
  *  `url` Playwright polls must match. */

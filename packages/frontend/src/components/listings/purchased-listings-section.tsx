@@ -220,9 +220,18 @@ function PurchasedRow({
   // settled states (`usePurchaseFlow` → `settled`).
   const settled =
     status === ESCROW_STATUS.Reviewed || status === ESCROW_STATUS.ChallengePeriodEnded;
-  // Mount the dispute surface when the buyer can raise (open challenge window)
-  // or whenever the escrow is in / past a dispute (status ≥ InDispute).
-  const showDispute = (awaitingDecision && windowOpen) || status >= ESCROW_STATUS.InDispute;
+  // Mount the live dispute surface when the buyer can raise (open challenge
+  // window) or while a dispute is ACTIVE (in dispute / retrial / awaiting
+  // finalization). Resolved disputes (DisputeEnded*) are terminal — their
+  // outcome is conveyed by the status badge, and live-polling court state for
+  // every settled row makes a buyer's Purchased tab unscalable: each mounted row
+  // fires a per-row court read on every refresh, so a long purchase history
+  // saturates the RPC and stalls the tab (live-discovered, M16.4).
+  const disputeActive =
+    status === ESCROW_STATUS.InDispute ||
+    status === ESCROW_STATUS.AwaitingRetrial ||
+    status === ESCROW_STATUS.AwaitingFinalization;
+  const showDispute = (awaitingDecision && windowOpen) || disputeActive;
 
   return (
     <div

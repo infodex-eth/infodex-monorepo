@@ -11,9 +11,9 @@
 // seller-only `withdrawFromEscrow`, etc.).
 
 import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
-import { createPublicClient, http, type PublicClient, type WalletClient } from "viem";
+import { createPublicClient, type PublicClient, type WalletClient } from "viem";
 import { sepolia } from "viem/chains";
-import { E2E_RPC_URL, SELECTED_CHAIN, requirePk, type Role } from "./env";
+import { SELECTED_CHAIN, e2eTransport, requirePk, type Role } from "./env";
 import { createInjectedWallet, INJECT_PROVIDER_FN } from "./injected-wallet";
 
 export interface RoleSession {
@@ -42,7 +42,7 @@ const RPC_BINDING = "__e2eWalletRpc";
 
 export const test = base.extend<E2EFixtures>({
   sepoliaPublic: async ({}, use) => {
-    const client = createPublicClient({ chain: sepolia, transport: http(E2E_RPC_URL) });
+    const client = createPublicClient({ chain: sepolia, transport: e2eTransport() });
     await use(client as unknown as PublicClient);
   },
 
