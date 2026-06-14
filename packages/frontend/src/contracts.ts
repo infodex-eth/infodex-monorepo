@@ -394,7 +394,7 @@ export const BurnerRegistry = {
 } as const;
 
 export const FHEListingsGate = {
-  address: "0xE061EFfD736F446Dd5b5f0165605a71da08690a6",
+  address: "0x6F9676772a361f7a6C5190910746a4265D945059",
   abi: [
   {
     "inputs": [
@@ -466,6 +466,17 @@ export const FHEListingsGate = {
   {
     "inputs": [],
     "name": "CallerNotArbitrator",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "name": "CantFetchMoreEscrowsThan",
     "type": "error"
   },
   {
@@ -1359,6 +1370,54 @@ export const FHEListingsGate = {
   {
     "inputs": [
       {
+        "internalType": "uint64",
+        "name": "listingIdx",
+        "type": "uint64"
+      },
+      {
+        "internalType": "address",
+        "name": "buyer",
+        "type": "address"
+      }
+    ],
+    "name": "buyerListingEscrowIdPlusOne",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "escrowIdPlusOne",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint64",
+        "name": "listingIdx",
+        "type": "uint64"
+      },
+      {
+        "internalType": "address",
+        "name": "buyer",
+        "type": "address"
+      }
+    ],
+    "name": "buyerToBlockNumberAtSale",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "escrowId",
         "type": "uint256"
@@ -1505,6 +1564,25 @@ export const FHEListingsGate = {
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "escrowId",
+        "type": "uint256"
+      }
+    ],
+    "name": "escrowDispute",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeIdPlusOne",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "ethPriceUsd8Dec",
     "outputs": [
@@ -1541,6 +1619,54 @@ export const FHEListingsGate = {
     "name": "finalizeIfAppealWindowClosed",
     "outputs": [],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "buyer",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "start",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "name": "getBuyerEscrows",
+    "outputs": [
+      {
+        "internalType": "uint256[]",
+        "name": "out",
+        "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "buyer",
+        "type": "address"
+      }
+    ],
+    "name": "getBuyerPurchaseCount",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -2167,6 +2293,25 @@ export const FHEListingsGate = {
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "escrowId",
+        "type": "uint256"
+      }
+    ],
+    "name": "wasFallback",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "withdrawFromEscrow",
     "outputs": [],
@@ -2177,7 +2322,7 @@ export const FHEListingsGate = {
 } as const;
 
 export const JurorCourt = {
-  address: "0x52eD9003051cF5583b26A7147Ee228348C72085a",
+  address: "0x5Ae07b3C3508893920D1430Bae4fDa1174382Ef2",
   abi: [
   {
     "inputs": [
@@ -2990,6 +3135,30 @@ export const JurorCourt = {
     "name": "requestFinalize",
     "outputs": [],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "disputeId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "round",
+        "type": "uint8"
+      }
+    ],
+    "name": "roundRuling",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "rulingPlusOne",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
