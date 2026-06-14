@@ -440,6 +440,10 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         _recordVoter(disputeID, round, ai1, vAi1);
         _recordVoter(disputeID, round, ai2, vAi2);
 
+        // M21.1: persist this round's ruling (+1 sentinel) so the frontend can
+        // read per-round history; `d.finalRuling` is overwritten each round.
+        roundRuling[disputeID][round] = winningRuling + 1;
+
         emit RulingExecuted(disputeID, winningRuling, round);
 
         // Callback to Escrow — verbatim from the old executeRuling. Only the
@@ -462,6 +466,11 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     mapping(uint256 disputeId => mapping(uint8 round => mapping(address voter => uint256 side)))
         public disputeJurors;
     mapping(uint256 disputeId => mapping(uint8 round => address[])) public disputeVoters;
+    /// @notice M21.1: per-round winning ruling, stored as `ruling + 1` (sentinel
+    ///         because ruling 0 = "no majority" is a real, distinguishable
+    ///         outcome). Backs the frontend per-round ruling-history read (M21.2
+    ///         site 5); `d.finalRuling` only retains the latest round's value.
+    mapping(uint256 disputeId => mapping(uint8 round => uint256 rulingPlusOne)) public roundRuling;
 
     function getJurorPayoutData(
         uint256 disputeID

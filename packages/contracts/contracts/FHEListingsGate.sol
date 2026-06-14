@@ -94,8 +94,25 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     Listing[] public listings;
 
-    mapping(uint64 listingIdx => mapping(address buyer => uint64)) private buyerToBlockNumberAtSale;
+    /// @notice M21.1: made `public` so the frontend can read the real purchase
+    ///         block for the finality countdown on reload (instead of a 0
+    ///         placeholder). Value is unchanged — still the canonical block the
+    ///         duplicate-buy guard and `allowBuyerToAccess` finality-gating
+    ///         depend on.
+    mapping(uint64 listingIdx => mapping(address buyer => uint64)) public buyerToBlockNumberAtSale;
     mapping(uint64 listingIdx => mapping(address buyer => bool)) private listingReleasedTo;
+
+    /// @notice M21.1: per-buyer escrow index backing the "all my purchases"
+    ///         read (M21.2 site 1). Appended in `buyListing`; paged via
+    ///         `getBuyerEscrows` / `getBuyerPurchaseCount`.
+    mapping(address buyer => uint256[] escrowIds) private buyerEscrows;
+
+    /// @notice M21.1: `(listingIdx, buyer) -> escrowId + 1` (0 = no purchase,
+    ///         same `+1` sentinel as `escrowDispute`) so the frontend can
+    ///         restore a buyer's escrowId for a listing on reload (M21.2 site 2)
+    ///         without scanning logs.
+    mapping(uint64 listingIdx => mapping(address buyer => uint256 escrowIdPlusOne))
+        public buyerListingEscrowIdPlusOne;
 
     /**
      * //////////////////////////////////////////
@@ -126,7 +143,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     /// @notice Reverse lookup, stored as `disputeId + 1` so the default 0
     ///         disambiguates "no dispute" from "disputeId 0". Set at
     ///         `raiseDispute` time; consumed by SR5 appeal/finalize paths.
-    mapping(uint256 escrowId => uint256 disputeIdPlusOne) private escrowDispute;
+    ///         M21.1: made `public` — it is the dispute-UI keystone the frontend
+    ///         reads to resolve an escrow's disputeId without scanning logs.
+    mapping(uint256 escrowId => uint256 disputeIdPlusOne) public escrowDispute;
+
+    /// @notice M21.1: set true in `executeAppealFallback`'s 50/50 terminal so
+    ///         the frontend can distinguish a 2-round no-majority fallback from
+    ///         a genuine publisher win — both land on the shared
+    ///         `DisputeEndedPublisherWon` status. Default false on every
+    ///         majority-settled escrow (M21.2 site 6).
+    mapping(uint256 escrowId => bool) public wasFallback;
 
     /// @notice SR5 court-stake bookkeeping. The publisher's and buyer's
     ///         courtCost-side balances are tracked per-escrow because
@@ -225,6 +251,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     error AlreadyReleased();
     error FinalityNotSatisfied();
     error CantFetchMoreListingsThan(uint16);
+    /// @notice M21.1: reverted by `getBuyerEscrows` when the requested page
+    ///         `count` is 0 or exceeds `MAX_BUYER_ESCROWS_IN_FETCH`.
+    error CantFetchMoreEscrowsThan(uint16);
     error CallerNotArbitrator();
     error NotAParty();
     /// @notice Reverted when `createListing` cannot resolve a wallet for the
@@ -650,6 +679,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             uint96(costWei),
             uint48(disputeWindow)
         );
+        // M21.1: index the escrow for the per-buyer "my purchases" read and the
+        // (listing, buyer) -> escrowId reload-restore read. Two O(1) SSTOREs.
+        buyerEscrows[msg.sender].push(escrowId);
+        buyerListingEscrowIdPlusOne[listingIdx][msg.sender] = escrowId + 1;
         emit CopyPurchased(msg.sender, listingIdx, escrowId);
 
         uint256 excess = msg.value - costWei;
@@ -978,6 +1011,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // moved funds and zeroed `listing.stakedWei`, so `_unlockStake`'s
         // sold-out branch is a no-op. game-theory.md §"Appeals" closing:
         // "Nothing goes to the platform" — `feeStoreBalanceWei` untouched.
+        // M21.1: flag the 50/50 fallback so the frontend can distinguish it from
+        // a genuine publisher win (both set DisputeEndedPublisherWon).
+        wasFallback[escrowId] = true;
         escrow.status = EscrowLib.Status.DisputeEndedPublisherWon;
         _unlockStake(escrowId);
 
@@ -1282,6 +1318,44 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         for (uint16 i = 0; i < actualCount; ++i) {
             listingsOut[i] = tempRes[i];
             idxsOut[i] = tempIdxs[i];
+        }
+    }
+
+    uint16 private constant MAX_BUYER_ESCROWS_IN_FETCH = 100;
+
+    /// @notice M21.1: number of escrows (purchases) the buyer holds. Backs the
+    ///         frontend "all my purchases" enumeration (M21.2 site 1).
+    /// @param buyer The buyer wallet (the `msg.sender` of each `buyListing`).
+    /// @return The length of the buyer's escrow index.
+    function getBuyerPurchaseCount(address buyer) external view returns (uint256) {
+        return buyerEscrows[buyer].length;
+    }
+
+    /// @notice M21.1: a page of the buyer's escrowIds, oldest-first (append
+    ///         order). Mirrors the `getListings` capped-fetch idiom.
+    /// @param buyer The buyer wallet.
+    /// @param start Index into the buyer's escrow array to start from; `start >=
+    ///              length` returns an empty array (not a revert).
+    /// @param count Maximum number of escrowIds to return, capped at
+    ///              `MAX_BUYER_ESCROWS_IN_FETCH` (0 or above-cap reverts).
+    /// @return out The escrowIds in `[start, start + count)` clamped to length.
+    function getBuyerEscrows(
+        address buyer,
+        uint256 start,
+        uint256 count
+    ) external view returns (uint256[] memory out) {
+        if (count == 0 || count > MAX_BUYER_ESCROWS_IN_FETCH)
+            revert CantFetchMoreEscrowsThan(MAX_BUYER_ESCROWS_IN_FETCH);
+
+        uint256[] storage all = buyerEscrows[buyer];
+        uint256 len = all.length;
+        if (start >= len) return new uint256[](0);
+
+        uint256 end = start + count;
+        if (end > len) end = len;
+        out = new uint256[](end - start);
+        for (uint256 i = 0; i < out.length; ++i) {
+            out[i] = all[start + i];
         }
     }
 }

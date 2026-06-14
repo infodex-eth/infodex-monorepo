@@ -667,6 +667,14 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // listing.stakedWei post-finalize = (cc+dt) + 3C − 2C − 1C = cc + dt.
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(cc + dt);
+
+      // M21.1: per-round ruling history (ruling + 1 sentinel): R0 seller (2),
+      // R1 buyer (3), R2 seller (2). d.finalRuling only retains the last round.
+      expect(await courtContract.roundRuling(0, 0)).to.eq(2n);
+      expect(await courtContract.roundRuling(0, 1)).to.eq(3n);
+      expect(await courtContract.roundRuling(0, 2)).to.eq(2n);
+      // Majority settlement → not a 50/50 fallback.
+      expect(await contract.wasFallback(0)).to.eq(false);
     });
 
     it("Final = buyer after buyer-then-publisher appeals — buyer net −1C, publisher net −(3C + D)", async () => {
@@ -736,6 +744,13 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // pre-finalize listing.stakedWei. Should reach 0.
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(0n);
+
+      // M21.1: per-round ruling history: R0 seller (2), R1 buyer (3), R2 buyer
+      // (3). The final-round flip to buyer is the only one d.finalRuling keeps.
+      expect(await courtContract.roundRuling(0, 0)).to.eq(2n);
+      expect(await courtContract.roundRuling(0, 1)).to.eq(3n);
+      expect(await courtContract.roundRuling(0, 2)).to.eq(3n);
+      expect(await contract.wasFallback(0)).to.eq(false);
     });
 
     it("Same-side back-to-back trace (buyer appeals both rounds, seller wins final) — buyer net loss = 4C + D", async () => {
@@ -807,6 +822,12 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // listing.stakedWei -= 0 + 3C = 3C. Post = (cc+dt).
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(cc + dt);
+
+      // M21.1: per-round ruling history — seller wins all three rounds (2/2/2).
+      expect(await courtContract.roundRuling(0, 0)).to.eq(2n);
+      expect(await courtContract.roundRuling(0, 1)).to.eq(2n);
+      expect(await courtContract.roundRuling(0, 2)).to.eq(2n);
+      expect(await contract.wasFallback(0)).to.eq(false);
     });
   });
 
@@ -845,6 +866,14 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       await expect(contract.executeAppealFallback(0))
         .to.emit(contract, "FallbackSettled")
         .withArgs(0n, 0n);
+
+      // M21.1: the 50/50 fallback flag is set, and each of the three
+      // no-majority rounds stored ruling 0 as the +1 sentinel (1) — distinct
+      // from an escrow that never ruled (0).
+      expect(await contract.wasFallback(0)).to.eq(true);
+      expect(await courtContract.roundRuling(0, 0)).to.eq(1n);
+      expect(await courtContract.roundRuling(0, 1)).to.eq(1n);
+      expect(await courtContract.roundRuling(0, 2)).to.eq(1n);
 
       // Bob's refunds: costWei/2 (split) + cc (buyer court stake, never
       // grew because all appeals were tie at 0) + dt (deterrence).

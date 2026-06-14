@@ -374,6 +374,17 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       // Publisher's stake fully drained (cc to jurors + dt to platform).
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(0n);
+
+      // M21.1: spot-check the new on-chain getters along this end-to-end path.
+      // bob's single purchase is escrow 0; the dispute is disputeId 0
+      // (escrowDispute +1 = 1); round 0 buyer-win records roundRuling +1 = 3.
+      expect(await contract.getBuyerPurchaseCount(signers.bob.address)).to.eq(1n);
+      expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 0, 10))).to.deep.equal([
+        0n,
+      ]);
+      expect(await contract.buyerListingEscrowIdPlusOne(0n, signers.bob.address)).to.eq(1n);
+      expect(await contract.escrowDispute(0)).to.eq(1n);
+      expect(await courtContract.roundRuling(0, 0)).to.eq(3n);
     });
 
     it("Workflow: Buyer Wins (Under-collateralized / Griefing) — stake = 0", async () => {

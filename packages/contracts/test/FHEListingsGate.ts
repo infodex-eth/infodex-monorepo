@@ -326,8 +326,15 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     });
 
     it("setBurnerRegistry is OG-gated (OG gate runs before the one-shot check is reached)", async () => {
+      // Asserted via staticCall (eth_call), not a tx: @fhevm/hardhat-plugin@0.4.2
+      // crashes ("Fhevm assertion failed", FhevmProviderExtender._handleEthSend-
+      // Transaction) when a reverting eth_sendTransaction surfaces as a Provider-
+      // Error — which happens here because EDR can't decode this inlined-`isOg`
+      // NotOg revert under viaIR (offset-sensitive; ogWithdraw's NotOg decodes
+      // fine). eth_call isn't intercepted by the plugin, so it decodes NotOg
+      // normally. Test-env only — Sepolia decodes the selector from the ABI.
       await expect(
-        contract.connect(signers.alice).setBurnerRegistry(await registry.getAddress()),
+        contract.connect(signers.alice).setBurnerRegistry.staticCall(await registry.getAddress()),
       ).to.be.revertedWithCustomError(contract, "NotOg");
     });
 
@@ -1865,6 +1872,157 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await expect(disputeAndFinalize(cc + dt, 1))
         .to.emit(contract, "BuyerFeeSlashed")
         .withArgs(0n, 0n, cc + dt);
+    });
+  });
+
+  // ==================== M21.1 — on-chain getters + flags ====================
+  // Bounded, log-independent reads backing M21.2's frontend rewrite: per-buyer
+  // escrow index, (listing, buyer) -> escrowId restore, escrow -> disputeId, and
+  // the 50/50-fallback flag. `escrowId` is the global EscrowLib counter, so on a
+  // fresh per-test deploy the n-th buy across the suite is escrow `n - 1`.
+  describe("M21.1 — on-chain getters + flags", () => {
+    const price = 100_00n;
+    const cc = courtCostWeiFor(price);
+    const dt = deterrenceWeiFor(price);
+    const costWei = price * WEI_PER_CENT;
+
+    // Publish `n` One-copy listings (idx 0..n-1) from alice's proxy.
+    async function publishOneCopyListings(n: number) {
+      for (let i = 0; i < n; i++) {
+        const args = await makeArgs({
+          title: ethers.encodeBytes32String(`L${i}`),
+          priceCentsUSD: price,
+          copies: NumCopiesCategory.One,
+        });
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: cc + dt,
+        });
+      }
+    }
+
+    describe("per-buyer escrow index (getBuyerPurchaseCount / getBuyerEscrows)", () => {
+      it("count + ordering: tracks a buyer's purchases across listings, append order", async () => {
+        await publishOneCopyListings(3);
+        expect(await contract.getBuyerPurchaseCount(signers.bob.address)).to.eq(0n);
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+        await contract.connect(signers.bob).buyListing(1n, { value: costWei });
+        await contract.connect(signers.bob).buyListing(2n, { value: costWei });
+        expect(await contract.getBuyerPurchaseCount(signers.bob.address)).to.eq(3n);
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 0, 10))).to.deep.equal([
+          0n,
+          1n,
+          2n,
+        ]);
+        // A different buyer is independent.
+        expect(await contract.getBuyerPurchaseCount(signers.charlie.address)).to.eq(0n);
+        // M21.1: buyerToBlockNumberAtSale is now public — readable + nonzero.
+        expect(await contract.buyerToBlockNumberAtSale(0n, signers.bob.address)).to.be.gt(0n);
+      });
+
+      it("pages via (start, count)", async () => {
+        await publishOneCopyListings(3);
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+        await contract.connect(signers.bob).buyListing(1n, { value: costWei });
+        await contract.connect(signers.bob).buyListing(2n, { value: costWei });
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 0, 2))).to.deep.equal([
+          0n,
+          1n,
+        ]);
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 2, 2))).to.deep.equal([
+          2n,
+        ]);
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 1, 1))).to.deep.equal([
+          1n,
+        ]);
+      });
+
+      it("start >= length returns an empty array (no revert)", async () => {
+        await publishOneCopyListings(1);
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 1, 5))).to.deep.equal(
+          [],
+        );
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 99, 5))).to.deep.equal(
+          [],
+        );
+        // Buyer with no purchases at all.
+        expect(
+          Array.from(await contract.getBuyerEscrows(signers.charlie.address, 0, 5)),
+        ).to.deep.equal([]);
+      });
+
+      it("count == 0 or count > MAX reverts CantFetchMoreEscrowsThan", async () => {
+        await expect(
+          contract.getBuyerEscrows(signers.bob.address, 0, 0),
+        ).to.be.revertedWithCustomError(contract, "CantFetchMoreEscrowsThan");
+        await expect(
+          contract.getBuyerEscrows(signers.bob.address, 0, 101),
+        ).to.be.revertedWithCustomError(contract, "CantFetchMoreEscrowsThan");
+      });
+    });
+
+    describe("buyerListingEscrowIdPlusOne", () => {
+      it("0 before purchase, escrowId+1 after, independent per (listing, buyer)", async () => {
+        await publishOneCopyListings(2);
+        expect(await contract.buyerListingEscrowIdPlusOne(0n, signers.bob.address)).to.eq(0n);
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+        // escrow 0 -> stored 1.
+        expect(await contract.buyerListingEscrowIdPlusOne(0n, signers.bob.address)).to.eq(1n);
+        // bob did not buy listing 1; charlie did not buy listing 0.
+        expect(await contract.buyerListingEscrowIdPlusOne(1n, signers.bob.address)).to.eq(0n);
+        expect(await contract.buyerListingEscrowIdPlusOne(0n, signers.charlie.address)).to.eq(0n);
+        // charlie buys listing 1 -> escrow 1 -> stored 2, keyed independently.
+        await contract.connect(signers.charlie).buyListing(1n, { value: costWei });
+        expect(await contract.buyerListingEscrowIdPlusOne(1n, signers.charlie.address)).to.eq(2n);
+      });
+    });
+
+    describe("escrowDispute (now public)", () => {
+      it("0 before raise, disputeId+1 after", async () => {
+        const args = await makeArgs({
+          priceCentsUSD: price,
+          copies: NumCopiesCategory.Infinite,
+          numCopies: 0n,
+        });
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: cc + dt,
+        });
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+        expect(await contract.escrowDispute(0)).to.eq(0n);
+        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+        // dispute 0 -> stored 1.
+        expect(await contract.escrowDispute(0)).to.eq(1n);
+      });
+    });
+
+    describe("wasFallback", () => {
+      // Drive a court verdict on escrow 0 of a fresh Infinite listing.
+      async function disputeAndFinalize(ruling: 1 | 2) {
+        const args = await makeArgs({
+          priceCentsUSD: price,
+          copies: NumCopiesCategory.Infinite,
+          numCopies: 0n,
+        });
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: cc + dt,
+        });
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+        const votes = ruling === 2 ? { admin: 2n, ai1: 2n } : { admin: 1n, ai1: 1n };
+        await ruleViaCourt(courtContract, courtAddress, voters, 0, votes, signers.deployer);
+        await time.increase(24 * 60 * 60 + 10);
+        await contract.finalizeIfAppealWindowClosed(0);
+      }
+
+      it("false on a buyer-wins settlement", async () => {
+        await disputeAndFinalize(2);
+        expect(await contract.wasFallback(0)).to.eq(false);
+      });
+
+      it("false on a seller-wins settlement", async () => {
+        await disputeAndFinalize(1);
+        expect(await contract.wasFallback(0)).to.eq(false);
+      });
     });
   });
 

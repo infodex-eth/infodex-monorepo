@@ -569,6 +569,9 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       )
         .to.emit(courtContract, "RulingExecuted")
         .withArgs(0n, 2n, 0n);
+      // M21.1: roundRuling mirrors the event for round 0 — ruling 2 (buyer)
+      // stored as the +1 sentinel (3).
+      expect(await courtContract.roundRuling(0, 0)).to.eq(3n);
       const escrow = await contract.getEscrow(0);
       // SR5: majority verdicts land in AwaitingFinalization during the 24h
       // appeal window. The final escrow status (DisputeEndedBuyerWon) only
