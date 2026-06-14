@@ -19,6 +19,7 @@ import {
   readEscrow,
   type EscrowData,
 } from "./escrow";
+import { getLogsChunked } from "./log-scan";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
 
@@ -40,12 +41,13 @@ export async function findMyPurchases(
   args: { walletAddr: Address },
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
 ): Promise<MyPurchaseRow[]> {
-  const logs = await deps.publicClient.getLogs({
+  // Windowed under the public-RPC ≤10k-block getLogs cap (M21.0); resolves the
+  // head internally, so no `toBlock`.
+  const logs = await getLogsChunked(deps.publicClient, {
     address: FHEListingsGate.address,
     event: COPY_PURCHASED_EVENT,
     args: { buyer: args.walletAddr },
     fromBlock: COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n,
-    toBlock: "latest",
   });
 
   // Group by listingIdx. One purchase per wallet per listing, but keep the

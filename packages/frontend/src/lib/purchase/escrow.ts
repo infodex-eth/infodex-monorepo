@@ -11,6 +11,7 @@ import type { Address, Hex, ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 
 import type { PurchaseWriteDeps } from "./buy";
+import { getLogsChunked } from "./log-scan";
 
 export type EscrowData = ReadContractReturnType<typeof FHEListingsGate.abi, "getEscrow">;
 
@@ -124,12 +125,12 @@ export async function findMyPurchase(
   args: { listingIdx: bigint; walletAddr: Address },
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
 ): Promise<MyPurchase | null> {
-  const logs = await deps.publicClient.getLogs({
+  // Windowed under the public-RPC ≤10k-block getLogs cap (M21.0).
+  const logs = await getLogsChunked(deps.publicClient, {
     address: FHEListingsGate.address,
     event: COPY_PURCHASED_EVENT,
     args: { buyer: args.walletAddr, listingIdx: args.listingIdx },
     fromBlock: COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n,
-    toBlock: "latest",
   });
   const log = logs[0];
   if (!log) return null;

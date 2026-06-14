@@ -49,6 +49,7 @@ import {
 
 import type { PurchaseWriteDeps } from "./buy";
 import { COPY_PURCHASED_FROM_BLOCK, ESCROW_STATUS, readEscrow } from "./escrow";
+import { getLogsChunked } from "./log-scan";
 
 /** v1 court tiers. Only `Small` is live on-chain — Medium/Large revert
  *  `UnsupportedTierInV1`, so every dispute/appeal the UI sends is `Small`. */
@@ -419,11 +420,11 @@ export async function findDisputeId(
   escrowId: bigint,
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
 ): Promise<bigint | null> {
-  const logs = await deps.publicClient.getLogs({
+  // Windowed under the public-RPC ≤10k-block getLogs cap (M21.0).
+  const logs = await getLogsChunked(deps.publicClient, {
     address: FHEListingsGate.address,
     event: DISPUTE_EVENT,
     fromBlock: COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n,
-    toBlock: "latest",
   });
   const match = logs.find((log) => (log.args._evidenceGroupID as bigint) === escrowId);
   return match ? (match.args._disputeID as bigint) : null;
@@ -476,27 +477,26 @@ export async function readCourtState(
       appealRound = Number(round);
       appealCostWei = cost as bigint;
 
+      // Each scan windowed under the public-RPC ≤10k-block getLogs cap (M21.0);
+      // the three still run concurrently (each also parallelizes its windows).
       const [votedLogs, ruleLogs, fallbackLogs] = await Promise.all([
-        deps.publicClient.getLogs({
+        getLogsChunked(deps.publicClient, {
           address: JurorCourt.address,
           event: JUROR_VOTED_EVENT,
           args: { disputeID: disputeId },
           fromBlock,
-          toBlock: "latest",
         }),
-        deps.publicClient.getLogs({
+        getLogsChunked(deps.publicClient, {
           address: JurorCourt.address,
           event: RULING_EXECUTED_EVENT,
           args: { disputeID: disputeId },
           fromBlock,
-          toBlock: "latest",
         }),
-        deps.publicClient.getLogs({
+        getLogsChunked(deps.publicClient, {
           address: FHEListingsGate.address,
           event: FALLBACK_SETTLED_EVENT,
           args: { escrowId },
           fromBlock,
-          toBlock: "latest",
         }),
       ]);
 

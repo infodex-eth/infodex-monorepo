@@ -1,8 +1,11 @@
 // Tests for findMyPurchases (B2 "all my purchases" enumeration).
 //
 // The publicClient is mocked: `getLogs` returns canned CopyPurchased logs;
-// `readContract` answers both the real `readEscrow` (getEscrow) and the inline
-// getListing reads. No chain needed.
+// `getBlockNumber` resolves the head for the M21.0 chunked scan; `readContract`
+// answers both the real `readEscrow` (getEscrow) and the inline getListing
+// reads. No chain needed. `head` defaults to the sepolia floor so the scan
+// produces exactly ONE window per call (the floor == fromBlock on sepolia),
+// keeping the buyer-topic / floor assertions on `getLogs.mock.calls[0][0]`.
 
 import { describe, expect, it, vi } from "vitest";
 import type { PublicClient } from "viem";
@@ -24,10 +27,13 @@ function log(listingIdx: bigint, escrowId: bigint, blockNumber: bigint): Log {
 function makeClient(opts: {
   logs?: Log[];
   getLogsError?: boolean;
+  /** Chain head for the chunked scan. Defaults to the sepolia floor → one window. */
+  head?: bigint;
   /** listingIdx strings whose getListing read should reject. */
   listingFails?: Set<string>;
 }): PublicClient {
   return {
+    getBlockNumber: vi.fn(async () => opts.head ?? 10_966_036n),
     getLogs: vi.fn(async () => {
       if (opts.getLogsError) throw new Error("getLogs boom");
       return opts.logs ?? [];
@@ -83,7 +89,9 @@ describe("findMyPurchases", () => {
   });
 
   it("uses fromBlock 0n on chains without a configured floor", async () => {
-    const client = makeClient({ logs: [] });
+    // head 0n → a single [0n, 0n] window (the first window's fromBlock is what
+    // we assert; without a low head, fromBlock 0n would fan out many windows).
+    const client = makeClient({ logs: [], head: 0n });
     await findMyPurchases({ walletAddr: BUYER }, { publicClient: client, chainId: 1 });
     const call = vi.mocked(client.getLogs).mock.calls[0][0] as { fromBlock: bigint };
     expect(call.fromBlock).toBe(0n);
