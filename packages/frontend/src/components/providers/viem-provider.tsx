@@ -16,9 +16,12 @@ export function ViemProvider({ children }: { children: ComponentChildren }) {
   // rather than every time this component re-renders.
   const publicClient = useMemo(() => {
     const urls = rpcUrlsFor(chain.id);
-    // Always include a no-arg http() at the end so viem can fall back to
-    // viem/chains' default RPC when explicit URLs are exhausted.
-    const transports = [...urls.map((url) => http(url)), http()];
+    // Use ONLY the explicit per-chain URLs. The trailing no-arg http() was
+    // dropped (M21.0): it resolves to viem/chains' default Sepolia RPC =
+    // thirdweb's endpoint, which caps eth_getLogs at a 10k range and reappears
+    // as a fallback even when our explicit URLs would have served the request.
+    // Guard the empty case so fallback([]) can't throw (unsupported chains).
+    const transports = urls.length ? urls.map((url) => http(url)) : [http()];
 
     const rawSdk = createPublicClient({
       batch: { multicall: true },

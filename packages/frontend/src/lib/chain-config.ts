@@ -64,10 +64,16 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
       // Env-supplied private endpoint takes priority when provided (the e2e
       // harness hands its funded RPC through here — the public defaults
       // rate-limit under the suite's read load: purchases getLogs, receipt
-      // waits). Keyed URLs flow env→env only; never commit one.
+      // waits). Keyed URLs flow env→env only; never commit one. Heavy local use
+      // (e.g. a long purchase history that fans out many windowed getLogs)
+      // should set VITE_SEPOLIA_RPC_URL to a keyed endpoint to dodge the public
+      // 429s — the e2e harness already does this via E2E_SEPOLIA_RPC_URL.
       ...(import.meta.env.VITE_SEPOLIA_RPC_URL ? [import.meta.env.VITE_SEPOLIA_RPC_URL] : []),
+      // Both are browser-CORS-friendly. (Dropped rpc.sepolia.org — CORS-blocked
+      // in browsers; sepolia.drpc.org replaces it, already trusted in the e2e
+      // fallback list.)
       "https://ethereum-sepolia-rpc.publicnode.com",
-      "https://rpc.sepolia.org",
+      "https://sepolia.drpc.org",
     ],
   },
   [localhost.id]: {
