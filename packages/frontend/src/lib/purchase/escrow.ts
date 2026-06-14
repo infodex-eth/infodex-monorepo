@@ -11,7 +11,7 @@ import type { Address, Hex, ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 
 import type { PurchaseWriteDeps } from "./buy";
-import { getLogsChunked } from "./log-scan";
+import { getLogsChunked, isMissingGetter } from "./log-scan";
 
 export type EscrowData = ReadContractReturnType<typeof FHEListingsGate.abi, "getEscrow">;
 
@@ -106,26 +106,59 @@ export const COPY_PURCHASED_EVENT = parseAbiItem(
   "event CopyPurchased(address indexed buyer, uint64 indexed listingIdx, uint256 escrowId)"
 );
 
-/** Per-chain lower bound for the `CopyPurchased` getLogs scan. The B0 Sepolia
- *  deploy of `FHEListingsGate` landed at block 10_966_036 — a safe floor: the
- *  address filter ignores anything before it, and a later redeploy only widens
- *  an empty prefix. Other chains scan from genesis (buying is Sepolia-only).
- *  Exported and shared with `purchases.ts`. */
+/** Per-chain lower bound for the `CopyPurchased` getLogs scan — now used ONLY by
+ *  the retained chunked-scan fallbacks (sites 1–3) behind the M21.1 on-chain
+ *  getters. The M21.1 Sepolia redeploy of `FHEListingsGate` landed at block
+ *  11_056_563 — a safe floor: the address filter ignores anything before it, and
+ *  a later redeploy only widens an empty prefix. Other chains scan from genesis
+ *  (buying is Sepolia-only). Exported and shared with `purchases.ts` /
+ *  `dispute.ts`. */
 export const COPY_PURCHASED_FROM_BLOCK: Record<number, bigint> = {
-  11155111: 10_966_036n, // sepolia
+  11155111: 11_056_563n, // sepolia (M21.1 deploy block)
 };
 
-/** Single-listing purchase restore (B1). Filters `CopyPurchased` by BOTH indexed
- *  topics (buyer, listingIdx) → at most one log (one purchase per wallet per
- *  listing), recovering the `escrowId` + purchase block that a page reload drops
- *  (the contract's `buyerToBlockNumberAtSale` mapping has no getter). This is
- *  NOT the B2 "all my purchases" enumeration — B2's `purchases.ts` generalizes
- *  this getLogs shape to the multi-listing case. */
+/** Single-listing purchase restore (B1, site 2). Reads the on-chain
+ *  `(listingIdx, buyer) → escrowId` reverse index (`buyerListingEscrowIdPlusOne`,
+ *  stored `escrowId+1`; `0` ⇒ no purchase) plus the now-public
+ *  `buyerToBlockNumberAtSale` for the finality countdown — both in one multicall
+ *  — recovering the `escrowId` + purchase block a page reload drops. Falls back
+ *  to the chunked `CopyPurchased` scan (M21.0) when the getters are absent (old
+ *  deploy / wrong chain). NOT the B2 "all my purchases" enumeration —
+ *  `purchases.ts` owns that. */
 export async function findMyPurchase(
   args: { listingIdx: bigint; walletAddr: Address },
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
 ): Promise<MyPurchase | null> {
-  // Windowed under the public-RPC ≤10k-block getLogs cap (M21.0).
+  try {
+    const [escrowIdPlusOne, purchaseBlock] = await Promise.all([
+      deps.publicClient.readContract({
+        address: FHEListingsGate.address,
+        abi: FHEListingsGate.abi,
+        functionName: "buyerListingEscrowIdPlusOne",
+        args: [args.listingIdx, args.walletAddr],
+      }),
+      deps.publicClient.readContract({
+        address: FHEListingsGate.address,
+        abi: FHEListingsGate.abi,
+        functionName: "buyerToBlockNumberAtSale",
+        args: [args.listingIdx, args.walletAddr],
+      }),
+    ]);
+    if (escrowIdPlusOne === 0n) return null;
+    return { escrowId: escrowIdPlusOne - 1n, purchaseBlock };
+  } catch (err) {
+    if (!isMissingGetter(err)) throw err;
+    return findMyPurchaseViaScan(args, deps);
+  }
+}
+
+/** Chunked `CopyPurchased` fallback for `findMyPurchase` — used only when the
+ *  reverse-index getters are absent. Filters by BOTH indexed topics (buyer,
+ *  listingIdx) → at most one log (one purchase per wallet per listing). */
+async function findMyPurchaseViaScan(
+  args: { listingIdx: bigint; walletAddr: Address },
+  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
+): Promise<MyPurchase | null> {
   const logs = await getLogsChunked(deps.publicClient, {
     address: FHEListingsGate.address,
     event: COPY_PURCHASED_EVENT,

@@ -1,12 +1,13 @@
-// "All my purchases" enumeration (B2).
+// "All my purchases" enumeration (B2, site 1).
 //
-// Generalizes the single-listing `findMyPurchase` (escrow.ts) to every listing
-// the connected wallet has bought: scan `CopyPurchased` filtered by the
-// `buyer` topic ONLY, group by `listingIdx` (one purchase per wallet per
-// listing — defensively keep the highest-block log per group), then read each
-// escrow's live status + the listing's title/status. Powers the /account
-// "Purchased" tab. Reuses the exact event ABI + per-chain floor exported from
-// `escrow.ts`.
+// Enumerates every listing the connected wallet has bought via the on-chain
+// per-buyer escrow index (M21.1): `getBuyerPurchaseCount` + paged
+// `getBuyerEscrows`, then `readEscrow` each to recover its listing (`itemIdx`) +
+// live status, grouped one-row-per-listing (most-recent escrow wins). Powers the
+// /account "Purchased" tab. Falls back to the chunked `CopyPurchased` log scan
+// (M21.0) when the getters are absent (old deploy / wrong chain) — gated by
+// `isMissingGetter` so a transient RPC fault surfaces rather than silently
+// scanning into an empty result.
 
 import type { Address, ReadContractReturnType } from "viem";
 
@@ -19,39 +20,124 @@ import {
   readEscrow,
   type EscrowData,
 } from "./escrow";
-import { getLogsChunked } from "./log-scan";
+import { getLogsChunked, isMissingGetter } from "./log-scan";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
+
+/** Contract cap: `getBuyerEscrows` reverts `CantFetchMoreEscrowsThan` for
+ *  `count == 0 || count > 100`. Page the buyer's escrow index under it. */
+const BUYER_ESCROWS_PAGE = 100n;
 
 export interface MyPurchaseRow {
   readonly listingIdx: bigint;
   readonly escrowId: bigint;
-  readonly purchaseBlock: bigint;
   readonly escrow: EscrowData;
   /** `undefined` when the listing read failed (e.g. removed) — the row still
    *  renders from the escrow, just without a title. */
   readonly listing?: ListingData;
 }
 
+/** One deduped purchase (the most-recent escrow per listing) before the listing
+ *  read — the common shape both the getter and fallback paths produce. */
+interface GroupedPurchase {
+  readonly listingIdx: bigint;
+  readonly escrowId: bigint;
+  readonly escrow: EscrowData;
+}
+
 /** Enumerate every purchase the wallet has made on this chain, most recent
- *  first. Throws if the `getLogs` scan fails (the caller surfaces it); a
- *  per-listing read failure degrades that row's `listing` to `undefined`
- *  rather than failing the whole set. */
+ *  first (sorted by `escrowId` — monotonic, so it replaces the old
+ *  `purchaseBlock` sort which the getter path has no block for). Reads the
+ *  on-chain escrow index; falls back to the chunked `CopyPurchased` scan when
+ *  the getters are absent. Throws if both the index read and the fallback scan
+ *  fail (the caller surfaces it); a per-listing read failure degrades that row's
+ *  `listing` to `undefined` rather than failing the whole set. */
 export async function findMyPurchases(
   args: { walletAddr: Address },
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
 ): Promise<MyPurchaseRow[]> {
-  // Windowed under the public-RPC ≤10k-block getLogs cap (M21.0); resolves the
-  // head internally, so no `toBlock`.
+  let grouped: GroupedPurchase[];
+  try {
+    grouped = await enumerateViaIndex(args.walletAddr, deps);
+  } catch (err) {
+    if (!isMissingGetter(err)) throw err;
+    grouped = await enumerateViaScan(args.walletAddr, deps);
+  }
+
+  // getListing per row, all in parallel → one multicall (the viem client is
+  // configured with `batch: { multicall: true }`). getListing tolerates failure
+  // (the listing may have been removed) → `listing` undefined for that row.
+  const listings = await Promise.all(
+    grouped.map((g) =>
+      deps.publicClient
+        .readContract({
+          address: FHEListingsGate.address,
+          abi: FHEListingsGate.abi,
+          functionName: "getListing",
+          args: [g.listingIdx],
+        })
+        .catch(() => undefined)
+    )
+  );
+
+  const rows: MyPurchaseRow[] = grouped.map((g, i) => ({
+    listingIdx: g.listingIdx,
+    escrowId: g.escrowId,
+    escrow: g.escrow,
+    listing: listings[i],
+  }));
+
+  // Most recent purchase first.
+  rows.sort((a, b) => (a.escrowId > b.escrowId ? -1 : a.escrowId < b.escrowId ? 1 : 0));
+  return rows;
+}
+
+/** Primary path: the on-chain per-buyer escrow index (M21.1). Pages
+ *  `getBuyerEscrows` under the 100-cap, reads each escrow (for its `itemIdx` +
+ *  live status, in one multicall), and groups one-row-per-listing keeping the
+ *  highest `escrowId` (most recent — e.g. a re-buy after expiry). */
+async function enumerateViaIndex(
+  walletAddr: Address,
+  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
+): Promise<GroupedPurchase[]> {
+  const count = await deps.publicClient.readContract({
+    address: FHEListingsGate.address,
+    abi: FHEListingsGate.abi,
+    functionName: "getBuyerPurchaseCount",
+    args: [walletAddr],
+  });
+  if (count === 0n) return [];
+
+  const escrowIds: bigint[] = [];
+  for (let start = 0n; start < count; start += BUYER_ESCROWS_PAGE) {
+    const remaining = count - start;
+    const page = await deps.publicClient.readContract({
+      address: FHEListingsGate.address,
+      abi: FHEListingsGate.abi,
+      functionName: "getBuyerEscrows",
+      args: [walletAddr, start, remaining < BUYER_ESCROWS_PAGE ? remaining : BUYER_ESCROWS_PAGE],
+    });
+    escrowIds.push(...page);
+  }
+
+  const escrows = await Promise.all(escrowIds.map((id) => readEscrow(id, deps)));
+  return groupByListing(escrowIds.map((escrowId, i) => ({ escrowId, escrow: escrows[i] })));
+}
+
+/** Fallback path: the chunked `CopyPurchased` scan (M21.0), used only when the
+ *  index getters are absent. Groups by the event's `listingIdx`, keeps the
+ *  highest-block log per listing, then reads each escrow. */
+async function enumerateViaScan(
+  walletAddr: Address,
+  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
+): Promise<GroupedPurchase[]> {
   const logs = await getLogsChunked(deps.publicClient, {
     address: FHEListingsGate.address,
     event: COPY_PURCHASED_EVENT,
-    args: { buyer: args.walletAddr },
+    args: { buyer: walletAddr },
     fromBlock: COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n,
   });
 
-  // Group by listingIdx. One purchase per wallet per listing, but keep the
-  // highest-block log per group defensively (e.g. a re-buy after expiry).
   const byListing = new Map<
     string,
     { listingIdx: bigint; escrowId: bigint; purchaseBlock: bigint }
@@ -66,39 +152,28 @@ export async function findMyPurchases(
       byListing.set(key, { listingIdx, escrowId, purchaseBlock });
     }
   }
-  const grouped = [...byListing.values()];
-
-  // readEscrow per row + getListing per row, all in parallel. The viem client
-  // is configured with `batch: { multicall: true }`, so these concurrent reads
-  // collapse into a single multicall. getListing tolerates failure (the listing
-  // may have been removed) → `listing` undefined for that row.
-  const [escrows, listings] = await Promise.all([
-    Promise.all(grouped.map((g) => readEscrow(g.escrowId, deps))),
-    Promise.all(
-      grouped.map((g) =>
-        deps.publicClient
-          .readContract({
-            address: FHEListingsGate.address,
-            abi: FHEListingsGate.abi,
-            functionName: "getListing",
-            args: [g.listingIdx],
-          })
-          .catch(() => undefined)
-      )
-    ),
-  ]);
-
-  const rows: MyPurchaseRow[] = grouped.map((g, i) => ({
+  const deduped = [...byListing.values()];
+  const escrows = await Promise.all(deduped.map((g) => readEscrow(g.escrowId, deps)));
+  return deduped.map((g, i) => ({
     listingIdx: g.listingIdx,
     escrowId: g.escrowId,
-    purchaseBlock: g.purchaseBlock,
     escrow: escrows[i],
-    listing: listings[i],
   }));
+}
 
-  // Most recent purchase first.
-  rows.sort((a, b) =>
-    a.purchaseBlock > b.purchaseBlock ? -1 : a.purchaseBlock < b.purchaseBlock ? 1 : 0
-  );
-  return rows;
+/** Group escrow rows one-per-listing (`escrow.itemIdx`), keeping the highest
+ *  `escrowId` (most recent purchase) per listing. */
+function groupByListing(
+  rows: readonly { escrowId: bigint; escrow: EscrowData }[]
+): GroupedPurchase[] {
+  const byListing = new Map<string, GroupedPurchase>();
+  for (const { escrowId, escrow } of rows) {
+    const listingIdx = escrow.itemIdx;
+    const key = listingIdx.toString();
+    const existing = byListing.get(key);
+    if (!existing || escrowId > existing.escrowId) {
+      byListing.set(key, { listingIdx, escrowId, escrow });
+    }
+  }
+  return [...byListing.values()];
 }

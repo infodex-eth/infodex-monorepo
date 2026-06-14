@@ -49,7 +49,7 @@ import {
 
 import type { PurchaseWriteDeps } from "./buy";
 import { COPY_PURCHASED_FROM_BLOCK, ESCROW_STATUS, readEscrow } from "./escrow";
-import { getLogsChunked } from "./log-scan";
+import { getLogsChunked, isMissingGetter } from "./log-scan";
 
 /** v1 court tiers. Only `Small` is live on-chain — Medium/Large revert
  *  `UnsupportedTierInV1`, so every dispute/appeal the UI sends is `Small`. */
@@ -60,21 +60,14 @@ export const CourtTier = { Small: 0, Medium: 1, Large: 2 } as const;
 export const RULING = { None: 0, SellerWins: 1, BuyerWins: 2 } as const;
 
 // ---------------------------------------------------------------------------
-// Event ABI items (the dispute lifecycle spans two contracts: FHEListingsGate
-// emits the Kleros-arbitrable events, JurorCourt the juror/appeal ones).
+// Event ABI item — only the `Dispute` event survives, as the `findDisputeId`
+// chunked-scan fallback (site 3). The former `JurorVoted` / `RulingExecuted` /
+// `FallbackSettled` scans are replaced by the M21.1 getters (`disputes.votesCast`
+// / `roundRuling` / `wasFallback`) and dropped outright (M21.2 sites 4–6).
 // ---------------------------------------------------------------------------
 
 const DISPUTE_EVENT = parseAbiItem(
   "event Dispute(address indexed _arbitrator, uint256 indexed _disputeID, uint256 _metaEvidenceID, uint256 _evidenceGroupID)"
-);
-const JUROR_VOTED_EVENT = parseAbiItem(
-  "event JurorVoted(uint256 indexed disputeID, address indexed juror, uint8 round)"
-);
-const RULING_EXECUTED_EVENT = parseAbiItem(
-  "event RulingExecuted(uint256 indexed disputeID, uint256 ruling, uint8 round)"
-);
-const FALLBACK_SETTLED_EVENT = parseAbiItem(
-  "event FallbackSettled(uint256 indexed escrowId, uint256 indexed disputeId)"
 );
 
 // ---------------------------------------------------------------------------
@@ -413,14 +406,35 @@ export interface CourtState {
   readonly isFallback: boolean;
 }
 
-/** Recover the `disputeId` for an escrow from the `Dispute` event (no on-chain
- *  forward getter; `_evidenceGroupID` carries the escrowId but isn't indexed,
- *  so filter client-side). One dispute per escrow, so the first match wins. */
+/** Recover the `disputeId` for an escrow via the on-chain `escrowDispute`
+ *  reverse index (M21.1; stored `disputeId+1`, `0` ⇒ none). Falls back to the
+ *  chunked `Dispute`-event scan (M21.0) when the getter is absent (old deploy /
+ *  wrong chain). One dispute per escrow. */
 export async function findDisputeId(
   escrowId: bigint,
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
 ): Promise<bigint | null> {
-  // Windowed under the public-RPC ≤10k-block getLogs cap (M21.0).
+  try {
+    const plusOne = await deps.publicClient.readContract({
+      address: FHEListingsGate.address,
+      abi: FHEListingsGate.abi,
+      functionName: "escrowDispute",
+      args: [escrowId],
+    });
+    return plusOne === 0n ? null : plusOne - 1n;
+  } catch (err) {
+    if (!isMissingGetter(err)) throw err;
+    return findDisputeIdViaScan(escrowId, deps);
+  }
+}
+
+/** Chunked `Dispute`-event fallback for `findDisputeId` — used only when
+ *  `escrowDispute` is absent. `_evidenceGroupID` carries the escrowId but isn't
+ *  indexed, so filter client-side; the first match wins. */
+async function findDisputeIdViaScan(
+  escrowId: bigint,
+  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
+): Promise<bigint | null> {
   const logs = await getLogsChunked(deps.publicClient, {
     address: FHEListingsGate.address,
     event: DISPUTE_EVENT,
@@ -430,16 +444,15 @@ export async function findDisputeId(
   return match ? (match.args._disputeID as bigint) : null;
 }
 
-/** Assemble everything the dispute UI renders for one escrow. View reads
- *  collapse into one multicall (the cached SDK batches); the three log scans
- *  run concurrently. */
+/** Assemble everything the dispute UI renders for one escrow. All reads are
+ *  on-chain getters (M21.2) batched into multicalls — no event scans on the
+ *  happy path. */
 export async function readCourtState(
   escrowId: bigint,
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
 ): Promise<CourtState> {
   const escrow = await readEscrow(escrowId, deps);
   const status = Number(escrow.status);
-  const fromBlock = COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n;
 
   let disputeId: bigint | null = null;
   let currentRuling = 0;
@@ -453,62 +466,66 @@ export async function readCourtState(
   if (status >= ESCROW_STATUS.InDispute) {
     disputeId = await findDisputeId(escrowId, deps);
     if (disputeId !== null) {
-      const [ruling, round, cost] = await Promise.all([
+      const did = disputeId;
+      // One multicall: JurorCourt ruling/round/cost + the per-round vote count
+      // (`disputes(id).votesCast`, site 4) + the 50/50 fallback flag
+      // (`wasFallback`, site 6). viem flattens the multi-output `disputes` getter
+      // to a positional array — `votesCast` is index 7.
+      const [ruling, round, cost, disputeStruct, fallback] = await Promise.all([
         deps.publicClient.readContract({
           address: JurorCourt.address,
           abi: JurorCourt.abi,
           functionName: "currentRuling",
-          args: [disputeId],
+          args: [did],
         }),
         deps.publicClient.readContract({
           address: JurorCourt.address,
           abi: JurorCourt.abi,
           functionName: "getAppealRound",
-          args: [disputeId],
+          args: [did],
         }),
         deps.publicClient.readContract({
           address: JurorCourt.address,
           abi: JurorCourt.abi,
           functionName: "appealCost",
-          args: [disputeId, "0x"],
+          args: [did, "0x"],
+        }),
+        deps.publicClient.readContract({
+          address: JurorCourt.address,
+          abi: JurorCourt.abi,
+          functionName: "disputes",
+          args: [did],
+        }),
+        deps.publicClient.readContract({
+          address: FHEListingsGate.address,
+          abi: FHEListingsGate.abi,
+          functionName: "wasFallback",
+          args: [escrowId],
         }),
       ]);
       currentRuling = Number(ruling);
       appealRound = Number(round);
       appealCostWei = cost as bigint;
+      votedThisRound = Number(disputeStruct[7]); // votesCast (resets per round)
+      isFallback = fallback;
 
-      // Each scan windowed under the public-RPC ≤10k-block getLogs cap (M21.0);
-      // the three still run concurrently (each also parallelizes its windows).
-      const [votedLogs, ruleLogs, fallbackLogs] = await Promise.all([
-        getLogsChunked(deps.publicClient, {
-          address: JurorCourt.address,
-          event: JUROR_VOTED_EVENT,
-          args: { disputeID: disputeId },
-          fromBlock,
-        }),
-        getLogsChunked(deps.publicClient, {
-          address: JurorCourt.address,
-          event: RULING_EXECUTED_EVENT,
-          args: { disputeID: disputeId },
-          fromBlock,
-        }),
-        getLogsChunked(deps.publicClient, {
-          address: FHEListingsGate.address,
-          event: FALLBACK_SETTLED_EVENT,
-          args: { escrowId },
-          fromBlock,
-        }),
-      ]);
-
-      const voters = new Set<string>();
-      for (const log of votedLogs) {
-        if (Number(log.args.round) === appealRound) voters.add((log.args.juror as Address).toLowerCase());
-      }
-      votedThisRound = voters.size;
-      rulingHistory = ruleLogs
-        .map((log) => ({ round: Number(log.args.round), ruling: Number(log.args.ruling) }))
-        .sort((a, b) => a.round - b.round);
-      isFallback = fallbackLogs.length > 0;
+      // Per-round ruling history (site 5): `roundRuling(id, r)` for r =
+      // 0..appealRound, stored `ruling+1` (0 ⇒ that round hasn't ruled yet →
+      // dropped). Depends on appealRound, so it batches after the read above.
+      const rulings = await Promise.all(
+        Array.from({ length: appealRound + 1 }, (_, r) =>
+          deps.publicClient.readContract({
+            address: JurorCourt.address,
+            abi: JurorCourt.abi,
+            functionName: "roundRuling",
+            args: [did, r],
+          })
+        )
+      );
+      rulingHistory = rulings
+        .map((plusOne, r) => ({ round: r, plusOne }))
+        .filter((e) => e.plusOne !== 0n)
+        .map((e) => ({ round: e.round, ruling: Number(e.plusOne) - 1 }));
     }
   }
 
