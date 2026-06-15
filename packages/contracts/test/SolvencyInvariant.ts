@@ -55,7 +55,8 @@ import {
 // literal 4-bucket equation only balances at rest (which is exactly why the seed
 // test asserts post-settlement only). An after-EVERY-transition invariant with
 // open disputed escrows at assert time MUST account for them to be a true
-// conservation check (user-approved 2026-06-15). They are constant held-ETH, not
+// conservation check (per §4's custodial-terms clause + trap, completed M22.1 —
+// the finish of trap #1's own logic). They are constant held-ETH, not
 // evolving buckets: `extraTerms` stays empty here, reserved for M22.2a's
 // `Σ publisherAppealHeldWei` (a real new bucket).
 //
