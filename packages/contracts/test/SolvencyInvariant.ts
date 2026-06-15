@@ -1,0 +1,654 @@
+import {
+  BurnerProxy,
+  BurnerProxyFactory,
+  BurnerRegistry,
+  FHEListingsGate,
+  FHEListingsGate__factory,
+  JurorCourt,
+  JurorCourt__factory,
+} from "../types";
+import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
+import { expect } from "chai";
+import { ethers, fhevm } from "hardhat";
+import { time } from "@nomicfoundation/hardhat-network-helpers";
+import {
+  CourtVoters,
+  CreateListingArgs,
+  GATE_CTOR_ARGS,
+  TEST_IV,
+  TEST_MANIFEST_ID,
+  TEST_WINDOWS,
+  createListingViaProxy,
+  deployBurnerStack,
+  ruleViaCourt,
+  setupBurnerProxy,
+  setupCourtVoters,
+  wireBurnerRegistry,
+} from "./helpers";
+
+// ───────────────────────────────────────────────────────────────────────────
+// M22.1 — Global solvency-invariant harness (SECURITY_REMEDIATION_SPEC.md §4
+// baseline row). A multi-op conservation check asserted after EVERY transition
+// across one continuous, interleaved concurrent-dispute-WITH-appeals timeline.
+// This is the structural backstop the H2→M-COVER→M-REP chain (M22.2a–M22.4)
+// each EXTENDS in-milestone — never replaces. Built on the post-M22.0 base
+// (L5's juror-dust sweep makes the books exactly tight; see
+// milestone-feedback/M22.0.md §"For M22.1").
+//
+// Modelled on JurorCourtSR5.ts's single-scenario "Contract ETH balance =="
+// assert and its `ogWithdraw` feeStore round-trip — but unlike the seed (whose
+// asserts are end-of-test, drain-based, `beforeEach`-redeployed) this harness
+// deploys ONCE and asserts against a running test-side mirror after every step.
+//
+//   THE EQUATION (asserted to the wei after every transition):
+//
+//   contractBalance == Σ pending
+//                    + feeStore                       (test-side mirror; private on-chain)
+//                    + Σ listing.stakedWei
+//                    + Σ buyerCourtStakeWei            (spec §4 trap #1 — NOT omitted)
+//                    + Σ in-flight escrow.amount       (held buyListing → settle)
+//                    + Σ in-flight buyer deterrence    (held raiseDispute → settle)
+//
+// The first four summands are spec §4's evolving BUCKET equation (the buckets
+// H2/H3/M6/M7 corrupt). The last two are the buyer's always-held ETH that is in
+// NONE of the four buckets between a buy/raise and terminal settlement — so the
+// literal 4-bucket equation only balances at rest (which is exactly why the seed
+// test asserts post-settlement only). An after-EVERY-transition invariant with
+// open disputed escrows at assert time MUST account for them to be a true
+// conservation check (user-approved 2026-06-15). They are constant held-ETH, not
+// evolving buckets: `extraTerms` stays empty here, reserved for M22.2a's
+// `Σ publisherAppealHeldWei` (a real new bucket).
+//
+//   SPEC §4 TRAPS (encoded inline below):
+//   1. Σ buyerCourtStakeWei over open escrows is REQUIRED from day one — the seed
+//      omits it only because its no-appeal scenario has no live court stake at
+//      assert time. Non-zero at ≥1 assert here.
+//   2. H2 rebalances TERMS, not VALUE: M22.2a moves the publisher appeal-held
+//      portion out of `stakedWei` into `publisherAppealHeldWei`; `stakedWei`
+//      shrinks by the same amount. Net invariant value unchanged.
+//   3. reservedCoverageWei / reservedStakeWei are NOT balance summands — they
+//      PARTITION existing staked ETH. M22.3 adds `stakedWei ≥ reservedStakeWei`
+//      as a CONSISTENCY check, never a summand (that would double-count).
+//   4. publisherLockedStakeWei is NOT a balance summand — it is a derived O(1)
+//      aggregate. M22.4 adds `publisherLockedStakeWei[p] == Σ stakedWei` as a
+//      CONSISTENCY check (catches a missed mutation site).
+//   5. (TS-side id enumeration) the gate exposes NO `listings.length` /
+//      `nextEscrowId` getter — the harness must REMEMBER every listingIdx /
+//      escrowId it creates (`ledger.listingIds` / `ledger.escrowIds`).
+// ───────────────────────────────────────────────────────────────────────────
+
+enum NumCopiesCategory {
+  One = 0,
+  N = 1,
+  Infinite = 2,
+}
+enum ReleaseStrategy {
+  SoftFinality = 0,
+}
+enum CourtTier {
+  Small = 0,
+  Medium = 1,
+  Large = 2,
+}
+enum EscrowStatus {
+  AwaitingBuyerDecision = 0,
+  Reviewed = 1,
+  ChallengePeriodEnded = 2,
+  InDispute = 3,
+  AwaitingRetrial = 4,
+  DisputeEndedBuyerWon = 5,
+  DisputeEndedPublisherWon = 6,
+  AwaitingFinalization = 7,
+}
+
+// Statuses where the buyer's purchase (`escrow.amount`) is STILL held by the
+// contract (not yet routed to a winner's `pendingWithdrawals`). The struct's
+// `amount` field is NOT zeroed at settlement, so the status gate — not the field
+// value — decides inclusion.
+const AMOUNT_HELD = new Set<number>([
+  EscrowStatus.AwaitingBuyerDecision,
+  EscrowStatus.InDispute,
+  EscrowStatus.AwaitingRetrial,
+  EscrowStatus.AwaitingFinalization,
+]);
+// Statuses where the buyer's deterrence portion of `buyerDisputeFee` is still
+// held (paid at raiseDispute, distributed at terminal settlement). The court-cost
+// portion lives in `buyerCourtStakeWei`; only the deterrence is otherwise loose.
+const DETERRENCE_HELD = new Set<number>([
+  EscrowStatus.InDispute,
+  EscrowStatus.AwaitingRetrial,
+  EscrowStatus.AwaitingFinalization,
+]);
+
+const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
+const WEI_PER_CENT = (1n * 10n ** 24n) / ETH_PRICE_IN_USD_8_DECIMALS;
+const BASE_COURT_COST_WEI = 25n * 10n ** 14n;
+
+function courtCostWeiFor(priceCents: bigint): bigint {
+  return BASE_COURT_COST_WEI + ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+}
+function deterrenceWeiFor(priceCents: bigint): bigint {
+  return ((priceCents * 10n) / 100n) * WEI_PER_CENT;
+}
+
+type Signers = {
+  deployer: HardhatEthersSigner; // admin / arbitrator / OG / juror "admin"
+  alice: HardhatEthersSigner; // publisher (proxied — create + publisher appeal)
+  bob: HardhatEthersSigner; // buyer of E0 (publisher-appeal escrow)
+  carol: HardhatEthersSigner; // 2nd buyer of E1 (tie-appeal → fallback, proxied)
+  dave: HardhatEthersSigner; // raw-EOA buyer of E2 (buyer-wins, no appeal)
+  erin: HardhatEthersSigner; // raw-EOA buyer of E3 (round-0 abandon)
+  ai1: HardhatEthersSigner;
+  ai2: HardhatEthersSigner;
+  aliceBurner: HardhatEthersSigner;
+  carolBurner: HardhatEthersSigner;
+  // M16.0: burner EOAs routing the three v1 jurors' encrypted ballots.
+  adminBurner: HardhatEthersSigner;
+  ai1Burner: HardhatEthersSigner;
+  ai2Burner: HardhatEthersSigner;
+};
+
+async function deployGate(deployer: HardhatEthersSigner) {
+  const factory = (await ethers.getContractFactory(
+    "FHEListingsGate",
+    deployer,
+  )) as FHEListingsGate__factory;
+  const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+
+  const courtFactory = (await ethers.getContractFactory(
+    "JurorCourt",
+    deployer,
+  )) as JurorCourt__factory;
+  const courtContract = (await courtFactory.deploy(TEST_WINDOWS.voteWindow)) as JurorCourt;
+
+  await contract.setArbitrator(await courtContract.getAddress());
+
+  return {
+    contract,
+    address: await contract.getAddress(),
+    courtContract,
+    courtAddress: await courtContract.getAddress(),
+  };
+}
+
+async function encryptKey(contractAddress: string, signerAddress: string, clearKey: bigint) {
+  return fhevm.createEncryptedInput(contractAddress, signerAddress).add128(clearKey).encrypt();
+}
+
+/// Route an `appeal(escrowId, tier)` call through a buyer/publisher's burner
+/// proxy. SR5 `appeal` calls `_resolveWallet()` to derive the appellant.
+async function appealViaProxy(
+  gate: FHEListingsGate,
+  gateAddr: string,
+  proxy: BurnerProxy,
+  burner: HardhatEthersSigner,
+  escrowId: bigint | number,
+  tier: number,
+  valueWei: bigint,
+) {
+  const data = gate.interface.encodeFunctionData("appeal", [escrowId, tier]);
+  return proxy.connect(burner).executeBatch([{ to: gateAddr, value: valueWei, data }], {
+    value: valueWei,
+  });
+}
+
+/// The running test-side ledger. `feeStore` mirrors the private
+/// `feeStoreBalanceWei`; `listingIds` / `escrowIds` are the spec §4 trap #5
+/// id-enumeration (no on-chain length getter); `participants` is the deduped
+/// pending-recipient set (admin == deployer == juror1 is one entry).
+type Ledger = {
+  feeStore: bigint;
+  listingIds: number[];
+  escrowIds: bigint[];
+  participants: Set<string>;
+};
+
+describe("M22.1 — global solvency invariant (baseline)", () => {
+  let signers: Signers;
+  let contract: FHEListingsGate;
+  let contractAddress: string;
+  let courtContract: JurorCourt;
+  let courtAddress: string;
+
+  let registry: BurnerRegistry;
+  let factory: BurnerProxyFactory;
+  let aliceProxy: BurnerProxy;
+  let aliceProxyAddr: string;
+  let carolProxy: BurnerProxy;
+  let voters: CourtVoters;
+
+  let priceCents: bigint;
+  let cc: bigint;
+  let dt: bigint;
+  let stake: bigint;
+  let costWei: bigint;
+
+  const ledger: Ledger = {
+    feeStore: 0n,
+    listingIds: [],
+    escrowIds: [],
+    participants: new Set<string>(),
+  };
+
+  // ── deploy ONCE; never reset (no beforeEach) ──────────────────────────────
+  before(async () => {
+    const s = await ethers.getSigners();
+    signers = {
+      deployer: s[0],
+      alice: s[1],
+      bob: s[2],
+      ai1: s[3],
+      ai2: s[4],
+      carol: s[5],
+      carolBurner: s[6],
+      dave: s[7],
+      erin: s[8],
+      aliceBurner: s[15],
+      adminBurner: s[17],
+      ai1Burner: s[18],
+      ai2Burner: s[19],
+    };
+
+    ({ contract, address: contractAddress, courtContract, courtAddress } = await deployGate(
+      signers.deployer,
+    ));
+    ({ registry, factory } = await deployBurnerStack(signers.deployer));
+    await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    voters = await setupCourtVoters(
+      registry,
+      factory,
+      courtContract,
+      signers.deployer,
+      signers.adminBurner,
+      signers.ai1,
+      signers.ai1Burner,
+      signers.ai2,
+      signers.ai2Burner,
+    );
+    // alice's proxy routes createListing + the publisher appeal; carol's routes
+    // the tie-appeals. bob/dave/erin never appeal, so they buy/raise as raw EOAs.
+    ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
+      registry,
+      factory,
+      signers.alice,
+      signers.aliceBurner,
+    ));
+    ({ proxy: carolProxy } = await setupBurnerProxy(
+      registry,
+      factory,
+      signers.carol,
+      signers.carolBurner,
+    ));
+
+    priceCents = 100_00n;
+    cc = courtCostWeiFor(priceCents);
+    dt = deterrenceWeiFor(priceCents);
+    stake = cc + dt;
+    costWei = priceCents * WEI_PER_CENT;
+
+    // Deduped participant set — every wallet that can hold pendingWithdrawals.
+    // admin == deployer == juror1 collapses to one Set entry by address.
+    for (const a of [
+      signers.deployer.address,
+      signers.alice.address,
+      signers.bob.address,
+      signers.carol.address,
+      signers.dave.address,
+      signers.erin.address,
+      signers.ai1.address,
+      signers.ai2.address,
+    ]) {
+      ledger.participants.add(a);
+    }
+  });
+
+  // ── the invariant ─────────────────────────────────────────────────────────
+  // `extraTerms` / `consistencyChecks` are the present-but-empty extension
+  // seams: M22.2a passes `[publisherAppealHeldSum]` via extraTerms (a one-line
+  // change in `step`); M22.3 / M22.4 push their `stakedWei ≥ reservedStakeWei`
+  // and `publisherLockedStakeWei == Σ stakedWei` closures via consistencyChecks.
+  async function assertSolvent(
+    ctx: Ledger,
+    label: string,
+    extraTerms: bigint[] = [],
+    consistencyChecks: Array<() => Promise<void>> = [],
+  ): Promise<void> {
+    const contractBal = await ethers.provider.getBalance(contractAddress);
+
+    // Σ pending over the DEDUPED participant set.
+    let pending = 0n;
+    for (const a of ctx.participants) pending += await contract.getPendingBalance(a);
+
+    // feeStore from the TEST-SIDE MIRROR — `feeStoreBalanceWei` is private and an
+    // after-every-step harness cannot drain it each time (the seed's per-step
+    // `ogWithdraw` round-trip only works once, at the end).
+    const feeStore = ctx.feeStore;
+
+    // Σ listing.stakedWei over the TS-side listing-id array (trap #5).
+    let staked = 0n;
+    for (const lid of ctx.listingIds) staked += (await contract.listings(lid)).stakedWei;
+
+    // Σ buyerCourtStakeWei over the TS-side escrow-id array (trap #1 — the seed
+    // silently omits this; an interleaved-with-appeals harness cannot).
+    let buyerCourt = 0n;
+    for (const eid of ctx.escrowIds) buyerCourt += await contract.buyerCourtStakeWei(eid);
+
+    // Always-held buyer ETH that is in NONE of the four buckets between buy/raise
+    // and terminal settlement (see file header). Status-gated: terminal escrows
+    // have already routed these to pending/feeStore but DON'T zero the struct
+    // fields, so the field value alone would double-count.
+    let inflight = 0n;
+    for (const eid of ctx.escrowIds) {
+      const e = await contract.getEscrow(eid);
+      const st = Number(e.status);
+      if (AMOUNT_HELD.has(st)) inflight += e.amount;
+      if (DETERRENCE_HELD.has(st)) {
+        inflight += (await contract.listings(e.itemIdx)).snapshotDeterrenceWei;
+      }
+    }
+
+    const extra = extraTerms.reduce((a, b) => a + b, 0n);
+    expect(
+      pending + feeStore + staked + buyerCourt + inflight + extra,
+      `solvency @ ${label}`,
+    ).to.eq(contractBal);
+
+    for (const chk of consistencyChecks) await chk();
+  }
+
+  /// Run `fn` (one state transition) then assert solvency. M22.2a extends the
+  /// equation by changing ONLY this wrapper (extraTerms), not every call site.
+  async function step(label: string, fn: () => Promise<void>): Promise<void> {
+    await fn();
+    await assertSolvent(ledger, label);
+  }
+
+  // ── test-side feeStore mirror ──────────────────────────────────────────────
+  // Every `feeStoreBalanceWei` mutation site in contracts/ (by grep), mirrored
+  // with a pure helper citing the site. The ONLY debit is `ogWithdraw` (zeroes
+  // it). `executeAppealFallback` credits ZERO (platform untouched — the 50/50
+  // griefing-deterrent equilibrium). Credit helpers READ pre-settlement chain
+  // state and must be called INSIDE the step BEFORE the settlement tx.
+
+  /// SELLER-WINS finalize (`_applyContingentSettlement` else-branch):
+  ///   feeStore += (jurorPool − payoutPerJuror·n)   [FHEListingsGate.sol :1189 — L5 dust sweep]
+  ///   feeStore += deterrenceWei                     [:1193 — full platform cut]
+  /// jurorPool = the LOSER (buyer) court-stake side (:1180), which grows with
+  /// every appeal top-up / contingent — so read it live, never assume `cc`.
+  async function mirrorSellerWins(escrowId: bigint, majorityCount: bigint): Promise<void> {
+    const jurorPool = await contract.buyerCourtStakeWei(escrowId);
+    const payoutPerJuror = jurorPool / majorityCount;
+    const dust = jurorPool - payoutPerJuror * majorityCount;
+    const deterrenceWei = (await listingOfEscrow(escrowId)).snapshotDeterrenceWei;
+    ledger.feeStore += dust + deterrenceWei;
+  }
+
+  /// BUYER-WINS finalize (`_applyContingentSettlement` if-branch):
+  ///   feeStore += (jurorPool − payoutPerJuror·n)   [:1145 — L5 dust sweep]
+  ///   feeStore += fromStakePlatform                 [:1149 — platform cut, NOT
+  ///     always `dt`: it is min(stakeLeftAfterJurors, deterrence), capped by
+  ///     whatever the (possibly under-staked) publisher stake covered]
+  /// jurorPool = the LOSER (publisher) court-stake side (:1125).
+  async function mirrorBuyerWins(escrowId: bigint, majorityCount: bigint): Promise<void> {
+    const jurorPool = await contract.publisherCourtStakeWei(escrowId);
+    const listing = await listingOfEscrow(escrowId);
+    const stakedWei = listing.stakedWei;
+    const deterrenceWei = listing.snapshotDeterrenceWei;
+    const fromStakeJurors = jurorPool > stakedWei ? stakedWei : jurorPool; // :1126-1127
+    const stakeLeftAfterJurors = stakedWei - fromStakeJurors; // :1128
+    const fromStakePlatform = // :1129-1130
+      stakeLeftAfterJurors > deterrenceWei ? deterrenceWei : stakeLeftAfterJurors;
+    const payoutPerJuror = jurorPool / majorityCount;
+    const dust = jurorPool - payoutPerJuror * majorityCount;
+    ledger.feeStore += dust + fromStakePlatform;
+  }
+
+  /// ROUND-0 ABANDON (`triggerDefaultFinalization`):
+  ///   feeStore += buyerDisputeFee   [:1252 — the whole abandoned fee → platform]
+  async function mirrorAbandon(escrowId: bigint): Promise<void> {
+    const fee = (await contract.getEscrow(escrowId)).buyerDisputeFee;
+    ledger.feeStore += fee;
+  }
+
+  async function listingOfEscrow(escrowId: bigint) {
+    const e = await contract.getEscrow(escrowId);
+    return contract.listings(e.itemIdx);
+  }
+
+  // ── transition primitives (track ids into the ledger) ──────────────────────
+  async function createInfiniteListing(title: string, clearKey: bigint): Promise<number> {
+    const enc = await encryptKey(contractAddress, aliceProxyAddr, clearKey);
+    const args: CreateListingArgs = [
+      ethers.encodeBytes32String(title),
+      priceCents,
+      NumCopiesCategory.Infinite,
+      ReleaseStrategy.SoftFinality,
+      0n,
+      enc.handles[0] as unknown as string,
+      enc.inputProof as unknown as string,
+      TEST_IV,
+      TEST_MANIFEST_ID,
+      "ipfs://dummy",
+    ];
+    await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, { value: stake });
+    const idx = ledger.listingIds.length; // listings array index == creation order
+    ledger.listingIds.push(idx);
+    return idx;
+  }
+
+  async function buy(buyer: HardhatEthersSigner, listingIdx: number): Promise<bigint> {
+    await contract.connect(buyer).buyListing(listingIdx, { value: costWei });
+    const eid = BigInt(ledger.escrowIds.length); // nextEscrowId is global, sequential
+    ledger.escrowIds.push(eid);
+    return eid;
+  }
+
+  async function raise(buyer: HardhatEthersSigner, escrowId: bigint): Promise<void> {
+    await contract.connect(buyer).raiseDispute(escrowId, CourtTier.Small, { value: stake });
+  }
+
+  /// Drive a 3-0 majority verdict via the all-voted trigger (NO time advance) —
+  /// the only way to reach a verdict without closing a vote window, which keeps
+  /// concurrent escrows' windows alive across this step. `ruling` = 1 seller / 2
+  /// buyer. majority.length == 3 (so finalize sweeps a real dust remainder).
+  async function ruleMajorityAllVoted(disputeId: bigint, ruling: 1 | 2): Promise<void> {
+    const v = BigInt(ruling);
+    await ruleViaCourt(
+      courtContract,
+      courtAddress,
+      voters,
+      disputeId,
+      { admin: v, ai1: v, ai2: v },
+      signers.deployer,
+      { allVoted: true },
+    );
+  }
+
+  /// Drive a no-majority verdict (1 seller + 1 buyer + 1 abstention). This
+  /// CANNOT be all-voted (3 votes always yield a 2-1 majority), so it advances
+  /// time past the vote deadline — sequenced so no other escrow needs its
+  /// current vote window during the +24h.
+  async function ruleNoMajority(disputeId: bigint): Promise<void> {
+    await ruleViaCourt(
+      courtContract,
+      courtAddress,
+      voters,
+      disputeId,
+      { admin: 1n, ai1: 2n },
+      signers.deployer,
+    );
+  }
+
+  async function disputeIdOf(escrowId: bigint): Promise<bigint> {
+    return (await contract.escrowDispute(escrowId)) - 1n; // stored as disputeId + 1
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  it("conserves ETH across interleaved concurrent disputes with appeals live", async () => {
+    // ── genesis: every term zero, contract holds nothing ────────────────────
+    await assertSolvent(ledger, "genesis (all zero)");
+
+    // L0 hosts the two concurrent-with-appeals escrows (E0 publisher-appeal, E1
+    // tie-appeal) plus E3 (round-0 abandon). All three are Infinite-copy, so
+    // `_unlockStake`'s sold-out refund never fires and `listing.stakedWei` is the
+    // shared base across them — exactly the H2 surface this harness guards.
+    let L0!: number;
+    await step("create L0 (Infinite)", async () => {
+      L0 = await createInfiniteListing("M221-L0", 0xa0n);
+    });
+
+    // ── Phase 1 — E3: round-0 abandon (resolved first, in isolation, because
+    // its no-majority round and E1's both need the *first* vote window; doing it
+    // here keeps E1's later rounds collision-free) ──────────────────────────
+    let E3!: bigint;
+    await step("E3: erin buys L0", async () => {
+      E3 = await buy(signers.erin, L0);
+    });
+    await step("E3: erin raises dispute", async () => {
+      await raise(signers.erin, E3);
+    });
+    // First non-zero Σ buyerCourtStakeWei (trap #1): buyerCourtStakeWei[E3] = cc.
+    await step("E3: round-0 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E3));
+    });
+    await step("E3: abandon → triggerDefaultFinalization (fee → platform)", async () => {
+      await time.increase(TEST_WINDOWS.appealWindow + 10); // close the retrial window
+      await mirrorAbandon(E3); // feeStore += buyerDisputeFee (cc + dt)
+      await contract.triggerDefaultFinalization(E3);
+    });
+
+    // ── Phase 2 — E0 (publisher appeal) + E1 (tie-appeal): build to the PEAK
+    // concurrency assert. E0's verdicts use the all-voted trigger (no time
+    // advance), so E1's R0 window survives until ruleNoMajority closes it. ──
+    let E0!: bigint;
+    let E1!: bigint;
+    await step("E0: bob buys L0", async () => {
+      E0 = await buy(signers.bob, L0);
+    });
+    await step("E1: carol buys L0", async () => {
+      E1 = await buy(signers.carol, L0);
+    });
+    await step("E0: bob raises dispute", async () => {
+      await raise(signers.bob, E0);
+    });
+    await step("E1: carol raises dispute", async () => {
+      await raise(signers.carol, E1);
+    });
+
+    await step("E0: round-0 BUYER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E0), 2); // → AwaitingFinalization
+    });
+    // Publisher (= loser on buyer-win) appeals: own-top-up cc → listing.stakedWei,
+    // contingent cc → buyerCourtStakeWei[E0]. This is the milestone's required
+    // "publisher appeal own-top-up sitting in listing.stakedWei + a buyer
+    // contingent in buyerCourtStakeWei" — live from here through E0's finalize.
+    await step("E0: alice (publisher) appeals at 2C", async () => {
+      await appealViaProxy(contract, contractAddress, aliceProxy, signers.aliceBurner, E0, CourtTier.Small, 2n * cc);
+    });
+    await step("E0: round-1 SELLER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E0), 1); // → AwaitingFinalization R1
+    });
+
+    // E1 to "tie-appeal mid-flight": round-0 no-majority (+24h closes E0's now-
+    // settled R1 appeal window — fine, E0 finalizes later) then carol tie-appeals.
+    await step("E1: round-0 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E1)); // → AwaitingRetrial
+    });
+    await step("E1: carol tie-appeals (round-1, free)", async () => {
+      await appealViaProxy(contract, contractAddress, carolProxy, signers.carolBurner, E1, CourtTier.Small, 0n);
+    });
+
+    // ── PEAK CONCURRENCY ASSERT (already run by the step above): E0 in
+    // AwaitingFinalization R1 with its publisher appeal contributions live in
+    // both buckets, AND E1 in InDispute R1 with a tie-appeal in flight — two
+    // concurrent disputed escrows on one listing, appeals live. Sanity-check the
+    // shape that makes this the H2-relevant state. ──────────────────────────
+    expect((await contract.getEscrow(E0)).status).to.eq(EscrowStatus.AwaitingFinalization);
+    expect((await contract.getEscrow(E1)).status).to.eq(EscrowStatus.InDispute);
+    expect(await contract.buyerCourtStakeWei(E0)).to.eq(2n * cc); // cc base + alice contingent
+    expect((await contract.listings(L0)).stakedWei).to.eq(2n * cc + dt); // base + alice own-top-up
+    let liveBuyerCourt = 0n;
+    for (const eid of ledger.escrowIds) liveBuyerCourt += await contract.buyerCourtStakeWei(eid);
+    expect(liveBuyerCourt).to.eq(3n * cc); // E0 2C + E1 1C (E3 zeroed) — trap #1 non-zero
+
+    // ── Phase 3 — E2 (buyer-wins, on its own listing so its base-consuming
+    // slash can't desync L0's shared base) + drive E1 to fallback + finalize
+    // E0/E2. E0 finalizes BEFORE E1's fallback zeroes L0.stakedWei. ──────────
+    let L1!: number;
+    let E2!: bigint;
+    await step("create L1 (Infinite) for the buyer-wins escrow", async () => {
+      L1 = await createInfiniteListing("M221-L1", 0xb1n);
+    });
+    await step("E2: dave buys L1", async () => {
+      E2 = await buy(signers.dave, L1);
+    });
+    await step("E2: dave raises dispute", async () => {
+      await raise(signers.dave, E2);
+    });
+    await step("E2: round-0 BUYER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E2), 2); // → AwaitingFinalization
+    });
+
+    // Finalize E0 (seller-wins) FIRST: deducts only alice's own-top-up (cc) from
+    // L0.stakedWei, restoring the shared base (cc+dt) for E1's fallback. Its
+    // appeal window closed back at E1's round-0 +24h.
+    await step("E0: finalize SELLER-WINS (dust + deterrence → platform)", async () => {
+      await mirrorSellerWins(E0, 3n); // jurorPool = buyerCourtStakeWei[E0] = 2C
+      await contract.finalizeIfAppealWindowClosed(E0);
+    });
+    expect((await contract.listings(L0)).stakedWei).to.eq(cc + dt); // base restored
+
+    // Drive E1 through round-1 + round-2 no-majority to the 2-round fallback
+    // trigger. E1's R1 window is still open (no advance since carol's tie-appeal).
+    await step("E1: round-1 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E1));
+    });
+    await step("E1: carol tie-appeals (round-2, free)", async () => {
+      await appealViaProxy(contract, contractAddress, carolProxy, signers.carolBurner, E1, CourtTier.Small, 0n);
+    });
+    await step("E1: round-2 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E1)); // appealRound now 2
+    });
+    // ZERO-CREDIT path: executeAppealFallback splits the price 50/50, refunds all
+    // court stakes (incl. the L0 base → alice) and the buyer's deterrence, and
+    // touches the platform NOT AT ALL — the mirror is asserted unchanged here.
+    await step("E1: executeAppealFallback (platform untouched — mirror += 0)", async () => {
+      await time.increase(TEST_WINDOWS.appealWindow + 10); // close the retrial window
+      const feeStoreBefore = ledger.feeStore;
+      await contract.executeAppealFallback(E1);
+      expect(ledger.feeStore, "fallback credits zero to feeStore").to.eq(feeStoreBefore);
+    });
+    expect(await contract.wasFallback(E1)).to.eq(true);
+    expect((await contract.listings(L0)).stakedWei).to.eq(0n); // base refunded to alice
+
+    // Finalize E2 (buyer-wins) with L1's base fully intact → jurors paid from the
+    // base, platform gets the full deterrence (the meaningful `fromStakePlatform`
+    // == dt case). Its appeal window closed at E1's round-1 +24h.
+    await step("E2: finalize BUYER-WINS (dust + fromStakePlatform → platform)", async () => {
+      await mirrorBuyerWins(E2, 3n); // jurorPool = publisherCourtStakeWei[E2] = cc
+      await contract.finalizeIfAppealWindowClosed(E2);
+    });
+    expect((await contract.listings(L1)).stakedWei).to.eq(0n); // base slashed for jurors+platform
+
+    // Every settlement is terminal now: no escrow holds amount/deterrence, all
+    // court stakes drained. Only pending + feeStore remain.
+    for (const eid of ledger.escrowIds) {
+      expect(await contract.buyerCourtStakeWei(eid)).to.eq(0n);
+    }
+
+    // ── end-of-run cross-check: the drained feeStore matches the mirror to the
+    // wei (the seed's `ogWithdraw` round-trip, used once at the end). ────────
+    await step("ogWithdraw cross-check: drained == mirror", async () => {
+      const expected = ledger.feeStore;
+      expect(expected).to.be.gt(0n); // sanity: real platform revenue accrued
+      const before = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const rcpt = await tx.wait();
+      const gas = rcpt!.gasUsed * rcpt!.gasPrice;
+      const after = await ethers.provider.getBalance(signers.deployer.address);
+      const drained = after - before + gas;
+      expect(drained, "ogWithdraw drained == feeStore mirror").to.eq(expected);
+      ledger.feeStore = 0n; // mirror the on-chain zeroing (FHEListingsGate.sol :397)
+    });
+  });
+});
