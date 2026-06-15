@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {FHE, euint128, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {DoublyLinkedListingsLib} from "./DoublyLinkedListingsLib.sol";
@@ -41,6 +42,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
      */
 
     using DoublyLinkedListingsLib for DoublyLinkedListingsLib.List;
+    // M22.0 (L2): narrowing casts of user-supplied wei revert instead of
+    // silently truncating (`msg.value` → uint128, purchase/dispute cost →
+    // uint96).
+    using SafeCast for uint256;
 
     DoublyLinkedListingsLib.List private linkedListings;
 
@@ -195,6 +200,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         cannot perturb in-flight dispute payouts — it exists only to
     ///         demonstrate that drift-immunity (M16.4 case 10).
     uint256 public ethPriceUsd8Dec;
+    /// @notice M22.0 (M4): sane bounds for `ethPriceUsd8Dec` (8-decimal USD per
+    ///         ETH). The floor is non-zero — it both rejects the div-by-zero
+    ///         brick and caps `weiPerCent = 1e24 / ethPriceUsd8Dec` so a
+    ///         fat-fingered price cannot blow up listing/dispute wei. Band:
+    ///         $100 … $1,000,000 per ETH. Production default `2000_00000000`
+    ///         ($2,000) sits comfortably inside.
+    uint256 private constant MIN_ETH_PRICE_USD_8_DEC = 100_00000000;
+    uint256 private constant MAX_ETH_PRICE_USD_8_DEC = 1_000_000_00000000;
     // Wei-denominated base court cost per STAKE_REDESIGN_SPEC.md §3.3.1 and
     // game-theory.md §"Court tiers" (Small base). Pinned in wei so dispute
     // payouts do not drift with a future ETH/USD oracle.
@@ -235,6 +248,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         appealWindow = _appealWindow;
         safeFinalityBlocks = _safeFinalityBlocks;
         hardFinalityBlocks = _hardFinalityBlocks;
+        // M22.0 (M4): a zero/insane deploy price bricks every buy/create just
+        // as fatally as a bad setter call — validate both through one helper.
+        _requireSaneEthPrice(_ethPriceUsd8Dec);
         ethPriceUsd8Dec = _ethPriceUsd8Dec;
     }
 
@@ -269,6 +285,20 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         non-upgradeable anchor that protects the FHE ACL recipient
     ///         from a compromised OG key.
     error RegistryAlreadySet();
+    /// @notice M22.0 (M3): reverted when `setArbitrator` is called after the
+    ///         arbitrator is already wired. `escrow.arbitrator` is snapshotted
+    ///         at buy and `resolveDispute` checks against it, so swapping the
+    ///         arbitrator once escrows exist would brick their resolution —
+    ///         the pointer is one-shot, mirroring `RegistryAlreadySet`.
+    error ArbitratorAlreadySet();
+    /// @notice M22.0 (M3): reverted when `setArbitrator` is wired to the zero
+    ///         address — the court is mandatory for any dispute path.
+    error InvalidArbitrator();
+    /// @notice M22.0 (M4): reverted when `setEthPriceUsd` (or the constructor)
+    ///         is given a price outside `[MIN_ETH_PRICE_USD_8_DEC,
+    ///         MAX_ETH_PRICE_USD_8_DEC]`. A zero (or absurd) price bricks every
+    ///         buy/create via the `weiPerCent = 1e24 / ethPriceUsd8Dec` divide.
+    error EthPriceOutOfBounds();
     /// @notice Reverted when `createListing` is called with `manifestId` set
     ///         to `bytes32(0)`. The on-chain commitment to the off-chain
     ///         bundle is mandatory.
@@ -312,7 +342,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         _;
     }
 
+    /// @notice Wire the `JurorCourt` arbitrator. OG-gated and ONE-SHOT (M22.0
+    ///         / M3) — `escrow.arbitrator` is snapshotted at buy time and
+    ///         `resolveDispute` checks against it, so swapping the arbitrator
+    ///         after escrows exist would brick their resolution. Mirrors the
+    ///         `setBurnerRegistry` guard pair (`ArbitratorAlreadySet` once set,
+    ///         `InvalidArbitrator` on a zero address).
+    /// @param  _arbitrator The deployed `JurorCourt`.
     function setArbitrator(address _arbitrator) external isOg {
+        if (address(arbitratorContract) != address(0)) revert ArbitratorAlreadySet();
+        if (_arbitrator == address(0)) revert InvalidArbitrator();
         arbitratorContract = IArbitrator(_arbitrator);
     }
 
@@ -321,9 +360,21 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         (computing the purchase price) read it; every dispute payout
     ///         reads the per-listing snapshot frozen at create time, so this
     ///         setter cannot retroactively perturb an in-flight settlement.
+    ///         M22.0 (M4): bounded — see `_requireSaneEthPrice`.
     /// @param  _ethPriceUsd8Dec New 8-decimal USD price of 1 ETH.
     function setEthPriceUsd(uint256 _ethPriceUsd8Dec) external isOg {
+        _requireSaneEthPrice(_ethPriceUsd8Dec);
         ethPriceUsd8Dec = _ethPriceUsd8Dec;
+    }
+
+    /// @notice M22.0 (M4): revert unless `priceUsd8Dec` is within the sane
+    ///         `[MIN_ETH_PRICE_USD_8_DEC, MAX_ETH_PRICE_USD_8_DEC]` band. The
+    ///         non-zero floor guards `weiPerCent = 1e24 / ethPriceUsd8Dec`
+    ///         against a div-by-zero brick (and against a fat-fingered tiny
+    ///         price exploding the wei conversion).
+    function _requireSaneEthPrice(uint256 priceUsd8Dec) internal pure {
+        if (priceUsd8Dec < MIN_ETH_PRICE_USD_8_DEC || priceUsd8Dec > MAX_ETH_PRICE_USD_8_DEC)
+            revert EthPriceOutOfBounds();
     }
 
     /// @notice Wire the `BurnerRegistry` consulted by `createListing` to
@@ -501,6 +552,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint64 blockTimestampWhenPosted = uint64(block.timestamp);
         uint64 listingIdx = uint64(listings.length);
 
+        // M22.0 (L2): narrow the staked `msg.value` once via SafeCast (reverts
+        // on > uint128 max instead of truncating), reused by the struct + emit.
+        uint128 stakedAtCreate = msg.value.toUint128();
+
         listings.push(
             Listing({
                 title: title,
@@ -516,7 +571,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 iv: iv,
                 liveEscrowCount: 0,
                 manifestId: manifestId,
-                stakedWei: uint128(msg.value),
+                stakedWei: stakedAtCreate,
                 snapshotCourtCostWei: courtCostWei,
                 snapshotDeterrenceWei: deterrenceWei
             })
@@ -544,7 +599,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             blockTimestampWhenPosted
         );
         emit MetaEvidence(listingIdx, metaEvidenceURI);
-        emit StakedAtCreate(listingIdx, wallet, uint128(msg.value));
+        emit StakedAtCreate(listingIdx, wallet, stakedAtCreate);
     }
 
     /// @notice Resolve the wallet that owns the burner controlling
@@ -587,7 +642,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         Listing storage listing = listings[listingIdx];
         if (listing.status != ListingStatus.Active) revert ListingIsSoldOut();
         uint128 stakeBefore = listing.stakedWei;
-        uint128 stakeAfter = stakeBefore + uint128(msg.value);
+        uint128 stakeAfter = stakeBefore + msg.value.toUint128(); // M22.0 (L2)
         listing.stakedWei = stakeAfter;
 
         uint256 threshold =
@@ -676,7 +731,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             listing.publisher,
             address(arbitratorContract),
             listingIdx,
-            uint96(costWei),
+            costWei.toUint96(), // M22.0 (L2): revert on > uint96 max
             uint48(disputeWindow)
         );
         // M21.1: index the escrow for the per-buyer "my purchases" read and the
@@ -692,7 +747,15 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
     }
 
-    function raiseDispute(uint256 escrowId, JurorCourt.CourtTier tier) external payable {
+    // M22.0 (L1): `nonReentrant` — the trailing excess-refund `.call` is the
+    // only external value-mover here, and every other value-moving entrypoint
+    // already carries the guard. No nesting risk: the internal calls are a
+    // library write, a cross-contract `createDispute`/`FHE.allow`, and an EOA
+    // refund — none re-enter a `nonReentrant` function on this gate.
+    function raiseDispute(
+        uint256 escrowId,
+        JurorCourt.CourtTier tier
+    ) external payable nonReentrant {
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
         Listing storage listing = listings[escrow.itemIdx];
 
@@ -712,7 +775,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // non-Small tiers, so v1 fails fast at the createDispute call below.
         bytes memory extraData = abi.encode(uint256(listing.snapshotCourtCostWei), tier);
 
-        escrowState.raiseDispute(escrowId, msg.sender, uint96(totalCost));
+        // M22.0 (L2): SafeCast for defense-in-depth. This site is in practice
+        // unreachable — `totalCost = base + 0.13·costWei < costWei`, so the
+        // `costWei.toUint96()` guard in `buyListing` already reverts for any
+        // price large enough to overflow uint96 here; you cannot own an escrow
+        // on such a listing. Guarded anyway so the invariant is local.
+        escrowState.raiseDispute(escrowId, msg.sender, totalCost.toUint96());
 
         // SR5: seed the court-stake bookkeeping with the snapshot. Both
         // sides start at `snapshotCourtCostWei` (publisher's portion came
@@ -1071,6 +1139,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 for (uint i = 0; i < majority.length; i++) {
                     escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
                 }
+                // M22.0 (L5): sweep the indivisible remainder to the fee store
+                // so no wei is stranded — keeps the solvency books exactly tight
+                // (precondition for M22.1's exact balance equation).
+                escrowState.feeStoreBalanceWei += jurorPool - payoutPerJuror * majority.length;
             } else {
                 escrowState.feeStoreBalanceWei += jurorPool;
             }
@@ -1111,6 +1183,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 for (uint i = 0; i < majority.length; i++) {
                     escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
                 }
+                // M22.0 (L5): sweep the indivisible remainder to the fee store
+                // so no wei is stranded — keeps the solvency books exactly tight
+                // (precondition for M22.1's exact balance equation).
+                escrowState.feeStoreBalanceWei += jurorPool - payoutPerJuror * majority.length;
             } else {
                 escrowState.feeStoreBalanceWei += jurorPool;
             }

@@ -1908,11 +1908,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         await contract.connect(signers.bob).buyListing(1n, { value: costWei });
         await contract.connect(signers.bob).buyListing(2n, { value: costWei });
         expect(await contract.getBuyerPurchaseCount(signers.bob.address)).to.eq(3n);
-        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 0, 10))).to.deep.equal([
-          0n,
-          1n,
-          2n,
-        ]);
+        expect(
+          Array.from(await contract.getBuyerEscrows(signers.bob.address, 0, 10)),
+        ).to.deep.equal([0n, 1n, 2n]);
         // A different buyer is independent.
         expect(await contract.getBuyerPurchaseCount(signers.charlie.address)).to.eq(0n);
         // M21.1: buyerToBlockNumberAtSale is now public — readable + nonzero.
@@ -1924,16 +1922,15 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         await contract.connect(signers.bob).buyListing(0n, { value: costWei });
         await contract.connect(signers.bob).buyListing(1n, { value: costWei });
         await contract.connect(signers.bob).buyListing(2n, { value: costWei });
-        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 0, 2))).to.deep.equal([
-          0n,
-          1n,
-        ]);
-        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 2, 2))).to.deep.equal([
-          2n,
-        ]);
-        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 1, 1))).to.deep.equal([
-          1n,
-        ]);
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 0, 2))).to.deep.equal(
+          [0n, 1n],
+        );
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 2, 2))).to.deep.equal(
+          [2n],
+        );
+        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 1, 1))).to.deep.equal(
+          [1n],
+        );
       });
 
       it("start >= length returns an empty array (no revert)", async () => {
@@ -1942,9 +1939,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 1, 5))).to.deep.equal(
           [],
         );
-        expect(Array.from(await contract.getBuyerEscrows(signers.bob.address, 99, 5))).to.deep.equal(
-          [],
-        );
+        expect(
+          Array.from(await contract.getBuyerEscrows(signers.bob.address, 99, 5)),
+        ).to.deep.equal([]);
         // Buyer with no purchases at all.
         expect(
           Array.from(await contract.getBuyerEscrows(signers.charlie.address, 0, 5)),
@@ -2030,5 +2027,159 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
   // lints stay clean even if the suite is trimmed in the future.
   it("Sanity: ZERO_IV constant matches 12 zero bytes", () => {
     expect(ZERO_IV).to.eq("0x000000000000000000000000");
+  });
+
+  // ==================== M22.0 — security hardening ====================
+  // Negative tests for the additive guards (M3/M4/L1/L2). Reverts are asserted
+  // via `.staticCall` (not a tx) to sidestep the `@fhevm/hardhat-plugin` tx-path
+  // custom-error decode crash. M3/M4/L1/L2 are additive — every existing test in
+  // this suite (which buys / raises / tops up extensively) staying green is the
+  // no-happy-path-regression assurance.
+  describe("M22.0 hardening (M3/M4/L1/L2)", () => {
+    // Mirror the on-chain `[MIN, MAX]` ETH-price band (8-decimal USD/ETH).
+    const MIN_ETH_PRICE = 100_00000000n; // $100
+    const MAX_ETH_PRICE = 1_000_000_00000000n; // $1,000,000
+
+    describe("M3 — one-shot setArbitrator", () => {
+      it("second setArbitrator reverts ArbitratorAlreadySet (already wired in deploy)", async () => {
+        await expect(
+          contract.connect(signers.deployer).setArbitrator.staticCall(signers.alice.address),
+        ).to.be.revertedWithCustomError(contract, "ArbitratorAlreadySet");
+      });
+
+      it("setArbitrator(0) on a fresh gate reverts InvalidArbitrator", async () => {
+        const fresh = (await (
+          await ethers.getContractFactory("FHEListingsGate", signers.deployer)
+        ).deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+        await expect(
+          fresh.connect(signers.deployer).setArbitrator.staticCall(ethers.ZeroAddress),
+        ).to.be.revertedWithCustomError(fresh, "InvalidArbitrator");
+      });
+
+      it("first setArbitrator on a fresh gate succeeds, second reverts", async () => {
+        const fresh = (await (
+          await ethers.getContractFactory("FHEListingsGate", signers.deployer)
+        ).deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+        await fresh.connect(signers.deployer).setArbitrator(signers.alice.address);
+        await expect(
+          fresh.connect(signers.deployer).setArbitrator.staticCall(signers.bob.address),
+        ).to.be.revertedWithCustomError(fresh, "ArbitratorAlreadySet");
+      });
+    });
+
+    describe("M4 — bounded setEthPriceUsd", () => {
+      it("setEthPriceUsd(0) reverts EthPriceOutOfBounds", async () => {
+        await expect(
+          contract.connect(signers.deployer).setEthPriceUsd.staticCall(0n),
+        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
+      });
+
+      it("below the floor reverts EthPriceOutOfBounds", async () => {
+        await expect(
+          contract.connect(signers.deployer).setEthPriceUsd.staticCall(MIN_ETH_PRICE - 1n),
+        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
+      });
+
+      it("above the ceiling reverts EthPriceOutOfBounds", async () => {
+        await expect(
+          contract.connect(signers.deployer).setEthPriceUsd.staticCall(MAX_ETH_PRICE + 1n),
+        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
+      });
+
+      it("an in-range value still sets", async () => {
+        await contract.connect(signers.deployer).setEthPriceUsd(3000_00000000n);
+        expect(await contract.ethPriceUsd8Dec()).to.eq(3000_00000000n);
+      });
+
+      it("constructor rejects an out-of-band price (0)", async () => {
+        const factory = await ethers.getContractFactory("FHEListingsGate", signers.deployer);
+        await expect(
+          factory.deploy(
+            GATE_CTOR_ARGS[0],
+            GATE_CTOR_ARGS[1],
+            GATE_CTOR_ARGS[2],
+            GATE_CTOR_ARGS[3],
+            0n,
+          ),
+        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
+      });
+    });
+
+    describe("L1 — nonReentrant raiseDispute keeps the excess refund working", () => {
+      it("raiseDispute with excess msg.value refunds the surplus under the guard", async () => {
+        const priceCents = 10_00n;
+        const cc = courtCostWeiFor(priceCents);
+        const dt = deterrenceWeiFor(priceCents);
+        const totalCost = cc + dt;
+        const costWei = priceCents * WEI_PER_CENT;
+
+        const args = await makeArgs({ priceCentsUSD: priceCents });
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: totalCost,
+        });
+        await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+
+        const excess = 12_345n;
+        const balBefore = await ethers.provider.getBalance(signers.bob.address);
+        const tx = await contract
+          .connect(signers.bob)
+          .raiseDispute(0, CourtTier.Small, { value: totalCost + excess });
+        const receipt = await tx.wait();
+        const gas = receipt!.gasUsed * receipt!.gasPrice;
+        const balAfter = await ethers.provider.getBalance(signers.bob.address);
+
+        // Net spend = totalCost + gas (the surplus came back), and the dispute
+        // exists — the added guard did not break the trailing `.call` refund.
+        expect(balBefore - balAfter).to.eq(totalCost + gas);
+        expect(await contract.escrowDispute(0)).to.not.eq(0n);
+      });
+    });
+
+    describe("L2 — SafeCast on narrowing casts", () => {
+      /// A throwaway address with a balance above uint128 max, so the value can
+      /// be supplied to a `.staticCall` (eth_call) without polluting a fixture
+      /// signer's balance.
+      async function richCaller() {
+        const w = ethers.Wallet.createRandom().connect(ethers.provider);
+        await ethers.provider.send("hardhat_setBalance", [w.address, ethers.toBeHex(2n ** 200n)]);
+        return w;
+      }
+
+      it("topUpStake reverts SafeCast when msg.value > uint128 max", async () => {
+        const args = await makeArgs({}); // Active One-copy listing at index 0
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: 1n,
+        });
+        const rich = await richCaller();
+        await expect(
+          contract.connect(rich).topUpStake.staticCall(0n, { value: 2n ** 128n }),
+        ).to.be.revertedWithCustomError(contract, "SafeCastOverflowedUintDowncast");
+      });
+
+      it("buyListing reverts SafeCast when costWei > uint96 max (absurd price)", async () => {
+        // priceCentsUSD is uint64; an absurd price pushes costWei past uint96.
+        const absurdPrice = 20_000_000_000_000_000n; // 2e16 cents → costWei = 1e29 wei
+        const args = await makeArgs({
+          priceCentsUSD: absurdPrice,
+          copies: NumCopiesCategory.Infinite,
+          numCopies: 0n,
+          releaseStrategy: ReleaseStrategy.SafeFinality, // skip the buy-time FHE.allow
+        });
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: 0n,
+        });
+        const costWei = absurdPrice * WEI_PER_CENT;
+        const rich = await richCaller();
+        await expect(
+          contract.connect(rich).buyListing.staticCall(0n, { value: costWei }),
+        ).to.be.revertedWithCustomError(contract, "SafeCastOverflowedUintDowncast");
+      });
+
+      // `uint96(totalCost)` in raiseDispute is unreachable: totalCost ≈
+      // 0.13·costWei + base < costWei, so buyListing's `costWei.toUint96()` guard
+      // reverts first for any price big enough to overflow it — you cannot own an
+      // escrow on such a listing. The SafeCast there is documented defense-in-
+      // depth (see the inline comment at the cast site).
+    });
   });
 });

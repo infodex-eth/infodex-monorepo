@@ -1331,4 +1331,66 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(accounted).to.eq(contractBal);
     });
   });
+
+  // M22.0 (L5): the juror-payout dust sweep. Before L5, `jurorPool /
+  // majority.length` stranded the remainder in the contract; now it is swept to
+  // `feeStoreBalanceWei` so the solvency books are exactly tight (precondition
+  // for M22.1's exact balance equation). Requires majority.length to NOT divide
+  // the pool — the existing suites use a 2-juror majority over even pools (no
+  // dust), so this is the first scenario that exercises the remainder.
+  describe("M22.0 (L5) — juror-payout dust swept to fee store", () => {
+    it("3-juror indivisible pool: per-head payout unchanged, no wei stranded", async () => {
+      await openDispute(); // price 100_00 → jurorPool = cc = 4e15 (≡ 1 mod 3)
+      // All three jurors vote seller → majority.length = 3 (the all-voted trigger
+      // marks the round decryptable with no window wait).
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 1n, ai1: 1n, ai2: 1n },
+        signers.deployer,
+        { allVoted: true },
+      );
+      await time.increase(24 * 60 * 60 + 10);
+
+      const contractBal = await ethers.provider.getBalance(contractAddress);
+      await contract.finalizeIfAppealWindowClosed(0);
+
+      // Seller-wins jurorPool = buyerCourtStakeWei = cc; floor-divided 3 ways.
+      const jurorPool = cc;
+      const payoutPerJuror = jurorPool / 3n;
+      const dust = jurorPool - payoutPerJuror * 3n;
+      expect(dust).to.be.gt(0n); // this scenario genuinely has a remainder
+
+      // Per-head payout is the unchanged floor division (admin = deployer wallet).
+      expect(await contract.getPendingBalance(signers.deployer.address)).to.eq(payoutPerJuror);
+      expect(await contract.getPendingBalance(signers.ai1.address)).to.eq(payoutPerJuror);
+      expect(await contract.getPendingBalance(signers.ai2.address)).to.eq(payoutPerJuror);
+
+      // The buyer's deterrence + the swept dust land in the fee store
+      // (read via the ogWithdraw round-trip — feeStoreBalanceWei is private).
+      const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
+      const tx = await contract.connect(signers.deployer).ogWithdraw();
+      const receipt = await tx.wait();
+      const gas = receipt!.gasUsed * receipt!.gasPrice;
+      const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
+      const feeStore = ogBalAfter - ogBalBefore + gas;
+      expect(feeStore).to.eq(dt + dust);
+
+      // No wei stranded: the pre-withdraw contract balance reconciles exactly
+      // (alice = publisher gets escrow.amount on seller-win; bob = 0). Without
+      // the L5 sweep this equality is off by `dust`.
+      const alicePending = await contract.getPendingBalance(signers.alice.address);
+      const bobPending = await contract.getPendingBalance(signers.bob.address);
+      const listing = await contract.listings(0);
+      const accounted =
+        alicePending +
+        bobPending +
+        payoutPerJuror * 3n + // the three juror credits
+        feeStore +
+        listing.stakedWei;
+      expect(accounted).to.eq(contractBal);
+    });
+  });
 });
