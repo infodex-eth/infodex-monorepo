@@ -32,7 +32,9 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         // `buyerVotesEnc`) were removed. They could never be decrypted (no
         // `allowThis` on the running sums) and trustless finalization derives
         // the tally from the per-juror ballots in `ballotOf` instead.
-        uint256 numJurors;
+        // M22.0 (L6): the dead per-dispute juror-count field was removed — it
+        // was never written (`finalize` hardcodes the `>= 2` quorum), so it was
+        // a latent footgun for the M19 token-pool draft logic.
         uint256 votesCast;
         CourtTier tier;
         // SR5: 0 = original verdict, 1 = first appeal, 2 = second appeal.
