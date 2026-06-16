@@ -144,6 +144,8 @@ type Signers = {
   carol: HardhatEthersSigner; // 2nd buyer of E1 (tie-appeal → fallback, proxied)
   dave: HardhatEthersSigner; // raw-EOA buyer of E2 (buyer-wins, no appeal)
   erin: HardhatEthersSigner; // raw-EOA buyer of E3 (round-0 abandon)
+  frank: HardhatEthersSigner; // raw-EOA buyer of E4 (buyer-wins + publisher appeal, L2)
+  grace: HardhatEthersSigner; // raw-EOA buyer of E5 (buyer-wins + publisher appeal, L2)
   ai1: HardhatEthersSigner;
   ai2: HardhatEthersSigner;
   aliceBurner: HardhatEthersSigner;
@@ -249,6 +251,8 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       carolBurner: s[6],
       dave: s[7],
       erin: s[8],
+      frank: s[9],
+      grace: s[10],
       aliceBurner: s[15],
       adminBurner: s[17],
       ai1Burner: s[18],
@@ -301,6 +305,8 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       signers.carol.address,
       signers.dave.address,
       signers.erin.address,
+      signers.frank.address,
+      signers.grace.address,
       signers.ai1.address,
       signers.ai2.address,
     ]) {
@@ -661,6 +667,91 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       await contract.finalizeIfAppealWindowClosed(E2);
     });
     expect((await contract.listings(L1)).stakedWei).to.eq(0n); // base slashed for jurors+platform
+
+    // ── Phase 4 — the TWO-BASE-CONSUMERS H2 trigger (M22.2a). The appeal-
+    // exercising sibling of FHEListingsGate.ts §6.10's appeal-FREE 2-dispute
+    // path: two concurrent disputed escrows on ONE listing (L2), BOTH holding a
+    // live publisher appeal contingent, that both settle buyer-wins and both draw
+    // on L2's single shared base (cc+dt). The M22.1 baseline deliberately AVOIDS
+    // this — E2 sat on its own listing L1, and E0 finalized BEFORE E1's fallback
+    // so only one consumer touched L0's base at a time. Pre-H2 the SECOND finalize
+    // REVERTS: E4 drains the shared base (incl. the co-mingled appeal own-top-ups),
+    // leaving E5's `buyerCourtRefund = buyerCourtStakeWei − loserContingent −
+    // (jurorPool − fromStakeJurors)` to UNDERFLOW (jurorPool counts the appeal own
+    // no longer backed by base). Post-H2 each escrow's appeal ETH is in its own
+    // bucket, the base-slash draws only the base-backed snapshot, and the harness
+    // stays solvent at EVERY transition. Extends the scenario, never replaces it. ─
+    let L2!: number;
+    let E4!: bigint;
+    let E5!: bigint;
+    await step("create L2 (Infinite) for the two-base-consumers pair", async () => {
+      L2 = await createInfiniteListing("M221-L2", 0xc2n);
+    });
+    await step("E4: frank buys L2", async () => {
+      E4 = await buy(signers.frank, L2);
+    });
+    await step("E5: grace buys L2", async () => {
+      E5 = await buy(signers.grace, L2);
+    });
+    await step("E4: frank raises dispute", async () => {
+      await raise(signers.frank, E4);
+    });
+    await step("E5: grace raises dispute", async () => {
+      await raise(signers.grace, E5);
+    });
+    // Both reach a round-0 buyer-win (alice = loser); alice publisher-appeals both
+    // at 2C, so each escrow holds alice's own-top-up (cc) in its OWN bucket + her
+    // contingent (cc) in buyerCourtStakeWei. all-voted triggers (no time advance)
+    // keep both escrows' windows alive until the single close below.
+    await step("E4: round-0 BUYER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E4), 2);
+    });
+    await step("E4: alice (publisher) appeals at 2C", async () => {
+      await appealViaProxy(contract, contractAddress, aliceProxy, signers.aliceBurner, E4, CourtTier.Small, 2n * cc);
+    });
+    await step("E5: round-0 BUYER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E5), 2);
+    });
+    await step("E5: alice (publisher) appeals at 2C", async () => {
+      await appealViaProxy(contract, contractAddress, aliceProxy, signers.aliceBurner, E5, CourtTier.Small, 2n * cc);
+    });
+
+    // PEAK (two-base-consumers): two concurrent round-1 disputes on L2, EACH with
+    // a live publisher appeal own-top-up de-shared into its bucket; L2's shared
+    // base is untouched (cc+dt) — the H2-relevant state the baseline never builds.
+    expect((await contract.getEscrow(E4)).status).to.eq(EscrowStatus.InDispute);
+    expect((await contract.getEscrow(E5)).status).to.eq(EscrowStatus.InDispute);
+    expect((await contract.listings(L2)).stakedWei).to.eq(cc + dt); // base only, shared
+    expect(await contract.publisherAppealHeldWei(E4)).to.eq(cc); // alice's E4 own-top-up
+    expect(await contract.publisherAppealHeldWei(E5)).to.eq(cc); // alice's E5 own-top-up
+
+    await step("E4: round-1 BUYER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E4), 2);
+    });
+    await step("E5: round-1 BUYER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E5), 2);
+    });
+
+    // Close both appeal windows, then finalize both buyer-wins against the SAME
+    // base. E4 drains L2's base fully (cc → jurors + dt → platform); E5 then finds
+    // it empty → fully under-staked (jurors funded from its bucket + the buyer's
+    // prepaid courtCost, platform 0). Pre-H2 the E5 finalize REVERTS (buyerCourt-
+    // Refund underflow); post-H2 both stay solvent at every transition.
+    await step("close both L2 appeal windows", async () => {
+      await time.increase(TEST_WINDOWS.appealWindow + 10);
+    });
+    await step("E4: finalize BUYER-WINS (drains the shared base fully)", async () => {
+      await mirrorBuyerWins(E4, 3n); // jurorPool 2C = snapshot cc + alice own cc
+      await contract.finalizeIfAppealWindowClosed(E4);
+    });
+    expect((await contract.listings(L2)).stakedWei).to.eq(0n); // base fully consumed by E4
+    expect(await contract.publisherAppealHeldWei(E4)).to.eq(0n); // bucket drained into jurors
+    await step("E5: finalize BUYER-WINS (base already empty — the H2 trigger)", async () => {
+      await mirrorBuyerWins(E5, 3n); // base 0 → fromStakePlatform 0; bucket funds jurors
+      await contract.finalizeIfAppealWindowClosed(E5);
+    });
+    expect((await contract.listings(L2)).stakedWei).to.eq(0n); // stayed 0, no over-slash / underflow
+    expect(await contract.publisherAppealHeldWei(E5)).to.eq(0n); // bucket drained into jurors
 
     // Every settlement is terminal now: no escrow holds amount/deterrence, all
     // court stakes drained. Only pending + feeStore remain.
