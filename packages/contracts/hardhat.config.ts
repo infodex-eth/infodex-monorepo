@@ -101,9 +101,14 @@ const config: HardhatUserConfig = {
       },
       // Disable the optimizer when debugging
       // https://hardhat.org/hardhat-network/#solidity-optimizer-support
+      // M22.2b: lowered 800 -> 200. M1's appellant-wallet ternary pushed
+      // FHEListingsGate to 24586 bytes (10 over the EIP-170 24576 limit);
+      // runs=200 brings it to 24173 (~400B headroom) so it stays deployable on
+      // Sepolia (M22.6) as the M22 track keeps adding code. Trade-off: a small
+      // permanent runtime-gas increase in exchange for smaller deploy size.
       optimizer: {
         enabled: true,
-        runs: 800,
+        runs: 200,
       },
       evmVersion: "cancun",
     },

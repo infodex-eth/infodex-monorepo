@@ -938,7 +938,17 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // reverse lookup, but we stored the disputeId in `disputeToEscrow`
         // — walk it via the dispute snapshot below.
         uint256 disputeID = _disputeIdForEscrow(escrowId);
-        address wallet = _resolveWallet();
+        // M22.2b (M1): accept a wallet-direct OR proxy buyer-appellant. The
+        // short-circuit is load-bearing — a wallet-direct buyer has
+        // `msg.sender == escrow.buyer` (an EOA) and takes the `msg.sender`
+        // branch, never calling `_resolveWallet()` (which reverts on an EOA);
+        // a proxy-buy buyer has `escrow.buyer == proxy == msg.sender` and also
+        // matches. The publisher branch stays proxy-only: a publisher's
+        // `msg.sender != escrow.buyer`, so it still resolves via
+        // `_resolveWallet()` (an EOA publisher still reverts) and `wallet`
+        // yields the publisher wallet on that path unchanged. `escrow.buyer`
+        // storage is untouched (B1 buy/raise are intentionally wallet-direct).
+        address wallet = (msg.sender == escrow.buyer) ? msg.sender : _resolveWallet();
 
         if (isMajority) {
             uint256 finalRuling = arbitratorContract.currentRuling(disputeID);
@@ -1034,21 +1044,28 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         _unlockStake(escrowId);
     }
 
-    /// @notice Final 50/50 fallback when two consecutive rounds produced no
-    ///         majority and the 24h appeal window on the second has closed.
-    ///         Splits `escrow.amount` evenly between buyer and publisher;
-    ///         refunds every court-cost stake to whoever paid it (including
-    ///         contingent contributions, which are 0 on the tie path);
-    ///         platform balance is intentionally untouched per game-theory.md
-    ///         §"Appeals" closing paragraph — this is the equilibrium that
-    ///         disincentivises griefing the appeal path.
+    /// @notice Final 50/50 fallback for an abandoned `AwaitingRetrial` whose
+    ///         appeal window has closed without a further appeal — at appeal
+    ///         round 1 (M22.2b/H3) or round 2. Splits `escrow.amount` evenly
+    ///         between buyer and publisher; refunds every court-cost stake to
+    ///         whoever paid it (including contingent contributions, which are
+    ///         0 on the all-tie path); platform balance is intentionally
+    ///         untouched per game-theory.md §"Appeals" closing paragraph — this
+    ///         is the equilibrium that disincentivises griefing the appeal path.
     function executeAppealFallback(uint256 escrowId) external nonReentrant {
         EscrowLib.Escrow storage escrow = escrowState.escrows[escrowId];
         Listing storage listing = listings[escrow.itemIdx];
 
         if (escrow.status != EscrowLib.Status.AwaitingRetrial) revert NotInAppealableState();
         uint256 disputeID = _disputeIdForEscrow(escrowId);
-        if (_disputeAppealRound(disputeID) != 2) revert NotAtFallbackTrigger();
+        // M22.2b (H3): revert only at round 0 — a round-0 `AwaitingRetrial`
+        // abandonment is owned by `triggerDefaultFinalization`. Round 1 (a
+        // first appeal that tied, window closed) previously matched no
+        // terminator and locked funds forever; it now routes into this same
+        // 50/50 fallback body as round 2. The contingent walk below uses
+        // `finalRound = _disputeAppealRound`, so round 1 drains the per-escrow
+        // `publisherAppealHeldWei` bucket identically to round 2.
+        if (_disputeAppealRound(disputeID) == 0) revert NotAtFallbackTrigger();
         if (block.timestamp <= escrow.retrialDeadline) revert AppealWindowStillOpen();
 
         // Walk contingent contributions: refund each appellant's contingent
