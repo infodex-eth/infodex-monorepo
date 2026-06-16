@@ -46,27 +46,32 @@ import {
 //                    + feeStore                       (test-side mirror; private on-chain)
 //                    + Σ listing.stakedWei
 //                    + Σ buyerCourtStakeWei            (spec §4 trap #1 — NOT omitted)
+//                    + Σ publisherAppealHeldWei        (M22.2a/H2 — via extraTerms)
 //                    + Σ in-flight escrow.amount       (held buyListing → settle)
 //                    + Σ in-flight buyer deterrence    (held raiseDispute → settle)
 //
-// The first four summands are spec §4's evolving BUCKET equation (the buckets
-// H2/H3/M6/M7 corrupt). The last two are the buyer's always-held ETH that is in
-// NONE of the four buckets between a buy/raise and terminal settlement — so the
-// literal 4-bucket equation only balances at rest (which is exactly why the seed
-// test asserts post-settlement only). An after-EVERY-transition invariant with
-// open disputed escrows at assert time MUST account for them to be a true
+// The first five summands are spec §4's evolving BUCKET equation (the buckets
+// H2/H3/M6/M7 corrupt). M22.2a (H2) added the fifth: `Σ publisherAppealHeldWei`,
+// the per-escrow bucket the de-share moves the publisher appeal-held ETH into —
+// it enters via the `extraTerms` seam (one line in `step`). Per spec §4 trap #2
+// this REBALANCES the equation (ETH left `stakedWei` for the new bucket); net
+// invariant value is unchanged. The last two are the buyer's always-held ETH
+// that is in NONE of the buckets between a buy/raise and terminal settlement —
+// so the literal bucket equation only balances at rest (which is exactly why the
+// seed test asserts post-settlement only). An after-EVERY-transition invariant
+// with open disputed escrows at assert time MUST account for them to be a true
 // conservation check (per §4's custodial-terms clause + trap, completed M22.1 —
-// the finish of trap #1's own logic). They are constant held-ETH, not
-// evolving buckets: `extraTerms` stays empty here, reserved for M22.2a's
-// `Σ publisherAppealHeldWei` (a real new bucket).
+// the finish of trap #1's own logic). They are constant held-ETH, not evolving
+// buckets, so they stay in `assertSolvent` directly rather than `extraTerms`.
 //
 //   SPEC §4 TRAPS (encoded inline below):
 //   1. Σ buyerCourtStakeWei over open escrows is REQUIRED from day one — the seed
 //      omits it only because its no-appeal scenario has no live court stake at
 //      assert time. Non-zero at ≥1 assert here.
-//   2. H2 rebalances TERMS, not VALUE: M22.2a moves the publisher appeal-held
-//      portion out of `stakedWei` into `publisherAppealHeldWei`; `stakedWei`
-//      shrinks by the same amount. Net invariant value unchanged.
+//   2. H2 rebalances TERMS, not VALUE: M22.2a (done) moves the publisher appeal-
+//      held portion out of `stakedWei` into `publisherAppealHeldWei`; `stakedWei`
+//      shrinks by the same amount. Net invariant value unchanged. Added here via
+//      `extraTerms` + asserted directly in the peak/finalize/fallback shapes.
 //   3. reservedCoverageWei / reservedStakeWei are NOT balance summands — they
 //      PARTITION existing staked ETH. M22.3 adds `stakedWei ≥ reservedStakeWei`
 //      as a CONSISTENCY check, never a summand (that would double-count).
@@ -357,11 +362,23 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     for (const chk of consistencyChecks) await chk();
   }
 
+  /// M22.2a (H2): Σ publisherAppealHeldWei over the TS-side escrow-id set — the
+  /// new per-escrow bucket the de-share moves the publisher appeal-held ETH into
+  /// (mirror of the `staked` sum). Per spec §4 trap #2 this term REBALANCES the
+  /// equation (the ETH left `listing.stakedWei` for the bucket); net invariant
+  /// value is unchanged. Passed through the `extraTerms` seam below.
+  async function publisherAppealHeldSum(): Promise<bigint> {
+    let sum = 0n;
+    for (const eid of ledger.escrowIds) sum += await contract.publisherAppealHeldWei(eid);
+    return sum;
+  }
+
   /// Run `fn` (one state transition) then assert solvency. M22.2a extends the
-  /// equation by changing ONLY this wrapper (extraTerms), not every call site.
+  /// equation by changing ONLY this wrapper (extraTerms), not every call site:
+  /// `Σ publisherAppealHeldWei` enters via extraTerms.
   async function step(label: string, fn: () => Promise<void>): Promise<void> {
     await fn();
-    await assertSolvent(ledger, label);
+    await assertSolvent(ledger, label, [await publisherAppealHeldSum()]);
   }
 
   // ── test-side feeStore mirror ──────────────────────────────────────────────
@@ -385,19 +402,26 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
   }
 
   /// BUYER-WINS finalize (`_applyContingentSettlement` if-branch):
-  ///   feeStore += (jurorPool − payoutPerJuror·n)   [:1145 — L5 dust sweep]
-  ///   feeStore += fromStakePlatform                 [:1149 — platform cut, NOT
-  ///     always `dt`: it is min(stakeLeftAfterJurors, deterrence), capped by
-  ///     whatever the (possibly under-staked) publisher stake covered]
-  /// jurorPool = the LOSER (publisher) court-stake side (:1125).
+  ///   feeStore += (jurorPool − payoutPerJuror·n)   [L5 dust sweep]
+  ///   feeStore += fromStakePlatform                 [platform cut, NOT always
+  ///     `dt`: it is min(stakeLeftAfterJurors, deterrence), capped by whatever
+  ///     the (possibly under-staked) publisher stake covered]
+  /// jurorPool = the LOSER (publisher) court-stake side (publisherCourtStakeWei).
+  /// M22.2a (H2): the §3.1.5 base-slash draws only the base-backed snapshot
+  /// portion `baseCourtCost = jurorPool − publisherAppealHeldWei`; the appeal-
+  /// held portion is funded from the de-shared per-escrow bucket, so the platform
+  /// cut mirror must clamp on baseCourtCost, not jurorPool. (No-appeal escrows
+  /// have an empty bucket ⇒ baseCourtCost == jurorPool, unchanged from M22.1.)
   async function mirrorBuyerWins(escrowId: bigint, majorityCount: bigint): Promise<void> {
     const jurorPool = await contract.publisherCourtStakeWei(escrowId);
+    const appealHeld = await contract.publisherAppealHeldWei(escrowId);
+    const baseCourtCost = jurorPool - appealHeld;
     const listing = await listingOfEscrow(escrowId);
     const stakedWei = listing.stakedWei;
     const deterrenceWei = listing.snapshotDeterrenceWei;
-    const fromStakeJurors = jurorPool > stakedWei ? stakedWei : jurorPool; // :1126-1127
-    const stakeLeftAfterJurors = stakedWei - fromStakeJurors; // :1128
-    const fromStakePlatform = // :1129-1130
+    const fromStakeJurors = baseCourtCost > stakedWei ? stakedWei : baseCourtCost;
+    const stakeLeftAfterJurors = stakedWei - fromStakeJurors;
+    const fromStakePlatform =
       stakeLeftAfterJurors > deterrenceWei ? deterrenceWei : stakeLeftAfterJurors;
     const payoutPerJuror = jurorPool / majorityCount;
     const dust = jurorPool - payoutPerJuror * majorityCount;
@@ -539,10 +563,11 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     await step("E0: round-0 BUYER-WINS verdict (3-0, no advance)", async () => {
       await ruleMajorityAllVoted(await disputeIdOf(E0), 2); // → AwaitingFinalization
     });
-    // Publisher (= loser on buyer-win) appeals: own-top-up cc → listing.stakedWei,
-    // contingent cc → buyerCourtStakeWei[E0]. This is the milestone's required
-    // "publisher appeal own-top-up sitting in listing.stakedWei + a buyer
-    // contingent in buyerCourtStakeWei" — live from here through E0's finalize.
+    // Publisher (= loser on buyer-win) appeals: own-top-up cc → the de-shared
+    // publisherAppealHeldWei[E0] bucket (M22.2a/H2 — was listing.stakedWei),
+    // contingent cc → buyerCourtStakeWei[E0]. The publisher appeal own-top-up
+    // now sits in its per-escrow bucket + the buyer contingent in
+    // buyerCourtStakeWei — both live from here through E0's finalize.
     await step("E0: alice (publisher) appeals at 2C", async () => {
       await appealViaProxy(contract, contractAddress, aliceProxy, signers.aliceBurner, E0, CourtTier.Small, 2n * cc);
     });
@@ -567,7 +592,10 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     expect((await contract.getEscrow(E0)).status).to.eq(EscrowStatus.AwaitingFinalization);
     expect((await contract.getEscrow(E1)).status).to.eq(EscrowStatus.InDispute);
     expect(await contract.buyerCourtStakeWei(E0)).to.eq(2n * cc); // cc base + alice contingent
-    expect((await contract.listings(L0)).stakedWei).to.eq(2n * cc + dt); // base + alice own-top-up
+    // H2: base deterrence stake ONLY (cc+dt); alice's own-top-up (cc) is now
+    // de-shared into publisherAppealHeldWei[E0] (was `2C + D` co-mingled here).
+    expect((await contract.listings(L0)).stakedWei).to.eq(cc + dt); // base only
+    expect(await contract.publisherAppealHeldWei(E0)).to.eq(cc); // alice's own-top-up
     let liveBuyerCourt = 0n;
     for (const eid of ledger.escrowIds) liveBuyerCourt += await contract.buyerCourtStakeWei(eid);
     expect(liveBuyerCourt).to.eq(3n * cc); // E0 2C + E1 1C (E3 zeroed) — trap #1 non-zero
@@ -590,14 +618,16 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       await ruleMajorityAllVoted(await disputeIdOf(E2), 2); // → AwaitingFinalization
     });
 
-    // Finalize E0 (seller-wins) FIRST: deducts only alice's own-top-up (cc) from
-    // L0.stakedWei, restoring the shared base (cc+dt) for E1's fallback. Its
-    // appeal window closed back at E1's round-0 +24h.
+    // Finalize E0 (seller-wins) FIRST: H2 drains alice's own-top-up (cc) from the
+    // E0 bucket (publisherAppealHeldWei), NOT L0.stakedWei — so the shared base
+    // (cc+dt) is untouched all along (pre-H2 it was inflated to 2C+D then
+    // deducted back). Its appeal window closed back at E1's round-0 +24h.
     await step("E0: finalize SELLER-WINS (dust + deterrence → platform)", async () => {
       await mirrorSellerWins(E0, 3n); // jurorPool = buyerCourtStakeWei[E0] = 2C
       await contract.finalizeIfAppealWindowClosed(E0);
     });
-    expect((await contract.listings(L0)).stakedWei).to.eq(cc + dt); // base restored
+    expect((await contract.listings(L0)).stakedWei).to.eq(cc + dt); // base untouched on seller-win
+    expect(await contract.publisherAppealHeldWei(E0)).to.eq(0n); // alice's own-top-up refunded from bucket
 
     // Drive E1 through round-1 + round-2 no-majority to the 2-round fallback
     // trigger. E1's R1 window is still open (no advance since carol's tie-appeal).
@@ -621,6 +651,7 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     });
     expect(await contract.wasFallback(E1)).to.eq(true);
     expect((await contract.listings(L0)).stakedWei).to.eq(0n); // base refunded to alice
+    expect(await contract.publisherAppealHeldWei(E1)).to.eq(0n); // carol's tie-appeals were 0-stake → bucket empty
 
     // Finalize E2 (buyer-wins) with L1's base fully intact → jurors paid from the
     // base, platform gets the full deterrence (the meaningful `fromStakePlatform`

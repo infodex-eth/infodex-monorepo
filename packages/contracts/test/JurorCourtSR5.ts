@@ -396,11 +396,14 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
 
       // After buyer appeal at 2C:
       //   - buyer-side += 1C own → 2C.
-      //   - publisher-side += 1C contingent → 2C, also in listing.stakedWei.
+      //   - publisher-side += 1C contingent → 2C; the contingent ETH lands in
+      //     the de-shared publisherAppealHeldWei[0] bucket (M22.2a/H2 — NOT
+      //     listing.stakedWei, which carries base deterrence stake only).
       expect(await contract.buyerCourtStakeWei(0)).to.eq(2n * cc);
       expect(await contract.publisherCourtStakeWei(0)).to.eq(2n * cc);
       const listingAfter = await contract.listings(0);
-      expect(listingAfter.stakedWei).to.eq(stake + cc);
+      expect(listingAfter.stakedWei).to.eq(stake); // base only
+      expect(await contract.publisherAppealHeldWei(0)).to.eq(cc); // bob's contingent de-shared
 
       const rc = await contract.appealContributions(0, 1);
       expect(rc.appellant).to.eq(signers.bob.address);
@@ -431,7 +434,10 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(await contract.publisherCourtStakeWei(0)).to.eq(2n * cc);
       expect(await contract.buyerCourtStakeWei(0)).to.eq(2n * cc);
       const listingAfter = await contract.listings(0);
-      expect(listingAfter.stakedWei).to.eq(stake + cc);
+      // H2: alice's own-top-up (1C) lands in publisherAppealHeldWei[0], not the
+      // shared base — listing.stakedWei stays at base deterrence stake.
+      expect(listingAfter.stakedWei).to.eq(stake); // base only
+      expect(await contract.publisherAppealHeldWei(0)).to.eq(cc); // alice's own-top-up de-shared
 
       const rc = await contract.appealContributions(0, 1);
       expect(rc.appellant).to.eq(signers.alice.address);
@@ -467,11 +473,14 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(rc.ownTopUpWei).to.eq(2n * cc);
       expect(rc.contingentToOpponentWei).to.eq(2n * cc);
 
-      // After round 2: both sides = 4C, listing.stakedWei = stake + 1C + 2C = stake + 3C.
+      // After round 2: both sides = 4C. H2: the publisher-side appeal ETH
+      // (bob R1 contingent 1C + alice R2 own-top-up 2C = 3C) is de-shared into
+      // publisherAppealHeldWei[0]; listing.stakedWei stays at base.
       expect(await contract.buyerCourtStakeWei(0)).to.eq(4n * cc);
       expect(await contract.publisherCourtStakeWei(0)).to.eq(4n * cc);
       const listing = await contract.listings(0);
-      expect(listing.stakedWei).to.eq(stake + 3n * cc);
+      expect(listing.stakedWei).to.eq(stake); // base only
+      expect(await contract.publisherAppealHeldWei(0)).to.eq(3n * cc); // 1C contingent + 2C own
     });
 
     it("Cap: 3rd appeal attempt reverts AppealRoundsExhausted", async () => {
@@ -631,15 +640,14 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(adminPending).to.eq(2n * cc);
       expect(ai1Pending).to.eq(2n * cc);
 
-      // Publisher (winner) recovers their initial cc portion (still in listing
-      // .stakedWei) + appeal own_top_ups (2C from round 2) — minus buyer's
-      // contingent (1C from round 1) which refunds to buyer.
+      // Publisher (winner) recovers escrow.amount + their appeal own-top-ups
+      // (2C from round 2, refunded from the publisherAppealHeldWei bucket).
+      // The buyer's contingent (1C from round 1) refunds to the buyer — also
+      // from the bucket. H2: base deterrence stake (cc + dt) is untouched on a
+      // seller win, so the appeal refunds no longer come out of listing.stakedWei.
       //
       // Net to publisher's pending: escrow.amount (costWei) + 2C (appeal own)
       //   = costWei + 2C.
-      // Listing.stakedWei post-finalize = initial stake (cc + dt) =
-      //   game-theory.md "publisher recovers 3C + D returned" — the 1C
-      //   refund to buyer is taken from publisher-side ETH.
       const alicePending = await contract.getPendingBalance(signers.alice.address);
       expect(alicePending).to.eq(costWei + 2n * cc);
 
@@ -657,14 +665,12 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
       expect(ogBalAfter).to.eq(ogBalBefore + dt - gas);
 
-      // listing.stakedWei post-finalize: initial cc portion stays in stake;
-      // 1C refund to buyer was deducted from the listing.stakedWei. Stake
-      // grew from (cc+dt) to (cc+dt) + cc (bob R1 contingent in listing
-      // .stakedWei) + 2C (alice R2 own in listing.stakedWei) = (cc+dt) + 3C.
-      // Finalize deducts:
-      //   - publisher's own appeal own = 2C → refunded to alice.
-      //   - loser (bob)'s contingent = 1C → refunded to bob.
-      // listing.stakedWei post-finalize = (cc+dt) + 3C − 2C − 1C = cc + dt.
+      // listing.stakedWei post-finalize = base deterrence stake (cc + dt),
+      // unchanged throughout. H2: the appeal ETH (bob's 1C R1 contingent +
+      // alice's 2C R2 own-top-up = 3C) lived in publisherAppealHeldWei[0], NOT
+      // listing.stakedWei, so finalize drains the 3C bucket (2C → alice, 1C →
+      // bob) and never touches the base. (Pre-H2 the base was inflated to
+      // (cc+dt)+3C then deducted back — same end value, co-mingled storage.)
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(cc + dt);
 
@@ -737,11 +743,13 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
       expect(ogBalAfter).to.eq(ogBalBefore + dt - gas);
 
-      // listing.stakedWei post-finalize: publisher loses everything in their
-      // court-stake side (4C) + their deterrence (D). The 2C refund to alice
-      // (contingent in buyer's side) is sourced from buyerCourtStakeWei, NOT
-      // listing.stakedWei. So listing.stakedWei drains by (4C + D) = the
-      // pre-finalize listing.stakedWei. Should reach 0.
+      // listing.stakedWei post-finalize: publisher (loser) is slashed for the
+      // base-backed courtCost snapshot (cc → jurors) + deterrence (dt →
+      // platform) = (cc + dt), draining the base to 0. H2: the appeal-held
+      // portion (4C jurorPool − cc snapshot = 3C) is drained from the
+      // publisherAppealHeldWei bucket, NOT the base; the 2C refund to alice
+      // (contingent on buyer's side) comes from buyerCourtStakeWei. So the base
+      // (cc + dt) reaches 0 while the 3C bucket funds the rest of the juror pool.
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(0n);
 
@@ -814,12 +822,11 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
       expect(ogBalAfter).to.eq(ogBalBefore + dt - gas);
 
-      // listing.stakedWei pre-finalize: initial (cc + dt) + 1C (R1 buyer
-      // contingent in publisher side) + 2C (R2 buyer contingent in publisher
-      // side) = (cc+dt) + 3C.
-      // Finalize (seller-wins): publisherAppealOwn = 0; loserContingentRefund
-      // = 3C (bob's contingent stayed on publisher side, refunds to bob).
-      // listing.stakedWei -= 0 + 3C = 3C. Post = (cc+dt).
+      // H2: the buyer's contingents (1C R1 + 2C R2 = 3C, on the publisher side)
+      // live in publisherAppealHeldWei[0], so listing.stakedWei stays at base
+      // (cc + dt) the whole time. Finalize (seller-wins): publisherAppealOwn = 0
+      // (alice never appealed); loserContingentRefund = 3C (bob's contingents
+      // refund to bob) — drained from the 3C bucket, base untouched. Post = (cc+dt).
       const listing = await contract.listings(0);
       expect(listing.stakedWei).to.eq(cc + dt);
 

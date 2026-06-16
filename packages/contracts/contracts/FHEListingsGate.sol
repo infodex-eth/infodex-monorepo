@@ -167,9 +167,25 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         which side filed it. `capAtRaiseWei` snapshots the per-listing
     ///         perfect-trust cap at raise time so reputation contributions
     ///         in `settleAtRuling` are stable across appeals.
+    ///
+    ///         M22.2a (H2): the publisher's *appeal-held* ETH (own appeal
+    ///         top-ups + a buyer appellant's contingent contribution to the
+    ///         publisher side) is now de-shared into `publisherAppealHeldWei`
+    ///         below — it is per-escrow and never co-mingled with the shared
+    ///         base. `listing.stakedWei` therefore carries **base deterrence
+    ///         stake only** (the §3.1.5-diluted slot), so a settlement of one
+    ///         disputed escrow can no longer drain another's appeal funds.
+    ///         The buyer side already lives in `buyerCourtStakeWei` (real
+    ///         buyer-deposited ETH, per-escrow); this is its publisher mirror.
     mapping(uint256 escrowId => uint128) public publisherCourtStakeWei;
     mapping(uint256 escrowId => uint128) public buyerCourtStakeWei;
     mapping(uint256 escrowId => uint128) public capAtRaiseWei;
+    /// @notice M22.2a (H2): per-escrow publisher appeal ETH held (own appeal
+    ///         top-ups + buyer-appellant contingents to the publisher side).
+    ///         Mirror of `buyerCourtStakeWei`. Credited in `appeal`, drained in
+    ///         `_applyContingentSettlement` / `executeAppealFallback`. Keeps
+    ///         appeal funds out of the shared `listing.stakedWei` (spec §H2).
+    mapping(uint256 escrowId => uint128) public publisherAppealHeldWei;
 
     /// @notice Per-round appeal contributions. `ownTopUpWei` flows with the
     ///         appellant's stake (refunds with their side); `contingentTo-
@@ -940,15 +956,21 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             // Symmetric per-round top-up. The own-top-up flows with the
             // appellant's stake; the contingent goes to the opposing side
             // and refunds at settle only if the appellant is final loser.
+            //
+            // M22.2a (H2): the publisher-side appeal ETH lands in the per-escrow
+            // `publisherAppealHeldWei` bucket, NOT the shared `listing.stakedWei`.
+            // After this function `listing.stakedWei` receives no appeal funds —
+            // base deterrence stake only. `publisherCourtStakeWei` keeps shadowing
+            // the publisher courtCost side (snapshot + bucket) for settlement math.
             if (wallet == listing.publisher) {
-                listing.stakedWei += ownTopUp;
+                publisherAppealHeldWei[escrowId] += ownTopUp;
                 publisherCourtStakeWei[escrowId] += ownTopUp;
                 buyerCourtStakeWei[escrowId] += contingent;
             } else {
-                // Buyer appellant: own goes to buyer-side, contingent flows
-                // to publisher-side which is co-located with listing.stakedWei.
+                // Buyer appellant: own goes to buyer-side, contingent flows to
+                // the publisher-side appeal-held bucket (de-shared from base).
                 buyerCourtStakeWei[escrowId] += ownTopUp;
-                listing.stakedWei += contingent;
+                publisherAppealHeldWei[escrowId] += contingent;
                 publisherCourtStakeWei[escrowId] += contingent;
             }
 
@@ -1048,22 +1070,30 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 // publisher's contingent landed on buyer's side
                 buyerCourtStakeWei[escrowId] -= contingent;
             } else {
-                // buyer's contingent landed on publisher's side (=
-                // listing.stakedWei) — drain it from there.
-                listing.stakedWei -= contingent;
+                // buyer's contingent landed on the publisher-side appeal-held
+                // bucket (M22.2a/H2: de-shared from listing.stakedWei) — drain
+                // it from there. The old unclamped `listing.stakedWei -=
+                // contingent` underflowed (permanent lock) once a concurrent
+                // escrow had drained the shared base below this contingent.
+                publisherAppealHeldWei[escrowId] -= contingent;
                 publisherCourtStakeWei[escrowId] -= contingent;
             }
         }
 
-        // Refund the remaining balances. Buyer gets their side + their
-        // initial deterrence; publisher gets whatever survives in
-        // listing.stakedWei (= initial stake + publisher's appeal own-top-
-        // ups, post contingent refunds).
+        // Refund the remaining balances. Buyer gets their court-stake side +
+        // their initial deterrence. The publisher gets BOTH residuals, each
+        // routed to the same wallet (escrow.seller == listing.publisher):
+        //   • base deterrence stake (listing.stakedWei) — untouched by appeals
+        //     since H2, refunds in full on the 50/50 fallback;
+        //   • appeal-held residual (publisherAppealHeldWei) — the publisher's
+        //     own appeal top-ups that survive after the contingent walk drained
+        //     the buyer's contingents above.
         escrowState.pendingWithdrawals[escrow.buyer] +=
             uint256(buyerCourtStakeWei[escrowId]) + uint256(listing.snapshotDeterrenceWei);
         uint128 stake = listing.stakedWei;
         listing.stakedWei = 0;
-        escrowState.pendingWithdrawals[escrow.seller] += uint256(stake);
+        uint128 appealResidual = publisherAppealHeldWei[escrowId];
+        escrowState.pendingWithdrawals[escrow.seller] += uint256(stake) + uint256(appealResidual);
 
         // 50/50 split of the listing price.
         uint256 half = uint256(escrow.amount) / 2;
@@ -1073,6 +1103,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         buyerCourtStakeWei[escrowId] = 0;
         publisherCourtStakeWei[escrowId] = 0;
+        publisherAppealHeldWei[escrowId] = 0;
 
         // Terminal marker for the escrow + liveEscrowCount decrement.
         // The status name is shared with the seller-wins path; we already
@@ -1117,23 +1148,39 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
 
         if (ruling == 2) {
-            // BUYER WINS (publisher loses). Jurors paid from publisher's
-            // court-stake side (= publisherCourtStakeWei). Platform paid
-            // from publisher's deterrence (= snapshotDeterrenceWei). Under-
-            // staked listings: the gap to publisherCourtStakeWei is funded
-            // by buyer's pre-paid courtCost portion — the SR1 invariant.
+            // BUYER WINS (publisher loses). Jurors paid the full publisher
+            // court-stake side (= publisherCourtStakeWei = snapshot + appeal-
+            // held). Platform paid from publisher's deterrence. The juror pool
+            // is funded from three sources, NOT all from the shared base:
+            //   • the snapshot (base-backed) courtCost → `listing.stakedWei`,
+            //     clamped to the §3.1.5-diluted base available (under-staked
+            //     gap funded by buyer's prepaid courtCost — the SR1 invariant);
+            //   • the appeal-held portion → `publisherAppealHeldWei` (M22.2a/H2
+            //     de-shared bucket; per-escrow, always fully available — its
+            //     drain can never desync a concurrent escrow's base).
             uint256 jurorPool = uint256(publisherCourtStakeWei[escrowId]);
+            // H2: the §3.1.5 base-slash clamp now operates on the BASE-backed
+            // snapshot portion only (jurorPool − appealHeld), since the appeal-
+            // held portion no longer lives in `listing.stakedWei`. With no
+            // appeals appealHeld == 0 ⇒ baseCourtCost == jurorPool (the §6.10
+            // dilution guard is unchanged).
+            uint256 appealHeld = uint256(publisherAppealHeldWei[escrowId]);
+            uint256 baseCourtCost = jurorPool - appealHeld;
             uint256 fromStakeJurors =
-                jurorPool > uint256(listing.stakedWei) ? uint256(listing.stakedWei) : jurorPool;
+                baseCourtCost > uint256(listing.stakedWei) ? uint256(listing.stakedWei) : baseCourtCost;
             uint256 stakeLeftAfterJurors = uint256(listing.stakedWei) - fromStakeJurors;
             uint256 fromStakePlatform =
                 stakeLeftAfterJurors > deterrenceWei ? deterrenceWei : stakeLeftAfterJurors;
             listing.stakedWei -= uint128(fromStakeJurors + fromStakePlatform);
             emit StakeSlashed(listingIdx, escrowId, fromStakeJurors + fromStakePlatform);
 
-            // Jurors paid the full publisherCourtStakeWei. The gap (= jurorPool
-            // - fromStakeJurors) is funded out of buyer's prepaid courtCost.
-            uint256 buyerCourtCostGap = jurorPool - fromStakeJurors;
+            // Jurors paid the full jurorPool: fromStakeJurors (base) + appealHeld
+            // (bucket) + buyerCourtCostGap (buyer prepaid). The gap is the
+            // SHORTFALL in the base-backed snapshot portion only — the appeal-
+            // held portion is always covered by the bucket, so it is NOT part
+            // of the gap (pre-H2 it used jurorPool here, which underflowed
+            // `buyerCourtRefund` once a concurrent escrow drained the base).
+            uint256 buyerCourtCostGap = baseCourtCost - fromStakeJurors;
             if (majority.length > 0) {
                 uint256 payoutPerJuror = jurorPool / majority.length;
                 for (uint i = 0; i < majority.length; i++) {
@@ -1164,19 +1211,23 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             if (loserContingentRefund > 0) {
                 escrowState.pendingWithdrawals[listing.publisher] += loserContingentRefund;
             }
-            // Drain bookkeeping.
+            // Drain bookkeeping. H2: the appeal-held bucket was consumed into
+            // the juror pool above — zero it alongside the court-stake slots.
             publisherCourtStakeWei[escrowId] = 0;
             buyerCourtStakeWei[escrowId] = 0;
+            publisherAppealHeldWei[escrowId] = 0;
         } else {
             // SELLER WINS (buyer loses). Jurors paid from buyer's court-
             // stake side; platform paid buyer's deterrence. Publisher keeps
             // their initial-snapshot court-stake in `listing.stakedWei`
             // (SR1: untouched on seller-wins — `_unlockStake` returns it on
-            // the sold-out branch). Only appeal-driven additions to
-            // publisher's side resolve here: publisher's own appeal top-ups
-            // refund to publisher; buyer's contingent contribs in publisher's
-            // side refund to buyer = loser. Both come out of
-            // `listing.stakedWei` because that's where they were deposited.
+            // the sold-out branch). Only appeal-driven additions resolve here:
+            // publisher's own appeal top-ups refund to publisher; buyer's
+            // contingent contribs (buyer = loser) refund to buyer. M22.2a (H2):
+            // both now drain from the per-escrow `publisherAppealHeldWei`
+            // bucket (not the shared `listing.stakedWei`), so `listing.stakedWei`
+            // is left fully intact on a seller win — no clamp can mask a
+            // cross-escrow base drain here any more.
             uint256 jurorPool = uint256(buyerCourtStakeWei[escrowId]);
             if (majority.length > 0) {
                 uint256 payoutPerJuror = jurorPool / majority.length;
@@ -1210,10 +1261,17 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
                 uint256(publisherCourtStakeWei[escrowId]) -
                     uint256(listing.snapshotCourtCostWei) -
                     loserContingentRefund;
+            // H2: the appeal-held bucket holds EXACTLY this escrow's appeal
+            // portion (publisher own + buyer contingent == publisherAppealOwn
+            // + loserContingentRefund). Drain it from the per-escrow bucket
+            // (which zeroes it and reverts on any drift) — the old masking
+            // clamp against `listing.stakedWei` is deleted: with appeal funds
+            // de-shared, a refund can never exceed the per-escrow bucket, so
+            // the only thing the clamp ever did was hide the H2 insolvency
+            // (clamped deduction + full refund). `listing.stakedWei` (base
+            // deterrence stake) is untouched on a seller win (SR1).
             uint256 stakeDeduction = publisherAppealOwn + loserContingentRefund;
-            if (stakeDeduction > uint256(listing.stakedWei))
-                stakeDeduction = uint256(listing.stakedWei);
-            listing.stakedWei -= uint128(stakeDeduction);
+            publisherAppealHeldWei[escrowId] -= uint128(stakeDeduction);
 
             if (publisherAppealOwn > 0) {
                 escrowState.pendingWithdrawals[listing.publisher] += publisherAppealOwn;
