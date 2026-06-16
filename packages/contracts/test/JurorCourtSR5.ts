@@ -213,7 +213,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
     await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
       value: stake,
     });
-    await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+    await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
     await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
     return 0n;
   }
@@ -548,11 +548,16 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
         value: stake,
       });
-      const buyData = contract.interface.encodeFunctionData("buyListing", [0n]);
+      // M22.3 (M-COVER): floor-0 proxy-buy (escrow.buyer == proxy). The
+      // reservation guard is keyed on listingIdx, so it holds on this path too.
+      const buyData = contract.interface.encodeFunctionData("buyListing", [0n, 0n]);
       await bobProxy
         .connect(signers.bobBurner)
         .executeBatch([{ to: contractAddress, value: costWei, data: buyData }], { value: costWei });
-      const raiseData = contract.interface.encodeFunctionData("raiseDispute", [0n, CourtTier.Small]);
+      const raiseData = contract.interface.encodeFunctionData("raiseDispute", [
+        0n,
+        CourtTier.Small,
+      ]);
       await bobProxy
         .connect(signers.bobBurner)
         .executeBatch([{ to: contractAddress, value: stake, data: raiseData }], { value: stake });
@@ -1108,7 +1113,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
         value: stake,
       });
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
       return 0n;
     }
@@ -1175,10 +1180,10 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       const escrow = await contract.getEscrow(0);
       expect(escrow.status).to.eq(EscrowStatus.DisputeEndedPublisherWon);
 
-      // Mappings zeroed (hygiene cleanup).
+      // Mappings zeroed (hygiene cleanup). M22.3 (M6): capAtRaiseWei retired —
+      // reputation now snapshots at buy via escrow.reservedCoverageWei.
       expect(await contract.publisherCourtStakeWei(0)).to.eq(0n);
       expect(await contract.buyerCourtStakeWei(0)).to.eq(0n);
-      expect(await contract.capAtRaiseWei(0)).to.eq(0n);
     });
 
     // ────────────────────────────────────────────────────────────────────
@@ -1284,7 +1289,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         stake,
         clearKey: 0xbeefn,
       });
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
 
       await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
         contract,
@@ -1295,8 +1300,8 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
     // ────────────────────────────────────────────────────────────────────
     // Test 7 — Bug 2 regression: cap consistency under post-raise top-up
     // ────────────────────────────────────────────────────────────────────
-    it("Reputation uses capAtRaiseWei, not live _capWei, after post-raise topUpStake", async () => {
-      // Under-staked at create: stake = cc only (< cc + dt → capped to cc).
+    it("Reputation uses buy-time reservedCoverageWei, not live cap, after post-raise topUpStake", async () => {
+      // Under-staked at create: stake = cc only (< cc + dt → cap = cc).
       await makeListing({
         title: "SR5-US",
         priceCents,
@@ -1305,17 +1310,20 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         stake: cc,
         clearKey: 0xc0den,
       });
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      // M22.3 (M6): the buyer demands the full grantable floor = min(freeStake,
+      // cc+dt) = cc (stake = cc), snapshotting reservedCoverageWei = cc on the
+      // escrow AT BUY — earlier than the retired raise-time capAtRaiseWei.
+      await contract.connect(signers.bob).buyListing(0n, cc, { value: costWei });
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
 
-      // capAtRaiseWei snapshots the small (under-staked) cap = cc.
-      expect(await contract.capAtRaiseWei(0)).to.eq(cc);
+      // reservedCoverageWei snapshots the small (under-staked) cap = cc at buy.
+      expect((await contract.getEscrow(0)).reservedCoverageWei).to.eq(cc);
 
       await ruleNoMajority(0); // AwaitingRetrial
 
-      // Top up well above ceiling so live _capWei (which would cap at cc+dt)
-      // diverges from capAtRaiseWei (= cc). If trigger were to use live cap,
-      // publisherStakeOnSuccess would jump by cc+dt instead of cc.
+      // Top up well above ceiling so a live cap (which would cap at cc+dt)
+      // diverges from the buy-time reservedCoverageWei (= cc). If trigger were
+      // to use the live cap, publisherStakeOnSuccess would jump by cc+dt not cc.
       await contract.connect(signers.bob).topUpStake(0n, { value: dt * 2n });
 
       await time.increase(24 * 60 * 60 + 10);
@@ -1336,7 +1344,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         clearKey: 0xb00bn,
       });
 
-      // Expected trust under bug-2 fix: rn = capAtRaiseWei = cc.
+      // Expected trust under the M6 fix: rn = reservedCoverageWei = cc.
       const expectedRn = cc;
       const liquidB = (stB * 10000n) / ccB;
       let honestyB = ((stB + expectedRn) * 10000n) / (ccB + dtB);
@@ -1367,8 +1375,8 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         stake,
         clearKey: 0xa1cen, // n at the end is for bigint
       });
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
-      await contract.connect(signers.ai1).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      await contract.connect(signers.ai1).buyListing(0n, 0n, { value: costWei });
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
       await ruleNoMajority(0);
       await time.increase(24 * 60 * 60 + 10);

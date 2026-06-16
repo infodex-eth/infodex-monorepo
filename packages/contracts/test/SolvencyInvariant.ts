@@ -256,9 +256,12 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       ai2Burner: s[19],
     };
 
-    ({ contract, address: contractAddress, courtContract, courtAddress } = await deployGate(
-      signers.deployer,
-    ));
+    ({
+      contract,
+      address: contractAddress,
+      courtContract,
+      courtAddress,
+    } = await deployGate(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
     voters = await setupCourtVoters(
@@ -376,12 +379,35 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     return sum;
   }
 
+  /// M22.3 (M-COVER): consistency closure — `reservedStakeWei[idx] ≤
+  /// listing.stakedWei` for EVERY listing after EVERY transition. Per spec §4
+  /// trap #3 this is a CONSISTENCY assertion, NOT a value-equation summand:
+  /// reservedStakeWei partitions the base stake (the coverage reserved to live
+  /// escrows), so the partition can never exceed the whole. Catches a missed
+  /// reservation/release site or an over-draw past `drawableBase`. Picked up for
+  /// every listing in `ledger.listingIds` automatically — incl. E2's reserved
+  /// L1 (equality while live) and the floor-0 Phase 4/5 listings (0 ≤ stakedWei).
+  async function assertReservationWithinStake(): Promise<void> {
+    for (const lid of ledger.listingIds) {
+      const staked = (await contract.listings(lid)).stakedWei;
+      const reserved = await contract.reservedStakeWei(lid);
+      expect(reserved <= staked, `reservedStakeWei ≤ stakedWei @ listing ${lid}`).to.eq(true);
+    }
+  }
+
   /// Run `fn` (one state transition) then assert solvency. M22.2a extends the
   /// equation by changing ONLY this wrapper (extraTerms), not every call site:
-  /// `Σ publisherAppealHeldWei` enters via extraTerms.
+  /// `Σ publisherAppealHeldWei` enters via extraTerms. M22.3 pushes the
+  /// `reservedStakeWei ≤ stakedWei` closure via the consistencyChecks seam (NOT
+  /// the value equation — trap #3).
   async function step(label: string, fn: () => Promise<void>): Promise<void> {
     await fn();
-    await assertSolvent(ledger, label, [await publisherAppealHeldSum()]);
+    await assertSolvent(
+      ledger,
+      label,
+      [await publisherAppealHeldSum()],
+      [assertReservationWithinStake],
+    );
   }
 
   // ── test-side feeStore mirror ──────────────────────────────────────────────
@@ -419,13 +445,23 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     const jurorPool = await contract.publisherCourtStakeWei(escrowId);
     const appealHeld = await contract.publisherAppealHeldWei(escrowId);
     const baseCourtCost = jurorPool - appealHeld;
-    const listing = await listingOfEscrow(escrowId);
+    const escrow = await contract.getEscrow(escrowId);
+    const listing = await contract.listings(escrow.itemIdx);
     const stakedWei = listing.stakedWei;
     const deterrenceWei = listing.snapshotDeterrenceWei;
-    const fromStakeJurors = baseCourtCost > stakedWei ? stakedWei : baseCourtCost;
-    const stakeLeftAfterJurors = stakedWei - fromStakeJurors;
+    // M22.3 (M-COVER): the base slash is capped at this escrow's reserved
+    // coverage + the currently-free base (`drawableBase`), NOT the whole stake —
+    // mirror `_applyContingentSettlement`'s buyer-wins cap exactly. Floor-0
+    // escrows (reservedCoverageWei == reservedStakeWei == 0) ⇒ drawableBase ==
+    // stakedWei, so this is identical to the M22.2a prediction for them; it
+    // diverges only when an escrow reserved coverage (e.g. E2's full cc+dt).
+    const reservedCoverage = escrow.reservedCoverageWei;
+    const reservedStake = await contract.reservedStakeWei(escrow.itemIdx);
+    const drawableBase = reservedCoverage + (stakedWei - reservedStake);
+    const fromStakeJurors = baseCourtCost > drawableBase ? drawableBase : baseCourtCost;
+    const drawableLeftAfterJurors = drawableBase - fromStakeJurors;
     const fromStakePlatform =
-      stakeLeftAfterJurors > deterrenceWei ? deterrenceWei : stakeLeftAfterJurors;
+      drawableLeftAfterJurors > deterrenceWei ? deterrenceWei : drawableLeftAfterJurors;
     const payoutPerJuror = jurorPool / majorityCount;
     const dust = jurorPool - payoutPerJuror * majorityCount;
     ledger.feeStore += dust + fromStakePlatform;
@@ -464,8 +500,16 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     return idx;
   }
 
-  async function buy(buyer: HardhatEthersSigner, listingIdx: number): Promise<bigint> {
-    await contract.connect(buyer).buyListing(listingIdx, { value: costWei });
+  /// M22.3 (M-COVER): `minCoverageWei` defaults to 0 (floor-0 = shared coverage,
+  /// the conservation-neutral default for the interleaved scenario). Pass a
+  /// non-zero floor to reserve coverage and exercise the `stakedWei ≥
+  /// reservedStakeWei` closure + the drawableBase slash cap non-trivially.
+  async function buy(
+    buyer: HardhatEthersSigner,
+    listingIdx: number,
+    minCoverageWei: bigint = 0n,
+  ): Promise<bigint> {
+    await contract.connect(buyer).buyListing(listingIdx, minCoverageWei, { value: costWei });
     const eid = BigInt(ledger.escrowIds.length); // nextEscrowId is global, sequential
     ledger.escrowIds.push(eid);
     return eid;
@@ -572,7 +616,15 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     // now sits in its per-escrow bucket + the buyer contingent in
     // buyerCourtStakeWei — both live from here through E0's finalize.
     await step("E0: alice (publisher) appeals at 2C", async () => {
-      await appealViaProxy(contract, contractAddress, aliceProxy, signers.aliceBurner, E0, CourtTier.Small, 2n * cc);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        aliceProxy,
+        signers.aliceBurner,
+        E0,
+        CourtTier.Small,
+        2n * cc,
+      );
     });
     await step("E0: round-1 SELLER-WINS verdict (3-0, no advance)", async () => {
       await ruleMajorityAllVoted(await disputeIdOf(E0), 1); // → AwaitingFinalization R1
@@ -584,7 +636,15 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       await ruleNoMajority(await disputeIdOf(E1)); // → AwaitingRetrial
     });
     await step("E1: carol tie-appeals (round-1, free)", async () => {
-      await appealViaProxy(contract, contractAddress, carolProxy, signers.carolBurner, E1, CourtTier.Small, 0n);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        carolProxy,
+        signers.carolBurner,
+        E1,
+        CourtTier.Small,
+        0n,
+      );
     });
 
     // ── PEAK CONCURRENCY ASSERT (already run by the step above): E0 in
@@ -611,9 +671,20 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     await step("create L1 (Infinite) for the buyer-wins escrow", async () => {
       L1 = await createInfiniteListing("M221-L1", 0xb1n);
     });
-    await step("E2: dave buys L1", async () => {
-      E2 = await buy(signers.dave, L1);
+    await step("E2: dave buys L1 (RESERVES full coverage cc+dt)", async () => {
+      // M22.3 (M-COVER): E2 opts OUT of shared coverage and reserves the full
+      // slash-worth (cc+dt) on its own single-escrow listing L1. This makes
+      // reservedStakeWei[L1] == stakedWei == cc+dt while E2 is live — exercising
+      // the `stakedWei ≥ reservedStakeWei` closure (equality) and the drawableBase
+      // slash cap with a non-zero reservation, WITHOUT changing any value flow:
+      // drawableBase = reservedCoverage(cc+dt) + freeBase(0) = cc+dt = the whole
+      // base, so E2's buyer-wins slash is identical to the floor-0 case.
+      E2 = await buy(signers.dave, L1, cc + dt);
     });
+    // M-COVER: E2's reservation is live and equals the whole base — the closure
+    // now asserts equality (not the vacuous 0 ≤ stake) for L1 every step below.
+    expect(await contract.reservedStakeWei(L1)).to.eq(cc + dt);
+    expect((await contract.getEscrow(E2)).reservedCoverageWei).to.eq(cc + dt);
     await step("E2: dave raises dispute", async () => {
       await raise(signers.dave, E2);
     });
@@ -638,7 +709,15 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       await ruleNoMajority(await disputeIdOf(E1));
     });
     await step("E1: carol tie-appeals (round-2, free)", async () => {
-      await appealViaProxy(contract, contractAddress, carolProxy, signers.carolBurner, E1, CourtTier.Small, 0n);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        carolProxy,
+        signers.carolBurner,
+        E1,
+        CourtTier.Small,
+        0n,
+      );
     });
     await step("E1: round-2 no-majority verdict (+24h)", async () => {
       await ruleNoMajority(await disputeIdOf(E1)); // appealRound now 2
@@ -664,6 +743,7 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       await contract.finalizeIfAppealWindowClosed(E2);
     });
     expect((await contract.listings(L1)).stakedWei).to.eq(0n); // base slashed for jurors+platform
+    expect(await contract.reservedStakeWei(L1)).to.eq(0n); // M-COVER: reservation released in _unlockStake
 
     // ── Phase 4 — the TWO-BASE-CONSUMERS H2 trigger (M22.2a). The appeal-
     // exercising sibling of FHEListingsGate.ts §6.10's appeal-FREE 2-dispute
@@ -704,13 +784,29 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       await ruleMajorityAllVoted(await disputeIdOf(E4), 2);
     });
     await step("E4: alice (publisher) appeals at 2C", async () => {
-      await appealViaProxy(contract, contractAddress, aliceProxy, signers.aliceBurner, E4, CourtTier.Small, 2n * cc);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        aliceProxy,
+        signers.aliceBurner,
+        E4,
+        CourtTier.Small,
+        2n * cc,
+      );
     });
     await step("E5: round-0 BUYER-WINS verdict (3-0, no advance)", async () => {
       await ruleMajorityAllVoted(await disputeIdOf(E5), 2);
     });
     await step("E5: alice (publisher) appeals at 2C", async () => {
-      await appealViaProxy(contract, contractAddress, aliceProxy, signers.aliceBurner, E5, CourtTier.Small, 2n * cc);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        aliceProxy,
+        signers.aliceBurner,
+        E5,
+        CourtTier.Small,
+        2n * cc,
+      );
     });
 
     // PEAK (two-base-consumers): two concurrent round-1 disputes on L2, EACH with
@@ -775,7 +871,15 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       await ruleNoMajority(await disputeIdOf(E6)); // → AwaitingRetrial, appealRound 0
     });
     await step("E6: carol tie-appeals (round-1, free)", async () => {
-      await appealViaProxy(contract, contractAddress, carolProxy, signers.carolBurner, E6, CourtTier.Small, 0n);
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        carolProxy,
+        signers.carolBurner,
+        E6,
+        CourtTier.Small,
+        0n,
+      );
     });
     await step("E6: round-1 no-majority verdict (+24h)", async () => {
       await ruleNoMajority(await disputeIdOf(E6)); // → AwaitingRetrial, still appealRound 1

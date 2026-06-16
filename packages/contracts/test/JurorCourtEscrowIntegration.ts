@@ -227,7 +227,11 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       const costWei = priceCents * WEI_PER_CENT;
       for (let i = 0; i < 10; i++) {
         const buyer = ethSigners[3 + i];
-        await contract.connect(buyer).buyListing(0n, { value: costWei });
+        // M22.3 (M6): reputation now credits the buy-time reservedCoverageWei,
+        // so demand the full cap (cc + dt) to keep R_n accruing as before. Each
+        // approveDelivery releases the reservation before the next buy, so all
+        // 10 sequential buys fit under listing 0's single cc+dt stake.
+        await contract.connect(buyer).buyListing(0n, cc + dt, { value: costWei });
         await contract.connect(buyer).approveDelivery(i, 10);
       }
 
@@ -287,7 +291,11 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
         });
 
         const buyer = ethSigners[3 + i];
-        await contract.connect(buyer).buyListing(BigInt(i), { value: 1000_00n * WEI_PER_CENT });
+        // M22.3 (M6): demand the full per-listing cap so the honest sale credits
+        // reputation (reservedCoverageWei) as the pre-M-COVER live cap did.
+        await contract
+          .connect(buyer)
+          .buyListing(BigInt(i), ccI + dtI, { value: 1000_00n * WEI_PER_CENT });
         await contract.connect(buyer).approveDelivery(i - 1, 10);
       }
 
@@ -344,7 +352,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
         value: courtCostWei + deterrenceWei,
       });
 
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
 
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
@@ -395,7 +403,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       });
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
 
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
@@ -435,7 +443,9 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
         value: courtCostWei,
       });
 
-      await contract.connect(signers.bob).buyListing(0n, { value: costWei });
+      // M22.3 (M6): stake = cc only, so the per-escrow cap = min(cc, cc+dt) = cc.
+      // Demand it as coverage so the seller-wins settlement credits R_n = cc.
+      await contract.connect(signers.bob).buyListing(0n, courtCostWei, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
 
@@ -487,7 +497,10 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
         });
 
         const buyer = ethSigners[3 + i];
-        await contract.connect(buyer).buyListing(BigInt(i), { value: localCostWei });
+        // M22.3 (M6): demand full coverage so each honest sale builds R_n.
+        await contract
+          .connect(buyer)
+          .buyListing(BigInt(i), courtCostWei + deterrenceWei, { value: localCostWei });
         await contract.connect(buyer).approveDelivery(i, 10);
       }
 
@@ -506,7 +519,11 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       const trustValueBefore = await contract.getTrustValue(10);
       expect(trustValueBefore).to.eq(10000n);
 
-      await contract.connect(signers.bob).buyListing(10n, { value: localCostWei });
+      // M22.3 (M6): demand full coverage so the buyer-wins loss credits
+      // stakeOnLoss += cc+dt — the damage that collapses R_n to 0.
+      await contract
+        .connect(signers.bob)
+        .buyListing(10n, courtCostWei + deterrenceWei, { value: localCostWei });
       const totalCost = courtCostWei + deterrenceWei;
       await contract.connect(signers.bob).raiseDispute(10, CourtTier.Small, { value: totalCost });
 
