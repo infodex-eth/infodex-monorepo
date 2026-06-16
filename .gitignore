@@ -1,2 +1,11 @@
 node_modules/
 internal/worktrees
+
+# Secrets — never commit real dotenv files anywhere in the monorepo.
+# (The *.example templates do NOT match these patterns and stay tracked.)
+.env
+.env.local
+.env.*.local
+**/.env
+**/.env.local
+**/.env.*.local
