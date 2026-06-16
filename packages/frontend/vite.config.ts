@@ -20,6 +20,16 @@ export default defineConfig({
   // ARWEAVE REQUIREMENT: Relative paths for assets
   base: "./",
 
+  // Remote-dev (REMOTE_DEV.md): allow the dev server to answer requests whose Host is a
+  // Reverse-proxy MagicDNS name (<node>.<tailnet>.ts.net) — browsed directly over the tailnet or
+  // fronted by `reverse-proxy serve` for HTTPS. Since Vite 5.4.12 / 6.0.9 the dev server rejects
+  // non-localhost Host headers absent from server.allowedHosts (DNS-rebinding guard); the
+  // leading-dot ".ts.net" scopes the allowance to the private tailnet (safer than `true`).
+  // No effect on local/CI dev — localhost and IP hosts are always allowed.
+  server: {
+    allowedHosts: [".ts.net"],
+  },
+
   plugins: [
     preact(),
 
