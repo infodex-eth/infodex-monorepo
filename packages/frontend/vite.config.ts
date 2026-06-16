@@ -27,6 +27,12 @@ export default defineConfig({
   // leading-dot ".ts.net" scopes the allowance to the private tailnet (safer than `true`).
   // No effect on local/CI dev — localhost and IP hosts are always allowed.
   server: {
+    // Bind 0.0.0.0 (IPv4) so `reverse-proxy serve` — which proxies to 127.0.0.1:5173 — can reach the
+    // dev server. Without this Vite binds `localhost` only, which on Ubuntu resolves to IPv6
+    // `[::1]`, unreachable from Serve's IPv4 127.0.0.1 → HTTP 502. Setting it here (not just via a
+    // CLI `--host`) is the robust fix: `pnpm run dev -- --host` forwards the `--` literally so Vite
+    // ignores the flag — config always wins. See REMOTE_DEV.md "Troubleshooting".
+    host: true,
     allowedHosts: [".ts.net"],
   },
 

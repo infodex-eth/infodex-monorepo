@@ -14,7 +14,8 @@ export function ChainProvider({ children }: { children: ComponentChildren }) {
     const saved = localStorage.getItem("selectedChain");
     if (saved === "mainnet") return mainnet;
     if (saved === "sepolia") return sepolia;
-    return localhost; // Default to localhost for local development
+    if (saved === "localhost") return localhost; // preserve an explicit local-dev selection
+    return sepolia; // Default to Sepolia (the supported remote/testnet target)
   });
 
   const setChain = (newChain: Chain) => {
