@@ -2,8 +2,8 @@ import {
   BurnerProxy,
   BurnerProxyFactory,
   BurnerRegistry,
+  EscrowLib__factory,
   FHEListingsGate,
-  FHEListingsGate__factory,
   JurorCourt,
   JurorCourt__factory,
 } from "../types";
@@ -20,6 +20,7 @@ import {
   TEST_WINDOWS,
   createListingViaProxy,
   deployBurnerStack,
+  deployGateFactory,
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
@@ -76,10 +77,7 @@ type Signers = {
 };
 
 async function deployGate(deployer: HardhatEthersSigner) {
-  const factory = (await ethers.getContractFactory(
-    "FHEListingsGate",
-    deployer,
-  )) as FHEListingsGate__factory;
+  const factory = await deployGateFactory(deployer);
   const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(
@@ -1255,7 +1253,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // Round guard passes (0); EscrowLib's forceFinalize requires
       // AwaitingRetrial → bubbles InvalidState.
       await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
-        contract,
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
         "InvalidState",
       );
     });
@@ -1268,7 +1266,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       await ruleNoMajority(0); // → AwaitingRetrial, retrialDeadline = now + 24h
       // No time advance.
       await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
-        contract,
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
         "DisputeWindowStillOpen",
       );
     });

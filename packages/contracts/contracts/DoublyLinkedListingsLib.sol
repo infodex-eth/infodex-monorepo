@@ -43,7 +43,7 @@ library DoublyLinkedListingsLib {
     }
 
     /// @notice Initializes the linked list. Must be called before appending/removing.
-    function initialize(List storage self) internal {
+    function initialize(List storage self) public {
         // Assign unsold sentinel node
         self.nodes[SENTINEL_UNSOLD_IDX] = ListingNode({
             next: SENTINEL_UNSOLD_IDX,
@@ -78,7 +78,7 @@ library DoublyLinkedListingsLib {
     }
 
     /// @notice Add a given listing node to the unsold list.
-    function appendToUnsold(List storage self, uint64 listingIdx) internal {
+    function appendToUnsold(List storage self, uint64 listingIdx) public {
         uint64 nodeIdx;
 
         // listingIdx + 4 won't overflow uint64
@@ -109,7 +109,7 @@ library DoublyLinkedListingsLib {
     /// @notice Add a given listing node to the under-staked list (SR3,
     ///         spec §3.4). Routed to by `FHEListingsGate.createListing` when
     ///         the publisher's stake is below the perfect-trust threshold.
-    function appendToUnderStaked(List storage self, uint64 listingIdx) internal {
+    function appendToUnderStaked(List storage self, uint64 listingIdx) public {
         uint64 nodeIdx;
 
         unchecked {
@@ -136,7 +136,7 @@ library DoublyLinkedListingsLib {
     /// @notice Move a given listing to the sold list. Accepts source list 0
     ///         (unsold) or 3 (under-staked) — both represent Active listings
     ///         that can be purchased.
-    function moveToSold(List storage self, uint64 listingIdx) internal {
+    function moveToSold(List storage self, uint64 listingIdx) public {
         uint64 nodeIdx;
 
         unchecked {
@@ -175,7 +175,7 @@ library DoublyLinkedListingsLib {
     /// @notice Move a given listing to the delisted list. Accepts source list
     ///         0 (unsold) or 3 (under-staked) — both represent Active listings
     ///         that can be delisted by their publisher.
-    function moveToDelisted(List storage self, uint64 listingIdx) internal {
+    function moveToDelisted(List storage self, uint64 listingIdx) public {
         uint64 nodeIdx;
 
         unchecked {
@@ -214,7 +214,7 @@ library DoublyLinkedListingsLib {
     /// @notice Promote an under-staked listing back to the main unsold feed
     ///         (SR3, spec §3.4). Called by `FHEListingsGate.topUpStake` when
     ///         a top-up raises `stakedWei` above the perfect-trust threshold.
-    function moveToFullyStaked(List storage self, uint64 listingIdx) internal {
+    function moveToFullyStaked(List storage self, uint64 listingIdx) public {
         uint64 nodeIdx;
 
         unchecked {

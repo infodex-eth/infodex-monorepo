@@ -1,4 +1,8 @@
-import { MockDoublyLinkedListings, MockDoublyLinkedListings__factory } from "../types";
+import {
+  DoublyLinkedListingsLib__factory,
+  MockDoublyLinkedListings,
+  MockDoublyLinkedListings__factory,
+} from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
 import { ethers } from "hardhat";
@@ -11,9 +15,13 @@ type Signers = {
 
 describe("DoublyLinkedListingsLib (via Mock)", () => {
   async function deploy() {
-    const factory = (await ethers.getContractFactory(
-      "MockDoublyLinkedListings",
-    )) as MockDoublyLinkedListings__factory;
+    // M22.2c: DoublyLinkedListingsLib is now an external (delegatecall-linked)
+    // library, so the Mock that calls its now-`public` functions must be linked
+    // against a deployed instance of the lib.
+    const listingsLib = await (await ethers.getContractFactory("DoublyLinkedListingsLib")).deploy();
+    const factory = (await ethers.getContractFactory("MockDoublyLinkedListings", {
+      libraries: { DoublyLinkedListingsLib: await listingsLib.getAddress() },
+    })) as MockDoublyLinkedListings__factory;
 
     const doublyLinkedListingsContract = (await factory.deploy()) as MockDoublyLinkedListings;
 
@@ -146,7 +154,10 @@ describe("DoublyLinkedListingsLib (via Mock)", () => {
     it("should revert when appending an already existing node", async () => {
       await doublyLinkedListingsContract.appendNode(5);
       await expect(doublyLinkedListingsContract.appendNode(5)).to.be.revertedWithCustomError(
-        doublyLinkedListingsContract,
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
         "ListingNodeAlreadyExists",
       );
     });
@@ -237,7 +248,10 @@ describe("DoublyLinkedListingsLib (via Mock)", () => {
 
     it("should revert when removing a non-existent node", async () => {
       await expect(doublyLinkedListingsContract.removeNode(40)).to.be.revertedWithCustomError(
-        doublyLinkedListingsContract,
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
         "ListingNodeHasntBeenInserted",
       );
     });
@@ -363,7 +377,13 @@ describe("DoublyLinkedListingsLib (via Mock)", () => {
       await doublyLinkedListingsContract.appendUnderStakedNode(7);
       await expect(
         doublyLinkedListingsContract.appendUnderStakedNode(7),
-      ).to.be.revertedWithCustomError(doublyLinkedListingsContract, "ListingNodeAlreadyExists");
+      ).to.be.revertedWithCustomError(
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
+        "ListingNodeAlreadyExists",
+      );
     });
 
     it("moveToFullyStaked promotes from under-staked to unsold", async () => {
@@ -388,14 +408,20 @@ describe("DoublyLinkedListingsLib (via Mock)", () => {
       // listingIdx 0 lives in the unsold sentinel (listId == 0).
       await doublyLinkedListingsContract.appendNode(0);
       await expect(doublyLinkedListingsContract.promoteNode(0)).to.be.revertedWithCustomError(
-        doublyLinkedListingsContract,
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
         "ListingNodeWrongList",
       );
     });
 
     it("moveToFullyStaked reverts on a node that was never inserted", async () => {
       await expect(doublyLinkedListingsContract.promoteNode(99)).to.be.revertedWithCustomError(
-        doublyLinkedListingsContract,
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
         "ListingNodeHasntBeenInserted",
       );
     });

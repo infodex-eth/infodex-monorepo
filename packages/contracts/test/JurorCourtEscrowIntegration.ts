@@ -3,7 +3,6 @@ import {
   BurnerProxyFactory,
   BurnerRegistry,
   FHEListingsGate,
-  FHEListingsGate__factory,
   JurorCourt,
   JurorCourt__factory,
 } from "../types";
@@ -20,6 +19,7 @@ import {
   TEST_WINDOWS,
   createListingViaProxy,
   deployBurnerStack,
+  deployGateFactory,
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
@@ -70,10 +70,7 @@ function deterrenceWeiFor(priceCents: bigint): bigint {
 }
 
 async function deploy(deployer: HardhatEthersSigner) {
-  const factory = (await ethers.getContractFactory(
-    "FHEListingsGate",
-    deployer,
-  )) as FHEListingsGate__factory;
+  const factory = await deployGateFactory(deployer);
   const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(

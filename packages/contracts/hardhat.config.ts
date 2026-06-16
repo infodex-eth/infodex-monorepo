@@ -7,6 +7,7 @@ import "@nomicfoundation/hardhat-chai-matchers";
 import "@nomicfoundation/hardhat-ethers";
 import "@nomicfoundation/hardhat-verify";
 import "@typechain/hardhat";
+import "hardhat-contract-sizer";
 import "hardhat-deploy";
 import "hardhat-gas-reporter";
 import type { HardhatUserConfig } from "hardhat/config";
@@ -52,6 +53,17 @@ const config: HardhatUserConfig = {
     tokenPrice: "2000.00",
     enabled: process.env.REPORT_GAS ? true : false,
     excludeContracts: [],
+  },
+  // M22.2c: deployed-bytecode size is now a tracked, enforced budget. The
+  // EIP-170 24576-byte breach in M22.2b was only caught when the deploy
+  // reverted; `strict` turns that into a compile-time failure so the wall is
+  // hit loudly and early as the M22 track keeps adding gate code. `except`
+  // drops the template/test-only artifacts from the report (none approach the
+  // limit). Run a one-off report with `pnpm run size`.
+  contractSizer: {
+    runOnCompile: true,
+    strict: true,
+    except: ["FHECounter", "ForTest", "TestHelpers"],
   },
   networks: {
     hardhat: {
@@ -101,14 +113,22 @@ const config: HardhatUserConfig = {
       },
       // Disable the optimizer when debugging
       // https://hardhat.org/hardhat-network/#solidity-optimizer-support
-      // M22.2b: lowered 800 -> 200. M1's appellant-wallet ternary pushed
-      // FHEListingsGate to 24586 bytes (10 over the EIP-170 24576 limit);
-      // runs=200 brings it to 24173 (~400B headroom) so it stays deployable on
-      // Sepolia (M22.6) as the M22 track keeps adding code. Trade-off: a small
-      // permanent runtime-gas increase in exchange for smaller deploy size.
+      // M22.2c: restored to 800 (the M22.2b stopgap had lowered 800 -> 200 to
+      // claw back ~400B after the EIP-170 breach). EscrowLib + DoublyLinkedListingsLib
+      // are now external (delegatecall-linked) libraries instead of inlined
+      // `internal` code, which lifts ~1.3KB out of FHEListingsGate's deployed
+      // bytecode AT runs=800 (the inlined footprint the optimizer unrolls grows
+      // with runs, so externalizing saves more here than at runs=200). Net:
+      // FHEListingsGate 24586 -> 23309 bytes at runs=800 (~1267B headroom under
+      // the 24576 limit) WITH the runtime-gas of runs=800 recovered. The
+      // `contractSizer.strict` tripwire above now fails the build if any
+      // contract crosses 24576, so a future regression surfaces at compile time
+      // (not at deploy). If the M22.3/M22.4 additions erode the headroom, the
+      // in-reserve lever is extracting the dispute-settlement math into a third
+      // external library (see milestone-feedback/M22.2c.md).
       optimizer: {
         enabled: true,
-        runs: 200,
+        runs: 800,
       },
       evmVersion: "cancun",
     },

@@ -83,7 +83,7 @@ library EscrowLib {
         uint64 _itemIdx,
         uint96 _amount,
         uint48 _disputeWindow
-    ) internal returns (uint256) {
+    ) public returns (uint256) {
         uint256 escrowId = self.nextEscrowId++;
 
         self.escrows[escrowId] = Escrow({
@@ -107,7 +107,7 @@ library EscrowLib {
         uint256 _escrowId,
         address _caller,
         uint96 _buyerDisputeFee
-    ) internal {
+    ) public {
         Escrow storage escrow = self.escrows[_escrowId];
         require(_caller == escrow.buyer, OnlyBuyer());
         require(block.timestamp <= escrow.disputeDeadline, DisputeWindowClosed());
@@ -129,7 +129,7 @@ library EscrowLib {
         address _caller,
         uint8 rating,
         uint128 _capWei
-    ) internal {
+    ) public {
         require(rating < 11, InvalidRating());
         Escrow storage escrow = self.escrows[_escrowId];
         require(_caller == escrow.buyer, OnlyBuyer());
@@ -144,7 +144,7 @@ library EscrowLib {
     }
 
     // Seller claims funds after deadline passes without dispute.
-    function claimPassedDeadline(State storage self, uint256 _escrowId, uint128 _capWei) internal {
+    function claimPassedDeadline(State storage self, uint256 _escrowId, uint128 _capWei) public {
         Escrow storage escrow = self.escrows[_escrowId];
         require(block.timestamp >= escrow.disputeDeadline, DisputeWindowStillOpen());
         require(escrow.status == Status.AwaitingBuyerDecision, InvalidState());
@@ -173,7 +173,7 @@ library EscrowLib {
         address _caller,
         uint256 _ruling,
         uint48 _appealWindow
-    ) internal returns (address buyer, address seller) {
+    ) public returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(_caller == escrow.arbitrator, OnlyArbitrator());
         require(
@@ -200,7 +200,7 @@ library EscrowLib {
         uint256 _escrowId,
         uint256 _ruling,
         uint128 _capWei
-    ) internal returns (address buyer, address seller) {
+    ) public returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(escrow.status == Status.AwaitingFinalization, InvalidState());
         require(_ruling == 1 || _ruling == 2, InvalidWinner());
@@ -227,7 +227,7 @@ library EscrowLib {
     // `AwaitingFinalization` (majority) are valid sources — the appellant
     // eligibility check lives on the gate. The retrialDeadline is left as
     // the prior 24h timer; the JurorCourt side resets its own vote window.
-    function reopenForAppeal(State storage self, uint256 _escrowId) internal {
+    function reopenForAppeal(State storage self, uint256 _escrowId) public {
         Escrow storage escrow = self.escrows[_escrowId];
         require(
             escrow.status == Status.AwaitingRetrial || escrow.status == Status.AwaitingFinalization,
@@ -240,7 +240,7 @@ library EscrowLib {
         State storage self,
         uint256 _escrowId,
         uint128 _capWei
-    ) internal returns (address buyer, address seller) {
+    ) public returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(escrow.status == Status.AwaitingRetrial, InvalidState());
         require(block.timestamp > escrow.retrialDeadline, DisputeWindowStillOpen());
@@ -258,7 +258,7 @@ library EscrowLib {
     }
 
     // Calculates and resets funds for withdrawal (Checks & Effects).
-    function processWithdrawal(State storage self, address _user) internal returns (uint256) {
+    function processWithdrawal(State storage self, address _user) public returns (uint256) {
         uint256 amount = self.pendingWithdrawals[_user];
         require(amount > 0, NoFundsToWithdraw());
 

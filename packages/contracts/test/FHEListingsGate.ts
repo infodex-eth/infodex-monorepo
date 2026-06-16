@@ -4,7 +4,6 @@ import {
   BurnerRegistry,
   EscrowLib__factory,
   FHEListingsGate,
-  FHEListingsGate__factory,
   JurorCourt,
   JurorCourt__factory,
 } from "../types";
@@ -25,6 +24,7 @@ import {
   castVoteViaProxy,
   createListingViaProxy,
   deployBurnerStack,
+  deployGateFactory,
   finalizeDispute,
   ruleViaCourt,
   setupBurnerProxy,
@@ -101,10 +101,7 @@ function deterrenceWeiFor(priceCents: bigint): bigint {
 }
 
 async function deploy(deployer: HardhatEthersSigner) {
-  const factory = (await ethers.getContractFactory(
-    "FHEListingsGate",
-    deployer,
-  )) as FHEListingsGate__factory;
+  const factory = await deployGateFactory(deployer);
   const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(
@@ -339,10 +336,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     });
 
     it("setBurnerRegistry rejects zero address on a fresh deploy (InvalidBurnerRegistry)", async () => {
-      const freshFactory = (await ethers.getContractFactory(
-        "FHEListingsGate",
-        signers.deployer,
-      )) as FHEListingsGate__factory;
+      const freshFactory = await deployGateFactory(signers.deployer);
       const fresh = (await freshFactory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
       await expect(
         fresh.connect(signers.deployer).setBurnerRegistry(ethers.ZeroAddress),
@@ -1479,19 +1473,28 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await expect(
         contract.connect(signers.charlie).approveDelivery(0, 10),
-      ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
+      ).to.be.revertedWithCustomError(
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
+        "OnlyBuyer",
+      );
 
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
         contract.connect(signers.charlie).raiseDispute(0, CourtTier.Small, { value: totalCost }),
-      ).to.be.revertedWithCustomError(contract, "OnlyBuyer");
+      ).to.be.revertedWithCustomError(
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
+        "OnlyBuyer",
+      );
     });
 
     it("Cannot claim before deadline", async () => {
       await contract.connect(signers.bob).buyListing(0n, { value: costWei });
       await expect(
         contract.connect(signers.alice).claimPassedDeadline(0),
-      ).to.be.revertedWithCustomError(contract, "DisputeWindowStillOpen");
+      ).to.be.revertedWithCustomError(
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
+        "DisputeWindowStillOpen",
+      );
     });
 
     it("Cannot raise dispute after deadline", async () => {
@@ -1501,7 +1504,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
         contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost }),
-      ).to.be.revertedWithCustomError(contract, "DisputeWindowClosed");
+      ).to.be.revertedWithCustomError(
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
+        "DisputeWindowClosed",
+      );
     });
 
     it("Arbitrator cannot pick invalid winner", async () => {
@@ -1514,7 +1520,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     it("Withdraw with no pending funds reverts", async () => {
       await expect(
         contract.connect(signers.deployer).withdrawFromEscrow(),
-      ).to.be.revertedWithCustomError(contract, "NoFundsToWithdraw");
+      ).to.be.revertedWithCustomError(
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
+        "NoFundsToWithdraw",
+      );
     });
 
     it("Seller cannot withdraw escrow that belongs to buyer", async () => {
@@ -1533,7 +1542,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       await expect(
         contract.connect(signers.alice).withdrawFromEscrow(),
-      ).to.be.revertedWithCustomError(contract, "NoFundsToWithdraw");
+      ).to.be.revertedWithCustomError(
+        EscrowLib__factory.connect(contractAddress, signers.deployer),
+        "NoFundsToWithdraw",
+      );
     });
   });
 
@@ -2049,7 +2061,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       it("setArbitrator(0) on a fresh gate reverts InvalidArbitrator", async () => {
         const fresh = (await (
-          await ethers.getContractFactory("FHEListingsGate", signers.deployer)
+          await deployGateFactory(signers.deployer)
         ).deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
         await expect(
           fresh.connect(signers.deployer).setArbitrator.staticCall(ethers.ZeroAddress),
@@ -2058,7 +2070,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       it("first setArbitrator on a fresh gate succeeds, second reverts", async () => {
         const fresh = (await (
-          await ethers.getContractFactory("FHEListingsGate", signers.deployer)
+          await deployGateFactory(signers.deployer)
         ).deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
         await fresh.connect(signers.deployer).setArbitrator(signers.alice.address);
         await expect(
@@ -2092,7 +2104,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       });
 
       it("constructor rejects an out-of-band price (0)", async () => {
-        const factory = await ethers.getContractFactory("FHEListingsGate", signers.deployer);
+        const factory = await deployGateFactory(signers.deployer);
         await expect(
           factory.deploy(
             GATE_CTOR_ARGS[0],

@@ -6,6 +6,7 @@ import {
   BurnerRegistry,
   BurnerRegistry__factory,
   FHEListingsGate,
+  FHEListingsGate__factory,
   JurorCourt,
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
@@ -55,6 +56,34 @@ export async function deployBurnerStack(
   const factory = (await proxyFactoryFactory.deploy()) as BurnerProxyFactory;
 
   return { registry, factory };
+}
+
+/// M22.2c: `EscrowLib` and `DoublyLinkedListingsLib` are now external
+/// (delegatecall-linked) libraries rather than inlined `internal` code, so
+/// `getContractFactory("FHEListingsGate", deployer)` alone throws on the
+/// unresolved link references. This helper deploys both libraries (they are
+/// stateless — they act on the gate's storage via delegatecall, so a fresh pair
+/// per gate is fine) and returns a `FHEListingsGate__factory` with their
+/// addresses linked in. Every suite that deploys the gate routes through here.
+///
+/// Note the libraries' events/errors are still emitted from the gate's address
+/// at runtime, but they live in the libraries' ABIs now — decode/assert them via
+/// `EscrowLib__factory.connect(gateAddr, …)` /
+/// `DoublyLinkedListingsLib__factory.connect(gateAddr, …)`, not the gate handle.
+export async function deployGateFactory(
+  deployer: HardhatEthersSigner,
+): Promise<FHEListingsGate__factory> {
+  const escrowLib = await (await ethers.getContractFactory("EscrowLib", deployer)).deploy();
+  const listingsLib = await (
+    await ethers.getContractFactory("DoublyLinkedListingsLib", deployer)
+  ).deploy();
+  return (await ethers.getContractFactory("FHEListingsGate", {
+    signer: deployer,
+    libraries: {
+      EscrowLib: await escrowLib.getAddress(),
+      DoublyLinkedListingsLib: await listingsLib.getAddress(),
+    },
+  })) as FHEListingsGate__factory;
 }
 
 /// Burner-style signer for tests. Either a Hardhat-managed signer or an

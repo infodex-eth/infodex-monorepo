@@ -25,10 +25,31 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   });
   console.log(`JurorCourt contract: `, deployedJurorCourt.address);
 
-  // Deploy FHEListingsGate
+  // M22.2c: EscrowLib + DoublyLinkedListingsLib are now external
+  // (delegatecall-linked) libraries rather than inlined `internal` code, to
+  // keep FHEListingsGate's deployed bytecode under the EIP-170 24576-byte
+  // limit. They must be deployed first so their addresses can be linked into
+  // the gate below. Both are stateless (they operate on the gate's storage via
+  // delegatecall), so a single deployment of each is reused by the gate.
+  const deployedEscrowLib = await deploy("EscrowLib", {
+    from: deployer,
+    log: true,
+  });
+  const deployedListingsLib = await deploy("DoublyLinkedListingsLib", {
+    from: deployer,
+    log: true,
+  });
+  console.log(`EscrowLib library: `, deployedEscrowLib.address);
+  console.log(`DoublyLinkedListingsLib library: `, deployedListingsLib.address);
+
+  // Deploy FHEListingsGate, linking the two libraries into its bytecode.
   const deployedFHEListingsGate = await deploy("FHEListingsGate", {
     from: deployer,
     args: [disputeWindow, appealWindow, safeFinalityBlocks, hardFinalityBlocks, ethPriceUsd8Dec],
+    libraries: {
+      EscrowLib: deployedEscrowLib.address,
+      DoublyLinkedListingsLib: deployedListingsLib.address,
+    },
     log: true,
   });
   console.log(`FHEListingsGate contract: `, deployedFHEListingsGate.address);
