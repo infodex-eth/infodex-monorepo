@@ -188,7 +188,6 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       signers.bobBurner,
     ));
     void courtAddress;
-    void bobProxyAddr;
 
     priceCents = 100_00n;
     cc = courtCostWeiFor(priceCents);
@@ -519,6 +518,115 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
           8n * cc,
         ),
       ).to.be.revertedWithCustomError(courtContract, "AppealRoundsExhausted");
+    });
+  });
+
+  // M22.2b (M1): a buyer who bought wallet-direct OR through a proxy can each
+  // appeal. Pre-M1, `appeal` derived the appellant solely via
+  // `_resolveWallet()` and compared it to `escrow.buyer`: a wallet-direct
+  // appeal reverted on the EOA `_resolveWallet()` call, and a proxy-buy buyer
+  // (`escrow.buyer == proxy`) never matched `_resolveWallet()` (== owner
+  // wallet). The previously-only-working path (wallet-direct buy + proxy
+  // appeal, i.e. openDispute + appealViaProxy, used throughout this file) must
+  // stay green alongside both new paths.
+  describe("M1 — buyer wallet-direct OR proxy-buy may appeal", () => {
+    /// Buy + raise routed entirely through bob's burner proxy, so
+    /// `escrow.buyer == bobProxy` — the canonical privacy flow the wallet-direct
+    /// `openDispute` does not cover.
+    async function openDisputeViaProxy(): Promise<bigint> {
+      const enc = await encryptKey(contractAddress, aliceProxyAddr, 0xdeadn);
+      const args: CreateListingArgs = [
+        ethers.encodeBytes32String("M1"),
+        priceCents,
+        NumCopiesCategory.Infinite,
+        ReleaseStrategy.SoftFinality,
+        0n,
+        enc.handles[0] as unknown as string,
+        enc.inputProof as unknown as string,
+        TEST_IV,
+        TEST_MANIFEST_ID,
+        "ipfs://dummy",
+      ];
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+      const buyData = contract.interface.encodeFunctionData("buyListing", [0n]);
+      await bobProxy
+        .connect(signers.bobBurner)
+        .executeBatch([{ to: contractAddress, value: costWei, data: buyData }], { value: costWei });
+      const raiseData = contract.interface.encodeFunctionData("raiseDispute", [0n, CourtTier.Small]);
+      await bobProxy
+        .connect(signers.bobBurner)
+        .executeBatch([{ to: contractAddress, value: stake, data: raiseData }], { value: stake });
+      return 0n;
+    }
+
+    it("(a) wallet-direct buyer appeals wallet-direct (msg.sender == escrow.buyer EOA)", async () => {
+      // openDispute() buys + raises wallet-direct → escrow.buyer = bob EOA.
+      await openDispute();
+      expect((await contract.getEscrow(0)).buyer).to.eq(signers.bob.address);
+      await ruleMajority(0, 1); // seller wins → bob (buyer) is loser
+
+      // Wallet-direct appeal. Pre-M1 this reverted inside _resolveWallet()
+      // (BurnerProxy(bob EOA).burner() on a codeless address).
+      await contract.connect(signers.bob).appeal(0, CourtTier.Small, { value: 2n * cc });
+
+      // Appeal landed: round bumped, escrow reopened, buyer own-top-up to the
+      // buyer side, contingent de-shared into publisherAppealHeldWei (bucket).
+      const dispute = await courtContract.disputes(0);
+      expect(dispute.appealRound).to.eq(1);
+      expect((await contract.getEscrow(0)).status).to.eq(EscrowStatus.InDispute);
+      expect(await contract.buyerCourtStakeWei(0)).to.eq(2n * cc);
+      expect(await contract.publisherAppealHeldWei(0)).to.eq(cc);
+      const rc = await contract.appealContributions(0, 1);
+      expect(rc.appellant).to.eq(signers.bob.address);
+    });
+
+    it("(b) proxy-buy buyer appeals via the same proxy (msg.sender == escrow.buyer == proxy)", async () => {
+      await openDisputeViaProxy();
+      // escrow.buyer is the proxy, not bob's wallet — the privacy flow.
+      expect((await contract.getEscrow(0)).buyer).to.eq(bobProxyAddr);
+      await ruleMajority(0, 1); // seller wins → proxy-buyer is loser
+
+      // Appeal via the same proxy. Pre-M1 this reverted OnlyLosingPartyMayAppeal
+      // (_resolveWallet() == bob's wallet ≠ escrow.buyer == proxy).
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+
+      const dispute = await courtContract.disputes(0);
+      expect(dispute.appealRound).to.eq(1);
+      expect((await contract.getEscrow(0)).status).to.eq(EscrowStatus.InDispute);
+      expect(await contract.buyerCourtStakeWei(0)).to.eq(2n * cc);
+      expect(await contract.publisherAppealHeldWei(0)).to.eq(cc);
+      // The appellant resolves to the proxy (msg.sender) on the proxy-buy path.
+      const rc = await contract.appealContributions(0, 1);
+      expect(rc.appellant).to.eq(bobProxyAddr);
+    });
+
+    it("(c) regression: wallet-direct buy + proxy appeal (the previously-only-working path) stays green", async () => {
+      await openDispute(); // escrow.buyer = bob EOA
+      await ruleMajority(0, 1); // seller wins → bob = loser
+      // _resolveWallet() == bob == escrow.buyer → matches.
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        2n * cc,
+      );
+      const dispute = await courtContract.disputes(0);
+      expect(dispute.appealRound).to.eq(1);
+      const rc = await contract.appealContributions(0, 1);
+      expect(rc.appellant).to.eq(signers.bob.address);
     });
   });
 
@@ -943,13 +1051,15 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       );
     });
 
-    it("executeAppealFallback before reaching 2 rounds reverts NotAtFallbackTrigger", async () => {
+    it("executeAppealFallback at round 0 reverts NotAtFallbackTrigger", async () => {
       await openDispute();
       await ruleNoMajority(0);
-      // round 1 not entered — escrow still AwaitingRetrial post-round-0.
+      // Still at appealRound 0 — no appeal yet. M22.2b (H3): the guard reverts
+      // ONLY at round 0 (this case), which stays owned by
+      // triggerDefaultFinalization. A round-1 AwaitingRetrial abandonment no
+      // longer reverts here — it routes to the 50/50 fallback (covered by the
+      // round-1 fallback path in test/SolvencyInvariant.ts).
       await time.increase(24 * 60 * 60 + 10);
-      // appealRound = 0; should revert NotAtFallbackTrigger (round-0 path
-      // is owned by triggerDefaultFinalization).
       await expect(contract.executeAppealFallback(0)).to.be.revertedWithCustomError(
         contract,
         "NotAtFallbackTrigger",

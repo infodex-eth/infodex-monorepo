@@ -753,6 +753,72 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     expect((await contract.listings(L2)).stakedWei).to.eq(0n); // stayed 0, no over-slash / underflow
     expect(await contract.publisherAppealHeldWei(E5)).to.eq(0n); // bucket drained into jurors
 
+    // ── Phase 5 — the H3 round-1 abandonment terminator (M22.2b). A first
+    // appeal that tied (round 1), whose retrial window then closes with no
+    // further appeal, previously matched NO terminator (triggerDefault needs
+    // round 0, executeAppealFallback needed round 2, finalizeIfAppealWindow
+    // needs AwaitingFinalization) → funds locked forever. H3 widened the
+    // executeAppealFallback guard to revert ONLY at round 0, so round 1 now
+    // routes into the SAME 50/50 fallback body as round 2. Drive a fresh escrow
+    // (E6 on its own listing L3) to round-1 AwaitingRetrial via
+    // raise → round-0 no-majority → carol tie-appeal → round-1 no-majority,
+    // abandon, then fallback. Extends the harness; no storage added. ─────────
+    let L3!: number;
+    let E6!: bigint;
+    await step("create L3 (Infinite) for the round-1 abandonment", async () => {
+      L3 = await createInfiniteListing("M221-L3", 0xd3n);
+    });
+    await step("E6: carol buys L3", async () => {
+      E6 = await buy(signers.carol, L3); // wallet-direct buy → escrow.buyer = carol EOA
+    });
+    await step("E6: carol raises dispute", async () => {
+      await raise(signers.carol, E6);
+    });
+    await step("E6: round-0 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E6)); // → AwaitingRetrial, appealRound 0
+    });
+    await step("E6: carol tie-appeals (round-1, free)", async () => {
+      await appealViaProxy(contract, contractAddress, carolProxy, signers.carolBurner, E6, CourtTier.Small, 0n);
+    });
+    await step("E6: round-1 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E6)); // → AwaitingRetrial, still appealRound 1
+    });
+    // The H3 state: AwaitingRetrial at appealRound 1. Pre-H3 executeAppealFallback
+    // here REVERTED NotAtFallbackTrigger and the funds locked forever.
+    expect((await contract.getEscrow(E6)).status).to.eq(EscrowStatus.AwaitingRetrial);
+    expect(await courtContract.getAppealRound(await disputeIdOf(E6))).to.eq(1);
+
+    // ZERO-CREDIT 50/50 fallback at round 1 — identical to round 2: splits the
+    // price 50/50, refunds the buyer court stake + deterrence and the base stake,
+    // touches the platform NOT AT ALL. All carol's tie-appeals were 0-stake so the
+    // publisher appeal-held bucket is empty.
+    let carolBeforeFb!: bigint;
+    let aliceBeforeFb!: bigint;
+    await step("E6: round-1 abandon → executeAppealFallback (H3; platform untouched)", async () => {
+      await time.increase(TEST_WINDOWS.appealWindow + 10); // close the retrial window — carol abandons
+      carolBeforeFb = await contract.getPendingBalance(signers.carol.address);
+      aliceBeforeFb = await contract.getPendingBalance(signers.alice.address);
+      const feeStoreBefore = ledger.feeStore;
+      await contract.executeAppealFallback(E6); // H3: round 1 routes here (pre-H3 reverted)
+      expect(ledger.feeStore, "round-1 fallback credits zero to feeStore").to.eq(feeStoreBefore);
+    });
+    expect(await contract.wasFallback(E6)).to.eq(true);
+    const e6Half = costWei / 2n;
+    const e6BuyerHalf = costWei - e6Half;
+    // Buyer (carol): 50% of price + her court stake (cc, never grew — tie-appeals
+    // free) + her deterrence (dt).
+    expect((await contract.getPendingBalance(signers.carol.address)) - carolBeforeFb).to.eq(
+      e6BuyerHalf + cc + dt,
+    );
+    // Seller (alice = publisher): 50% of price + the full base stake (cc+dt,
+    // untouched on the fallback) + appeal-held residual (0).
+    expect((await contract.getPendingBalance(signers.alice.address)) - aliceBeforeFb).to.eq(
+      e6Half + cc + dt,
+    );
+    expect((await contract.listings(L3)).stakedWei).to.eq(0n); // base refunded to alice
+    expect(await contract.publisherAppealHeldWei(E6)).to.eq(0n); // tie-appeals 0-stake → empty bucket
+    expect(await contract.buyerCourtStakeWei(E6)).to.eq(0n); // court stake refunded
+
     // Every settlement is terminal now: no escrow holds amount/deterrence, all
     // court stakes drained. Only pending + feeStore remain.
     for (const eid of ledger.escrowIds) {
