@@ -32,6 +32,14 @@ library EscrowLib {
 
         uint96 buyerDisputeFee; // Slot 3: 12 bytes
         uint48 retrialDeadline; // Slot 3: + 6 = 18 bytes
+
+        // M22.3 (M-COVER): coverage committed to THIS escrow at buy time
+        // (`min(freeStake, snapshotCourtCost + snapshotDeterrence)` the buyer
+        // demanded; 0 for a floor-0 buyer who opted into shared coverage). The
+        // single per-escrow cap for all reputation credits (M6) and the
+        // settlement slash cap, snapshotted at buy so a post-buy `topUpStake`
+        // cannot inflate it.
+        uint128 reservedCoverageWei; // Slot 4: 16 bytes
     }
 
     // Master state struct stored by the main contract. The two reputation
@@ -82,7 +90,8 @@ library EscrowLib {
         address _arbitrator,
         uint64 _itemIdx,
         uint96 _amount,
-        uint48 _disputeWindow
+        uint48 _disputeWindow,
+        uint128 _reservedCoverageWei
     ) public returns (uint256) {
         uint256 escrowId = self.nextEscrowId++;
 
@@ -95,7 +104,8 @@ library EscrowLib {
             buyerDisputeFee: 0,
             retrialDeadline: 0,
             disputeDeadline: uint48(block.timestamp + _disputeWindow),
-            status: Status.AwaitingBuyerDecision
+            status: Status.AwaitingBuyerDecision,
+            reservedCoverageWei: _reservedCoverageWei
         });
 
         emit EscrowCreated(escrowId, _buyer, _seller, _itemIdx, _amount);
@@ -118,17 +128,18 @@ library EscrowLib {
         emit EscrowDisputed(_escrowId);
     }
 
-    // Buyer accepts the item early, bypassing the dispute window. `_capWei`
-    // is the per-listing perfect-trust cap supplied by `FHEListingsGate` —
-    // `min(listing.stakedWei, snapshotCourtCostWei + snapshotDeterrenceWei)`.
-    // Reputation gain on the success path is bounded by this cap so that
-    // over-staking does not farm extra reputation (spec §3.1.4).
+    // Buyer accepts the item early, bypassing the dispute window. M22.3 (M6):
+    // reputation on the success path is credited from `escrow.reservedCoverageWei`
+    // — the coverage the buyer reserved at buy time — instead of a live
+    // `_capWei(listing)` read. This is the buy-time snapshot, so a publisher
+    // can no longer `topUpStake` to the ceiling just before approval to farm
+    // reputation, and a floor-0 deal (`reservedCoverageWei == 0`) builds zero
+    // reputation (only genuinely at-risk capital earns trust; spec §2.1/§2.2).
     function approveDelivery(
         State storage self,
         uint256 _escrowId,
         address _caller,
-        uint8 rating,
-        uint128 _capWei
+        uint8 rating
     ) public {
         require(rating < 11, InvalidRating());
         Escrow storage escrow = self.escrows[_escrowId];
@@ -137,21 +148,23 @@ library EscrowLib {
 
         escrow.status = Status.Reviewed;
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
-        self.publisherStakeOnSuccess[escrow.seller] += _capWei;
+        self.publisherStakeOnSuccess[escrow.seller] += escrow.reservedCoverageWei;
 
         emit EscrowCompleted(_escrowId, escrow.buyer, rating);
         emit FundsQueued(escrow.seller, escrow.amount);
     }
 
-    // Seller claims funds after deadline passes without dispute.
-    function claimPassedDeadline(State storage self, uint256 _escrowId, uint128 _capWei) public {
+    // Seller claims funds after deadline passes without dispute. M22.3 (M6):
+    // success reputation credited from the buy-time `escrow.reservedCoverageWei`
+    // snapshot (see `approveDelivery`).
+    function claimPassedDeadline(State storage self, uint256 _escrowId) public {
         Escrow storage escrow = self.escrows[_escrowId];
         require(block.timestamp >= escrow.disputeDeadline, DisputeWindowStillOpen());
         require(escrow.status == Status.AwaitingBuyerDecision, InvalidState());
 
         escrow.status = Status.ChallengePeriodEnded;
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
-        self.publisherStakeOnSuccess[escrow.seller] += _capWei;
+        self.publisherStakeOnSuccess[escrow.seller] += escrow.reservedCoverageWei;
 
         emit EscrowCompleted(_escrowId, escrow.buyer, 255);
         emit FundsQueued(escrow.seller, escrow.amount);
@@ -192,14 +205,14 @@ library EscrowLib {
     // appeal window on a `AwaitingFinalization` escrow closes without an
     // appeal. Routes `escrow.amount` to the winner and flips the reputation
     // counter for the publisher (stake-on-success on seller-wins, stake-on-
-    // loss on buyer-wins). `_capWei` is the per-listing perfect-trust cap
-    // (`min(listing.stakedWei, snapshot total)`) so reputation contributions
-    // remain bounded per game-theory.md §"On the workings of trust value".
+    // loss on buyer-wins). M22.3 (M6): the reputation delta is the buy-time
+    // `escrow.reservedCoverageWei` snapshot, so appeal-driven growth of
+    // `listing.stakedWei` (or a post-buy `topUpStake`) cannot inflate the
+    // publisher's stakeOnLoss / stakeOnSuccess counter.
     function settleAtRuling(
         State storage self,
         uint256 _escrowId,
-        uint256 _ruling,
-        uint128 _capWei
+        uint256 _ruling
     ) public returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(escrow.status == Status.AwaitingFinalization, InvalidState());
@@ -212,9 +225,9 @@ library EscrowLib {
 
         self.pendingWithdrawals[_winner] += escrow.amount;
         if (buyerWon) {
-            self.publisherStakeOnLoss[escrow.seller] += _capWei;
+            self.publisherStakeOnLoss[escrow.seller] += escrow.reservedCoverageWei;
         } else {
-            self.publisherStakeOnSuccess[escrow.seller] += _capWei;
+            self.publisherStakeOnSuccess[escrow.seller] += escrow.reservedCoverageWei;
         }
         emit FundsQueued(_winner, escrow.amount);
         emit EscrowResolved(_escrowId, _winner);
@@ -236,10 +249,11 @@ library EscrowLib {
         escrow.status = Status.InDispute;
     }
 
+    // M22.3 (M6): seller success reputation credited from the buy-time
+    // `escrow.reservedCoverageWei` snapshot (see `approveDelivery`).
     function forceFinalize(
         State storage self,
-        uint256 _escrowId,
-        uint128 _capWei
+        uint256 _escrowId
     ) public returns (address buyer, address seller) {
         Escrow storage escrow = self.escrows[_escrowId];
         require(escrow.status == Status.AwaitingRetrial, InvalidState());
@@ -249,7 +263,7 @@ library EscrowLib {
         escrow.status = Status.DisputeEndedPublisherWon;
 
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
-        self.publisherStakeOnSuccess[escrow.seller] += _capWei;
+        self.publisherStakeOnSuccess[escrow.seller] += escrow.reservedCoverageWei;
 
         emit FundsQueued(escrow.seller, escrow.amount);
         emit EscrowResolved(_escrowId, escrow.seller);

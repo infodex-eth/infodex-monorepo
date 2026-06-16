@@ -164,9 +164,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         `listing.stakedWei` is shared across concurrent escrows on
     ///         N/Infinite-copy listings — each escrow needs its own
     ///         per-dispute slot that grows on every appeal regardless of
-    ///         which side filed it. `capAtRaiseWei` snapshots the per-listing
-    ///         perfect-trust cap at raise time so reputation contributions
-    ///         in `settleAtRuling` are stable across appeals.
+    ///         which side filed it.
+    ///
+    ///         M22.3 (M6): the raise-time perfect-trust cap snapshot
+    ///         (`capAtRaiseWei`) is retired — reputation now credits the
+    ///         buy-time `escrow.reservedCoverageWei` snapshot directly, so no
+    ///         separate raise-time mapping is needed.
     ///
     ///         M22.2a (H2): the publisher's *appeal-held* ETH (own appeal
     ///         top-ups + a buyer appellant's contingent contribution to the
@@ -179,13 +182,23 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         buyer-deposited ETH, per-escrow); this is its publisher mirror.
     mapping(uint256 escrowId => uint128) public publisherCourtStakeWei;
     mapping(uint256 escrowId => uint128) public buyerCourtStakeWei;
-    mapping(uint256 escrowId => uint128) public capAtRaiseWei;
     /// @notice M22.2a (H2): per-escrow publisher appeal ETH held (own appeal
     ///         top-ups + buyer-appellant contingents to the publisher side).
     ///         Mirror of `buyerCourtStakeWei`. Credited in `appeal`, drained in
     ///         `_applyContingentSettlement` / `executeAppealFallback`. Keeps
     ///         appeal funds out of the shared `listing.stakedWei` (spec §H2).
     mapping(uint256 escrowId => uint128) public publisherAppealHeldWei;
+
+    /// @notice M22.3 (M-COVER): per-listing aggregate of the coverage reserved
+    ///         to live escrows — `Σ escrow.reservedCoverageWei` over that
+    ///         listing's open escrows (spec §2.1). `buyListing` reserves the
+    ///         buyer's granted floor here and `_unlockStake` releases it on the
+    ///         terminal path. Invariant maintained everywhere:
+    ///         `reservedStakeWei[idx] ≤ listings[idx].stakedWei`, so the
+    ///         settlement slash cap can never draw a concurrent escrow's
+    ///         reserved base. NOT a solvency value-equation summand — it
+    ///         partitions existing staked ETH (spec §4 trap #3).
+    mapping(uint64 listingIdx => uint128) public reservedStakeWei;
 
     /// @notice Per-round appeal contributions. `ownTopUpWei` flows with the
     ///         appellant's stake (refunds with their side); `contingentTo-
@@ -279,6 +292,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     error PaymentFailed();
     error SenderAlreadyBoughtIt();
     error ListingIsSoldOut();
+    /// @notice M22.3 (M-COVER): `buyListing` slippage guard — the buyer's
+    ///         `minCoverageWei` floor exceeds the currently-grantable coverage
+    ///         (`min(freeStake, snapshotCourtCost + snapshotDeterrence)`).
+    error CoverageBelowFloor();
     error SenderDidntBuyIt();
     error AlreadyReleased();
     error FinalityNotSatisfied();
@@ -635,18 +652,6 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (wallet == address(0)) revert BurnerNotRegistered();
     }
 
-    /// @notice Per-listing perfect-trust cap used to bound the on-chain slash
-    ///         (in `rule`) and the reputation increment (passed to EscrowLib)
-    ///         per game-theory.md §"On the workings of trust value".
-    function _capWei(Listing storage listing) internal view returns (uint128) {
-        uint256 ceiling =
-            uint256(listing.snapshotCourtCostWei) + uint256(listing.snapshotDeterrenceWei);
-        if (uint256(listing.stakedWei) < ceiling) {
-            return listing.stakedWei;
-        }
-        return uint128(ceiling);
-    }
-
     /// @notice Add `msg.value` to the per-listing stake on an Active listing.
     ///         Callable by anyone — a top-up only raises the buyer-visible
     ///         guarantee (spec §3.2). Active-only per spec §7 Q1 (top-up on
@@ -698,7 +703,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
     }
 
-    function buyListing(uint64 listingIdx) external payable nonReentrant {
+    /// @param minCoverageWei M22.3 (M-COVER) buyer's demanded coverage floor —
+    ///        the seller-side capital a winning buyer is guaranteed to be able
+    ///        to draw on a dispute (`courtCost + deterrence` slash-worth). The
+    ///        reserve-or-revert guard below grants exactly this much, keyed on
+    ///        the listing (not the buyer), so it holds on the proxy-buy path
+    ///        (`escrow.buyer == proxy`). Pass `0` to opt into shared coverage
+    ///        (no reservation; builds zero reputation, spec §2.1/§2.2).
+    function buyListing(uint64 listingIdx, uint128 minCoverageWei) external payable nonReentrant {
         if (buyerToBlockNumberAtSale[listingIdx][msg.sender] != 0) revert SenderAlreadyBoughtIt();
 
         Listing memory listing = listings[listingIdx];
@@ -710,6 +722,23 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 costWei = uint256(listing.priceCentsUSD) * weiPerCent;
 
         if (msg.value < costWei) revert InsufficientFunds();
+
+        // M22.3 (M-COVER): reserve-or-revert slippage guard. The buyer's floor
+        // must be backed by currently-free base stake AND within the per-escrow
+        // slash-worth ceiling (snapshotCourtCost + snapshotDeterrence) — so the
+        // coverage the buyer saw off-chain is the coverage they get atomically,
+        // immune to a concurrent dispute draining the shared base first (the
+        // TOCTOU dilution this milestone closes). `freeStake` excludes the
+        // coverage already reserved to live escrows; the `min(…, ceiling)`
+        // inherently caps the demandable floor at one dispute's slash-worth,
+        // which keeps `reservedStakeWei ≤ stakedWei` after the reservation
+        // below. Reservation is keyed on `listingIdx`, so the guard holds
+        // regardless of caller (incl. proxy-buy, `escrow.buyer == proxy`).
+        uint256 coverageCeiling =
+            uint256(listing.snapshotCourtCostWei) + uint256(listing.snapshotDeterrenceWei);
+        uint256 freeStake = uint256(listing.stakedWei) - uint256(reservedStakeWei[listingIdx]);
+        uint256 grantable = freeStake < coverageCeiling ? freeStake : coverageCeiling;
+        if (grantable < uint256(minCoverageWei)) revert CoverageBelowFloor();
 
         buyerToBlockNumberAtSale[listingIdx][msg.sender] = uint64(block.number);
 
@@ -737,6 +766,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             listingReleasedTo[listingIdx][msg.sender] = true;
         }
 
+        // M22.3 (M-COVER): commit the granted coverage. `g == minCoverageWei`
+        // (the guard above proved it ≤ free base stake and ≤ one slash-worth),
+        // so `reservedStakeWei ≤ stakedWei` holds. The same value is snapshotted
+        // onto the escrow (`reservedCoverageWei`) for the settlement slash cap
+        // and the M6 reputation credit; `_unlockStake` releases it on settle.
+        reservedStakeWei[listingIdx] += minCoverageWei;
+
         // SR1: F_L_i = 0. The full price routes to escrow; platform revenue
         // is sourced solely from dispute deterrence. M16.1: the dispute-raise
         // window is deploy-configurable (production default 24h, game-theory.md
@@ -748,7 +784,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             address(arbitratorContract),
             listingIdx,
             costWei.toUint96(), // M22.0 (L2): revert on > uint96 max
-            uint48(disputeWindow)
+            uint48(disputeWindow),
+            minCoverageWei // M-COVER: escrow.reservedCoverageWei = granted floor
         );
         // M21.1: index the escrow for the per-buyer "my purchases" read and the
         // (listing, buyer) -> escrowId reload-restore read. Two O(1) SSTOREs.
@@ -801,13 +838,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // SR5: seed the court-stake bookkeeping with the snapshot. Both
         // sides start at `snapshotCourtCostWei` (publisher's portion came
         // from `listing.stakedWei` at create time; buyer's portion from the
-        // `msg.value` above). `capAtRaiseWei` freezes the per-listing
-        // perfect-trust cap so `settleAtRuling` reputation deltas survive
-        // any post-raise `topUpStake` or appeal-driven growth of
-        // `listing.stakedWei`.
+        // `msg.value` above). M22.3 (M6): no raise-time `capAtRaiseWei`
+        // snapshot any more — reputation deltas in `settleAtRuling` /
+        // `forceFinalize` read the buy-time `escrow.reservedCoverageWei`, which
+        // already survives any post-raise `topUpStake` or appeal-driven growth
+        // of `listing.stakedWei`.
         publisherCourtStakeWei[escrowId] = listing.snapshotCourtCostWei;
         buyerCourtStakeWei[escrowId] = listing.snapshotCourtCostWei;
-        capAtRaiseWei[escrowId] = _capWei(listing);
 
         uint256 disputeID = arbitratorContract.createDispute(2, extraData);
         disputeToEscrow[disputeID] = escrowId;
@@ -846,18 +883,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     }
 
     function approveDelivery(uint256 escrowId, uint8 rating) external {
-        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
-        Listing storage listing = listings[escrow.itemIdx];
-        uint128 cap = _capWei(listing);
-        escrowState.approveDelivery(escrowId, msg.sender, rating, cap);
+        // M22.3 (M6): the success reputation credit is read by EscrowLib from
+        // the buy-time `escrow.reservedCoverageWei` snapshot — no live cap arg.
+        escrowState.approveDelivery(escrowId, msg.sender, rating);
         _unlockStake(escrowId);
     }
 
     function claimPassedDeadline(uint256 escrowId) external {
-        EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
-        Listing storage listing = listings[escrow.itemIdx];
-        uint128 cap = _capWei(listing);
-        escrowState.claimPassedDeadline(escrowId, cap);
+        escrowState.claimPassedDeadline(escrowId);
         _unlockStake(escrowId);
     }
 
@@ -868,6 +901,20 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     function _unlockStake(uint256 escrowId) internal {
         EscrowLib.Escrow storage escrow = escrowState.escrows[escrowId];
         Listing storage listing = listings[escrow.itemIdx];
+
+        // M22.3 (M-COVER): single reservation-release site. Every terminator
+        // routes through `_unlockStake` exactly once — `approveDelivery`,
+        // `claimPassedDeadline`, `finalizeIfAppealWindowClosed`,
+        // `triggerDefaultFinalization`, and `executeAppealFallback` (BOTH the
+        // round-1 (H3/M22.2b) and round-2 fallback paths) — so freeing the
+        // per-escrow coverage here covers all of them for free. The escrow is
+        // still live (this is its terminalizing tx), so `reservedStakeWei`
+        // includes this escrow's `reservedCoverageWei`; the subtraction cannot
+        // underflow. floor-0 escrows subtract 0. On the last escrow of a Sold
+        // listing this drops `reservedStakeWei` to 0 just before the sold-out
+        // branch zeroes `stakedWei`, so the `stakedWei ≥ reservedStakeWei`
+        // closure holds (both → 0).
+        reservedStakeWei[escrow.itemIdx] -= escrow.reservedCoverageWei;
 
         if (listing.liveEscrowCount > 0) {
             listing.liveEscrowCount -= 1;
@@ -1021,11 +1068,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 disputeID = _disputeIdForEscrow(escrowId);
         uint256 ruling = arbitratorContract.currentRuling(disputeID);
 
-        // Transition status + route escrow.amount to the winner. Reputation
-        // delta uses the raise-time perfect-trust cap so appeal-driven
-        // growth of `listing.stakedWei` doesn't inflate the publisher's
-        // stakeOnLoss / stakeOnSuccess counter.
-        escrowState.settleAtRuling(escrowId, ruling, capAtRaiseWei[escrowId]);
+        // Transition status + route escrow.amount to the winner. M22.3 (M6):
+        // the reputation delta is read by EscrowLib from the buy-time
+        // `escrow.reservedCoverageWei` snapshot, so appeal-driven growth of
+        // `listing.stakedWei` doesn't inflate the publisher's stakeOnLoss /
+        // stakeOnSuccess counter.
+        escrowState.settleAtRuling(escrowId, ruling);
 
         (address[] memory majority, ) = IJurorCourt(address(arbitratorContract)).getJurorPayoutData(
             disputeID
@@ -1183,11 +1231,26 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             // dilution guard is unchanged).
             uint256 appealHeld = uint256(publisherAppealHeldWei[escrowId]);
             uint256 baseCourtCost = jurorPool - appealHeld;
-            uint256 fromStakeJurors =
-                baseCourtCost > uint256(listing.stakedWei) ? uint256(listing.stakedWei) : baseCourtCost;
-            uint256 stakeLeftAfterJurors = uint256(listing.stakedWei) - fromStakeJurors;
+            // M22.3 (M-COVER): cap the BASE draw at this escrow's own reserved
+            // coverage + whatever base is currently free — NOT the whole
+            // `listing.stakedWei`, part of which is reserved to concurrent
+            // escrows. `drawableBase = reservedCoverageWei + (stakedWei −
+            // reservedStakeWei) ≤ stakedWei`, so the `listing.stakedWei -=`
+            // below cannot underflow and `stakedWei ≥ reservedStakeWei` survives
+            // (after this escrow's reservation is released in `_unlockStake`).
+            // This LAYERS on the H2 base-only slash: only the base-backed
+            // snapshot+deterrence portion is capped; the per-escrow
+            // `publisherAppealHeldWei` bucket is always fully available and is
+            // never reserved (M22.2a carry-forward). Floor-0 buys
+            // (reservedCoverageWei == reservedStakeWei == 0) ⇒ drawableBase ==
+            // stakedWei, i.e. identical to the pre-M-COVER §3.1.5 clamp.
+            uint256 freeBase = uint256(listing.stakedWei) - uint256(reservedStakeWei[listingIdx]);
+            uint256 drawableBase =
+                uint256(escrowState.escrows[escrowId].reservedCoverageWei) + freeBase;
+            uint256 fromStakeJurors = baseCourtCost > drawableBase ? drawableBase : baseCourtCost;
+            uint256 drawableLeftAfterJurors = drawableBase - fromStakeJurors;
             uint256 fromStakePlatform =
-                stakeLeftAfterJurors > deterrenceWei ? deterrenceWei : stakeLeftAfterJurors;
+                drawableLeftAfterJurors > deterrenceWei ? deterrenceWei : drawableLeftAfterJurors;
             listing.stakedWei -= uint128(fromStakeJurors + fromStakePlatform);
             emit StakeSlashed(listingIdx, escrowId, fromStakeJurors + fromStakePlatform);
 
@@ -1317,7 +1380,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (_disputeAppealRound(_disputeIdForEscrow(escrowId)) != 0)
             revert DefaultFinalizationOnlyIfNoDispute();
 
-        escrowState.forceFinalize(escrowId, capAtRaiseWei[escrowId]);
+        // M22.3 (M6): seller success reputation read by EscrowLib from the
+        // buy-time `escrow.reservedCoverageWei` snapshot — no raise-time cap.
+        // (M7 will revisit whether a default-finalized no-majority verdict
+        // should credit success at all — out of scope here.)
+        escrowState.forceFinalize(escrowId);
 
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
 
@@ -1333,7 +1400,6 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // accounting reads.
         publisherCourtStakeWei[escrowId] = 0;
         buyerCourtStakeWei[escrowId] = 0;
-        capAtRaiseWei[escrowId] = 0;
 
         _unlockStake(escrowId);
         emit DefaultFinalized(escrowId);
