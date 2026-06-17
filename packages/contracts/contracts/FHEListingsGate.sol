@@ -200,6 +200,20 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         partitions existing staked ETH (spec §4 trap #3).
     mapping(uint64 listingIdx => uint128) public reservedStakeWei;
 
+    /// @notice M22.4 (M-REP): O(1) per-publisher aggregate of currently-locked
+    ///         stake — `Σ listing.stakedWei` over that publisher's listings.
+    ///         Maintained at EVERY `stakedWei` mutation (create, topUp, delist,
+    ///         sold-out refund, settlement slash, appeal-fallback zero), keyed by
+    ///         `listing.publisher` (= wallet, sealed by `_resolveWallet` at
+    ///         create). `getTrustValue` caps the displayed reputation term at
+    ///         `min(R_n, this)`: a publisher cannot display reputation they no
+    ///         longer back with slashable capital — kills the H1 farm-then-reclaim
+    ///         (reclaim → aggregate drops → trust drops) and fixes H4's multi-copy
+    ///         overstatement (a sold-out copy refunds its stake, uncovering its
+    ///         rep). NOT a solvency value-equation summand — a derived aggregate,
+    ///         asserted for consistency only (spec §4 trap #5).
+    mapping(address publisher => uint256) public publisherLockedStakeWei;
+
     /// @notice Per-round appeal contributions. `ownTopUpWei` flows with the
     ///         appellant's stake (refunds with their side); `contingentTo-
     ///         OpponentWei` sits in the opposing side and refunds to the
@@ -610,6 +624,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             })
         );
 
+        // M22.4 (M-REP): keep the O(1) locked-stake aggregate in sync.
+        publisherLockedStakeWei[wallet] += uint256(stakedAtCreate);
+
         uint64 pubIdx = publisherToIdx[wallet];
         publishers[pubIdx].listingsIdxs.push(listingIdx);
         // SR3 (STAKE_REDESIGN_SPEC.md §3.4): under-funded listings land in a
@@ -665,6 +682,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint128 stakeBefore = listing.stakedWei;
         uint128 stakeAfter = stakeBefore + msg.value.toUint128(); // M22.0 (L2)
         listing.stakedWei = stakeAfter;
+        // M22.4 (M-REP): aggregate tracks the stake delta (== msg.value).
+        publisherLockedStakeWei[listing.publisher] += uint256(stakeAfter - stakeBefore);
 
         uint256 threshold =
             uint256(listing.snapshotCourtCostWei) + uint256(listing.snapshotDeterrenceWei);
@@ -692,6 +711,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         uint128 stake = listing.stakedWei;
         listing.stakedWei = 0;
+        // M22.4 (M-REP): publisher reclaimed the stake — drop it from the
+        // aggregate so the reputation cap can no longer count it (H1).
+        publisherLockedStakeWei[listing.publisher] -= uint256(stake);
         listing.status = ListingStatus.Delisted;
         linkedListings.moveToDelisted(listingIdx);
         emit ListingDelisted(listingIdx);
@@ -928,6 +950,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             uint128 refunded = listing.stakedWei;
             escrowState.pendingWithdrawals[listing.publisher] += refunded;
             listing.stakedWei = 0;
+            // M22.4 (M-REP): sold-out residual refunded — drop it from the
+            // aggregate (the H1 full-refund site: rep it earned is now uncovered).
+            publisherLockedStakeWei[listing.publisher] -= uint256(refunded);
             emit StakeRefundedOnSoldOut(escrow.itemIdx, listing.publisher, refunded);
         }
     }
@@ -1157,6 +1182,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             uint256(buyerCourtStakeWei[escrowId]) + uint256(listing.snapshotDeterrenceWei);
         uint128 stake = listing.stakedWei;
         listing.stakedWei = 0;
+        // M22.4 (M-REP): base deterrence stake leaves the aggregate. The
+        // subsequent `_unlockStake` sold-out branch is a no-op (stakedWei == 0
+        // already), so there is no double-decrement.
+        publisherLockedStakeWei[listing.publisher] -= uint256(stake);
         uint128 appealResidual = publisherAppealHeldWei[escrowId];
         escrowState.pendingWithdrawals[escrow.seller] += uint256(stake) + uint256(appealResidual);
 
@@ -1251,8 +1280,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             uint256 drawableLeftAfterJurors = drawableBase - fromStakeJurors;
             uint256 fromStakePlatform =
                 drawableLeftAfterJurors > deterrenceWei ? deterrenceWei : drawableLeftAfterJurors;
-            listing.stakedWei -= uint128(fromStakeJurors + fromStakePlatform);
-            emit StakeSlashed(listingIdx, escrowId, fromStakeJurors + fromStakePlatform);
+            uint256 slashedBase = fromStakeJurors + fromStakePlatform;
+            listing.stakedWei -= uint128(slashedBase);
+            // M22.4 (M-REP): the slashed base leaves the aggregate.
+            publisherLockedStakeWei[listing.publisher] -= slashedBase;
+            emit StakeSlashed(listingIdx, escrowId, slashedBase);
 
             // Jurors paid the full jurorPool: fromStakeJurors (base) + appealHeld
             // (bucket) + buyerCourtCostGap (buyer prepaid). The gap is the
@@ -1380,18 +1412,25 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (_disputeAppealRound(_disputeIdForEscrow(escrowId)) != 0)
             revert DefaultFinalizationOnlyIfNoDispute();
 
-        // M22.3 (M6): seller success reputation read by EscrowLib from the
-        // buy-time `escrow.reservedCoverageWei` snapshot — no raise-time cap.
-        // (M7 will revisit whether a default-finalized no-majority verdict
-        // should credit success at all — out of scope here.)
+        // M22.4 (M7): `forceFinalize` queues the escrowed amount to the seller
+        // but credits ZERO success reputation — a no-majority verdict the buyer
+        // abandons is court indecision, not a clean settled deal.
         escrowState.forceFinalize(escrowId);
 
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
 
-        // Buyer abandoned the dispute (retrial / tie-appeal window expired
-        // with no further action) → entire buyerDisputeFee flows to platform.
-        // listing.stakedWei untouched. See game-theory.md.
-        escrowState.feeStoreBalanceWei += uint256(escrow.buyerDisputeFee);
+        // M22.4 (M7): split the abandoned `buyerDisputeFee` instead of routing
+        // it all to platform. Court indecision ≠ proven buyer fault, so refund
+        // the buyer's deterrence (wallet-only payout, SR1 — `escrow.buyer` is the
+        // wallet-direct B1 buyer) and credit the platform ONLY the courtCost.
+        // `triggerDefaultFinalization` runs at round 0 only (guard above), where
+        // `buyerDisputeFee == snapshotCourtCost + snapshotDeterrence`, so the
+        // split is exact and conserves the held fee. Jurors receive nothing
+        // (unchanged). listing.stakedWei untouched. See game-theory.md.
+        uint256 deterrence = uint256(listings[escrow.itemIdx].snapshotDeterrenceWei);
+        uint256 courtCost = uint256(escrow.buyerDisputeFee) - deterrence;
+        escrowState.pendingWithdrawals[escrow.buyer] += deterrence;
+        escrowState.feeStoreBalanceWei += courtCost;
 
         // Round-0 mappings shadow ETH held in escrow.buyerDisputeFee /
         // listing.stakedWei (no separately-held court-cost ETH at round 0).
@@ -1412,8 +1451,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 courtCostWei = uint256(listing.snapshotCourtCostWei);
         uint256 deterrenceWei = uint256(listing.snapshotDeterrenceWei);
 
-        // Per-listing stake (no publisher-wide pool).
-        uint256 stS = uint256(listing.stakedWei);
+        // M22.4 (M-REP): the liquid term measures only FREE (unreserved) base
+        // stake — coverage already committed to live escrows is not a fresh
+        // guarantee for the next buyer. M22.3 invariant `reservedStakeWei ≤
+        // stakedWei` holds at every settled point, so this cannot underflow.
+        uint256 freeStake = uint256(listing.stakedWei) - uint256(reservedStakeWei[listingIdx]);
 
         uint256 stakeOnSuccess = escrowState.publisherStakeOnSuccess[publisher];
         uint256 stakeOnLoss = escrowState.publisherStakeOnLoss[publisher];
@@ -1427,11 +1469,19 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             rn = stakeOnSuccess - 10 * stakeOnLoss;
         }
 
+        // M22.4 (M-REP): cap the displayed reputation at the slashable capital
+        // the publisher CURRENTLY locks across all their listings. You cannot
+        // display reputation you no longer back — kills the H1 farm-then-reclaim
+        // (reclaim → aggregate drops → rep drops) and fixes H4's multi-copy
+        // overstatement. `>` (not `>=`) so an exactly-backed `rn` is unchanged.
+        uint256 lockedStake = publisherLockedStakeWei[publisher];
+        if (rn > lockedStake) rn = lockedStake;
+
         uint256 liquidGuarantee;
         if (courtCostWei == 0) {
             liquidGuarantee = 10000;
         } else {
-            liquidGuarantee = (stS * 10000) / courtCostWei;
+            liquidGuarantee = (freeStake * 10000) / courtCostWei;
             if (liquidGuarantee > 10000) liquidGuarantee = 10000;
         }
 
@@ -1440,7 +1490,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (totalTarget == 0) {
             honestyGuarantee = 10000;
         } else {
-            honestyGuarantee = ((stS + rn) * 10000) / totalTarget;
+            honestyGuarantee = ((freeStake + rn) * 10000) / totalTarget;
             if (honestyGuarantee > 10000) honestyGuarantee = 10000;
         }
 

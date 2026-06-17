@@ -249,8 +249,16 @@ library EscrowLib {
         escrow.status = Status.InDispute;
     }
 
-    // M22.3 (M6): seller success reputation credited from the buy-time
-    // `escrow.reservedCoverageWei` snapshot (see `approveDelivery`).
+    // M22.4 (M7): a buyer-abandoned no-majority verdict is court indecision,
+    // NOT a finding against the buyer. The seller still receives the escrowed
+    // amount (their goods were delivered and the buyer walked away from the
+    // dispute), but it scores ZERO success reputation — `getTrustValue` must
+    // never read it as a clean settled deal. The buyer-fee split (deterrence
+    // refund vs platform courtCost) is handled by the caller
+    // (`triggerDefaultFinalization`). The success credit that previously lived
+    // here (`publisherStakeOnSuccess += reservedCoverageWei`) is intentionally
+    // dropped: jurors == platform could force a no-majority at will and farm
+    // the seller perfect-trust reputation off an abandoned dispute (grief).
     function forceFinalize(
         State storage self,
         uint256 _escrowId
@@ -263,7 +271,6 @@ library EscrowLib {
         escrow.status = Status.DisputeEndedPublisherWon;
 
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
-        self.publisherStakeOnSuccess[escrow.seller] += escrow.reservedCoverageWei;
 
         emit FundsQueued(escrow.seller, escrow.amount);
         emit EscrowResolved(_escrowId, escrow.seller);
