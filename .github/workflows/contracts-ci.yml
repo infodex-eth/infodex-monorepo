@@ -1,0 +1,115 @@
+name: contracts-ci
+
+# M22.6: the security-remediation track's CI gate. Runs on the contracts package
+# only (path-filtered). Fails on: a failing test, a contract over the EIP-170
+# size budget, coverage below the .solcover.js floor, or a high-severity Slither
+# finding.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/contracts/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/contracts-ci.yml"
+  pull_request:
+    paths:
+      - "packages/contracts/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/contracts-ci.yml"
+
+concurrency:
+  group: contracts-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# hardhat.config.ts hard-exits (process.exit(1)) when these are unset. CI never
+# touches the sepolia network or Etherscan — both are only read into the sepolia
+# network/etherscan config blocks, which no CI step exercises — so dummy values
+# are safe. The key is the canonical Hardhat test account #0 (valid format, zero
+# value, never funded).
+env:
+  SEPOLIA_PRIVATE_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+  ETHERSCAN_API_KEY: "ci-dummy"
+
+jobs:
+  test:
+    name: compile · test · size · coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+
+      # Runs typechain + the contractSizer.strict (runOnCompile) tripwire, which
+      # already fails the build on an EIP-170 breach.
+      - name: Compile
+        run: pnpm hardhat:compile
+
+      - name: Contracts test suite
+        run: pnpm --filter ./packages/contracts run test
+
+      # Explicit, separately-named EIP-170 budget gate (the M22.2c strict sizer).
+      - name: Contract size budget (EIP-170)
+        run: pnpm --filter ./packages/contracts run size
+
+      # solidity-coverage instruments the bytecode, which shifts the call-site
+      # offsets @fhevm/hardhat-plugin's EDR revert decoder is sensitive to, so a
+      # couple of tx-based revert assertions throw "Fhevm assertion failed" under
+      # coverage only — they pass in the un-instrumented "Contracts test suite"
+      # step above, which is the authoritative test-pass gate. The coverage
+      # *report* is still written, so tolerate this step's exit code and let the
+      # threshold gate below be the real coverage gate. (See milestone-feedback/
+      # M21.1.md: assert such reverts via .staticCall — but M22.6 ships no test
+      # diff, so the tolerance lives here, not in the suite.)
+      - name: Coverage
+        continue-on-error: true
+        run: pnpm --filter ./packages/contracts run coverage
+
+      # Authoritative coverage gate: fails if coverage-summary.json is missing
+      # (total coverage breakage) or any metric is below its .solcover.js floor.
+      - name: Coverage gate
+        run: pnpm --filter ./packages/contracts run coverage:check
+
+  slither:
+    name: slither static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+
+      # Produce hardhat build-info for Slither to consume (ignore-compile below).
+      - name: Compile
+        run: pnpm hardhat:compile
+
+      - name: Slither
+        uses: crytic/slither-action@v0.4.0
+        with:
+          target: packages/contracts
+          slither-config: packages/contracts/slither.config.json
+          ignore-compile: true
+          fail-on: high

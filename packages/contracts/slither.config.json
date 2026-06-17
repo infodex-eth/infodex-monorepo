@@ -1,0 +1,6 @@
+{
+  "filter_paths": "node_modules|mocks/|FHECounter.sol|BurnerTestHelpers.sol",
+  "exclude_informational": true,
+  "exclude_optimization": true,
+  "exclude_low": true
+}
