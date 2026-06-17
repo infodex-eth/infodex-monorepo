@@ -395,6 +395,27 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     }
   }
 
+  /// M22.4 (M-REP): consistency closure — `publisherLockedStakeWei[p] ==
+  /// Σ_listings(p) listing.stakedWei` after EVERY transition. Per spec §4 trap
+  /// #5 this is a CONSISTENCY assertion, NOT a value-equation summand: the
+  /// aggregate is derived from the same `stakedWei` already counted by the
+  /// `staked` term, so adding it would double-count. This is what catches a
+  /// MISSED Deliverable-2 mutation site — instrument five of six and the sixth
+  /// desyncs the aggregate here on the very next step. Sums per-publisher over
+  /// the TS-side listing-id array (every listing in this harness is alice's, but
+  /// the check groups by `listing.publisher` so it generalizes).
+  async function assertLockedStakeAggregate(): Promise<void> {
+    const expected = new Map<string, bigint>();
+    for (const lid of ledger.listingIds) {
+      const listing = await contract.listings(lid);
+      expected.set(listing.publisher, (expected.get(listing.publisher) ?? 0n) + listing.stakedWei);
+    }
+    for (const [publisher, sum] of expected) {
+      const onChain = await contract.publisherLockedStakeWei(publisher);
+      expect(onChain, `publisherLockedStakeWei == Σ stakedWei @ publisher ${publisher}`).to.eq(sum);
+    }
+  }
+
   /// Run `fn` (one state transition) then assert solvency. M22.2a extends the
   /// equation by changing ONLY this wrapper (extraTerms), not every call site:
   /// `Σ publisherAppealHeldWei` enters via extraTerms. M22.3 pushes the
@@ -406,7 +427,7 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       ledger,
       label,
       [await publisherAppealHeldSum()],
-      [assertReservationWithinStake],
+      [assertReservationWithinStake, assertLockedStakeAggregate],
     );
   }
 
@@ -468,10 +489,17 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
   }
 
   /// ROUND-0 ABANDON (`triggerDefaultFinalization`):
-  ///   feeStore += buyerDisputeFee   [:1252 — the whole abandoned fee → platform]
+  ///   M22.4 (M7): an abandoned no-majority verdict is court indecision, NOT a
+  ///   finding of buyer fault. The buyer's deterrence refunds to
+  ///   pendingWithdrawals[buyer] (so it shifts from the in-flight deterrence
+  ///   custodial term into the Σ pending term — net balance unchanged) and the
+  ///   platform keeps ONLY the courtCost. buyerDisputeFee == cc + dt at round 0,
+  ///   so courtCost = fee − deterrence. (Was `feeStore += buyerDisputeFee`.)
   async function mirrorAbandon(escrowId: bigint): Promise<void> {
-    const fee = (await contract.getEscrow(escrowId)).buyerDisputeFee;
-    ledger.feeStore += fee;
+    const escrow = await contract.getEscrow(escrowId);
+    const deterrence = (await contract.listings(escrow.itemIdx)).snapshotDeterrenceWei;
+    const courtCost = escrow.buyerDisputeFee - deterrence;
+    ledger.feeStore += courtCost;
   }
 
   async function listingOfEscrow(escrowId: bigint) {
@@ -583,9 +611,9 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     await step("E3: round-0 no-majority verdict (+24h)", async () => {
       await ruleNoMajority(await disputeIdOf(E3));
     });
-    await step("E3: abandon → triggerDefaultFinalization (fee → platform)", async () => {
+    await step("E3: abandon → triggerDefaultFinalization (courtCost → platform, deterrence → buyer)", async () => {
       await time.increase(TEST_WINDOWS.appealWindow + 10); // close the retrial window
-      await mirrorAbandon(E3); // feeStore += buyerDisputeFee (cc + dt)
+      await mirrorAbandon(E3); // M22.4 (M7): feeStore += courtCost (cc); deterrence (dt) → erin pending
       await contract.triggerDefaultFinalization(E3);
     });
 

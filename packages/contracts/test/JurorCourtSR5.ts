@@ -1148,7 +1148,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
     // ────────────────────────────────────────────────────────────────────
     // Test 1 — happy path
     // ────────────────────────────────────────────────────────────────────
-    it("Round-0 abandon (1-copy, no-majority): seller-wins default, fee to platform, sold-out refund", async () => {
+    it("Round-0 abandon (1-copy, no-majority): seller-wins default, courtCost to platform + deterrence refund, sold-out refund", async () => {
       await openDisputeOneCopy();
       await ruleNoMajority(0);
       await time.increase(24 * 60 * 60 + 10);
@@ -1160,18 +1160,20 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       await expect(dfTx).to.not.emit(contract, "Ruling");
 
       // Seller pending = escrow.amount (costWei) + listing.stakedWei refunded
-      // via _unlockStake sold-out branch.
+      // via _unlockStake sold-out branch (stake untouched on a seller-win).
       expect(await contract.getPendingBalance(signers.alice.address)).to.eq(costWei + stake);
-      // Buyer pending = 0 (forfeited C+D).
-      expect(await contract.getPendingBalance(signers.bob.address)).to.eq(0n);
+      // M22.4 (M7): the abandoned no-majority verdict is court indecision, not
+      // buyer fault — the buyer's deterrence (dt) refunds to pending (was 0).
+      expect(await contract.getPendingBalance(signers.bob.address)).to.eq(dt);
 
-      // Platform got buyer's C+D (= stake) — round-trip via ogWithdraw.
+      // M22.4 (M7): platform keeps ONLY the courtCost (cc), not the whole C+D —
+      // round-trip via ogWithdraw. (buyerDisputeFee = cc+dt = stake at round 0.)
       const ogBalBefore = await ethers.provider.getBalance(signers.deployer.address);
       const tx = await contract.connect(signers.deployer).ogWithdraw();
       const receipt = await tx.wait();
       const gas = receipt!.gasUsed * receipt!.gasPrice;
       const ogBalAfter = await ethers.provider.getBalance(signers.deployer.address);
-      expect(ogBalAfter).to.eq(ogBalBefore + stake - gas);
+      expect(ogBalAfter).to.eq(ogBalBefore + cc - gas);
 
       // Listing drained, escrow terminal.
       const listing = await contract.listings(0);
@@ -1298,10 +1300,17 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
     });
 
     // ────────────────────────────────────────────────────────────────────
-    // Test 7 — Bug 2 regression: cap consistency under post-raise top-up
+    // Test 7 — M22.4 (M7): a buyer-abandoned no-majority verdict credits ZERO
+    // reputation and refunds the buyer's deterrence (court indecision is not a
+    // finding of buyer fault). Supersedes the old "reputation uses buy-time
+    // reservedCoverageWei" assert: that test sourced rep FROM the abandonment
+    // path, which M7 now credits nothing — so the abandonment path can no
+    // longer demonstrate the M6 cap (that lives in FHEListingsGate §6.1 / the
+    // §M-COVER topUp test, both on the approveDelivery path).
     // ────────────────────────────────────────────────────────────────────
-    it("Reputation uses buy-time reservedCoverageWei, not live cap, after post-raise topUpStake", async () => {
-      // Under-staked at create: stake = cc only (< cc + dt → cap = cc).
+    it("M7: buyer-abandoned no-majority credits ZERO reputation and refunds the buyer's deterrence", async () => {
+      // Under-staked at create: stake = cc only (< cc + dt). Price-derived
+      // snapshots are still cc / dt, so buyerDisputeFee = cc + dt at raise.
       await makeListing({
         title: "SR5-US",
         priceCents,
@@ -1310,27 +1319,35 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         stake: cc,
         clearKey: 0xc0den,
       });
-      // M22.3 (M6): the buyer demands the full grantable floor = min(freeStake,
-      // cc+dt) = cc (stake = cc), snapshotting reservedCoverageWei = cc on the
-      // escrow AT BUY — earlier than the retired raise-time capAtRaiseWei.
+      // M22.4 (M-REP): create site keeps the aggregate in sync.
+      expect(await contract.publisherLockedStakeWei(signers.alice.address)).to.eq(cc);
+
       await contract.connect(signers.bob).buyListing(0n, cc, { value: costWei });
       await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
 
-      // reservedCoverageWei snapshots the small (under-staked) cap = cc at buy.
+      // reservedCoverageWei still snapshots the (under-staked) cap = cc at buy —
+      // but M7 means it is never credited on the abandonment path below.
       expect((await contract.getEscrow(0)).reservedCoverageWei).to.eq(cc);
 
       await ruleNoMajority(0); // AwaitingRetrial
 
-      // Top up well above ceiling so a live cap (which would cap at cc+dt)
-      // diverges from the buy-time reservedCoverageWei (= cc). If trigger were
-      // to use the live cap, publisherStakeOnSuccess would jump by cc+dt not cc.
+      // Post-raise top-up: bob raises the listing stake well past the ceiling.
+      // M22.4 (M-REP): topUp site keeps the aggregate in sync (cc → cc + 2dt).
+      // The abandonment still credits zero rep regardless of the bumped stake.
       await contract.connect(signers.bob).topUpStake(0n, { value: dt * 2n });
+      expect(await contract.publisherLockedStakeWei(signers.alice.address)).to.eq(cc + dt * 2n);
 
       await time.increase(24 * 60 * 60 + 10);
       await contract.triggerDefaultFinalization(0);
 
+      // M22.4 (M7): the platform keeps ONLY the courtCost; the buyer's
+      // deterrence refunds to pendingWithdrawals[buyer]. bob paid the dispute
+      // fee directly (wallet-direct B1 buyer), made no other claim, so his
+      // pending is exactly the refunded deterrence dt.
+      expect(await contract.getPendingBalance(signers.bob.address)).to.eq(dt);
+
       // Create a 2nd listing (B) for alice. Use $1000 price, half-staked so
-      // honestyB does NOT saturate at 10000 — keeps the rn delta visible.
+      // honestyB does NOT saturate at 10000 — keeps any rn contribution visible.
       const priceB = 1000_00n;
       const ccB = courtCostWeiFor(priceB);
       const dtB = deterrenceWeiFor(priceB);
@@ -1344,21 +1361,23 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         clearKey: 0xb00bn,
       });
 
-      // Expected trust under the M6 fix: rn = reservedCoverageWei = cc.
-      const expectedRn = cc;
+      // M22.4 (M7): the abandoned dispute credited ZERO success reputation, so
+      // rn = 0 and listing B's honesty term sees no boost.
+      const expectedRn = 0n;
       const liquidB = (stB * 10000n) / ccB;
       let honestyB = ((stB + expectedRn) * 10000n) / (ccB + dtB);
       if (honestyB > 10000n) honestyB = 10000n;
       const expectedTrust = liquidB / 2n + honestyB / 2n;
       expect(await contract.getTrustValue(1n)).to.eq(expectedTrust);
 
-      // Confirm the bug path would produce a DIFFERENT value (sanity check
-      // that the test is sensitive to the cap choice).
-      const bugRn = cc + dt;
-      let bugHonestyB = ((stB + bugRn) * 10000n) / (ccB + dtB);
-      if (bugHonestyB > 10000n) bugHonestyB = 10000n;
-      const bugTrust = liquidB / 2n + bugHonestyB / 2n;
-      expect(bugTrust).to.not.eq(expectedTrust);
+      // Pre-M7 the abandonment credited rn = reservedCoverageWei = cc, which
+      // would have lifted B's honesty term — confirm that value DIVERGES, so
+      // the test is sensitive to the dropped credit.
+      const preM7Rn = cc;
+      let preM7HonestyB = ((stB + preM7Rn) * 10000n) / (ccB + dtB);
+      if (preM7HonestyB > 10000n) preM7HonestyB = 10000n;
+      const preM7Trust = liquidB / 2n + preM7HonestyB / 2n;
+      expect(preM7Trust).to.not.eq(expectedTrust);
     });
 
     // ────────────────────────────────────────────────────────────────────

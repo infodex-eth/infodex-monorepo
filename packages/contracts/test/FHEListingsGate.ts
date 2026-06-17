@@ -553,12 +553,19 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       // Third sub-fixture: listing C at $100, deliberately over-staked.
       // Approve C; assert publisherStakeOnSuccess increment caps at
       // ceilingA, not the full overStake.
+      // M22.4 (M-REP): C is Infinite (not One-copy) so it does NOT sell out —
+      // its over-stake stays locked, keeping publisherLockedStakeWei high enough
+      // that the new reputation DISPLAY cap (min(R_n, publisherLockedStakeWei))
+      // does not bite here. This test targets the M6/M-COVER CREDIT cap
+      // (reservedCoverageWei = ceilingA at buy); the display cap that fires when
+      // a sold-out copy refunds its stake (H4) is covered by the dedicated
+      // M-REP farm-then-reclaim / H1 self-deal tests.
       const overStake = ceilingA + 10n ** 14n;
       const argsC = await makeArgs({
         title: ethers.encodeBytes32String("C"),
         priceCentsUSD: priceSmall,
-        copies: NumCopiesCategory.One,
-        numCopies: 1n,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
         clearKey: 0x33n,
       });
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, argsC, {
@@ -587,20 +594,59 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(trustBPostC).to.not.eq(wouldBeTrust);
     });
 
-    // Spec §6 case 2 (non-delist subset): stake-drain race is mechanically
-    // impossible (no withdrawStake), and the legacy self-delist branch is
-    // gone.
-    it("§6.2 (non-delist subset) — withdrawStake removed; self-buy is now a normal buy", async () => {
-      const priceCents = 10_00n;
-      // ABI sanity: depositStake / withdrawStake / publisherStake /
-      // publisherLockedStake / escrowLockedStake must NOT appear.
-      const removed = [
-        "depositStake",
-        "withdrawStake",
-        "publisherStake",
-        "publisherLockedStake",
-        "escrowLockedStake",
-      ];
+    // M22.4 (M-REP): getTrustValue's LIQUID term measures only FREE stake
+    // (stakedWei − reservedStakeWei). A still-live escrow that reserved coverage
+    // has committed that base to itself, so it must NOT also count as a fresh
+    // guarantee for the next buyer. No existing trust assert exercises a live
+    // reservation at the getTrustValue call — this is that case.
+    it("§M-REP — a live coverage reservation lowers the liquid trust term (freeStake), restored on settle", async () => {
+      const priceCents = 100_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const costWei = priceCents * WEI_PER_CENT;
+
+      // Full-staked listing → 100% trust before any buy.
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("Free"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0x5a1en,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      expect(await contract.getTrustValue(0n)).to.eq(10000n);
+
+      // Buyer reserves the FULL coverage (cc+dt); the escrow stays live, so the
+      // entire base is committed — freeStake = stakedWei − reservedStakeWei = 0.
+      // Liquid term collapses to 0 and there is no settled rep yet ⇒ trust 0.
+      await contract.connect(signers.bob).buyListing(0n, cc + dt, { value: costWei });
+      expect(await contract.reservedStakeWei(0n)).to.eq(cc + dt);
+      expect(await contract.getTrustValue(0n)).to.eq(0n);
+
+      // Settling releases the reservation (freeStake returns) and credits the
+      // sale's reputation, so trust recovers to 100%.
+      await contract.connect(signers.bob).approveDelivery(0, 10);
+      expect(await contract.reservedStakeWei(0n)).to.eq(0n);
+      expect(await contract.getTrustValue(0n)).to.eq(10000n);
+    });
+
+    // Spec §6 case 2 → H1 self-deal exploit (M22.4). The legacy self-delist
+    // branch is gone and the SR1 publisher-wide stake-pool API is removed; what
+    // remains exploitable pre-M-REP is the costless farm-then-reclaim: self-buy
+    // a One-copy listing, approve, and the sold-out refund returns the whole
+    // stake while the success reputation persists. M-REP neutralises it.
+    it("§6.2 → H1 self-deal: farm-then-reclaim (sold-out refund) builds NO unbacked reputation", async () => {
+      const priceCents = 100_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const costWei = priceCents * WEI_PER_CENT;
+
+      // ABI sanity: the SR1 publisher-wide stake-pool API stays removed.
+      // (M22.4 adds `publisherLockedStakeWei`, a DISTINCT per-publisher locked-
+      // stake aggregate — not the removed SR1 `publisherLockedStake` pool.)
+      const removed = ["depositStake", "withdrawStake", "publisherStake", "escrowLockedStake"];
       const fragmentNames = contract.interface.fragments
         .map((f) => ("name" in f ? (f.name as string) : null))
         .filter((n): n is string => n !== null);
@@ -608,30 +654,50 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         expect(fragmentNames.includes(r), `expected ${r} removed from ABI`).to.eq(false);
       }
 
-      // Self-buy: alice (the wallet) calls buyListing on her own listing.
-      // SR1 removed the auto-delist branch, so this is a normal purchase —
-      // listing moves to Sold (One-copy) with no msg.value echo refund.
-      const args = await makeArgs({
+      // Step 1 — farm: alice publishes a One-copy listing fully staked (cc+dt),
+      // self-buys it demanding full coverage (reservedCoverageWei = cc+dt), and
+      // approves her own delivery. The sole copy sells out, so `_unlockStake`'s
+      // sold-out branch refunds the ENTIRE stake back to alice (H1's full-refund
+      // site) while crediting publisherStakeOnSuccess += cc+dt. Net cost ≈ gas.
+      const farmArgs = await makeArgs({
         title: ethers.encodeBytes32String("Self"),
         priceCentsUSD: priceCents,
         copies: NumCopiesCategory.One,
         numCopies: 1n,
         clearKey: 0xa11n,
       });
-      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
-      const costWei = priceCents * WEI_PER_CENT;
-      await contract.connect(signers.alice).buyListing(0n, 0n, { value: costWei });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, farmArgs, {
+        value: cc + dt,
+      });
+      await contract.connect(signers.alice).buyListing(0n, cc + dt, { value: costWei });
+      await contract.connect(signers.alice).approveDelivery(0, 10);
 
-      const listing = await contract.listings(0n);
-      expect(listing.status).to.eq(ListingStatus.Sold);
-      expect(listing.liveEscrowCount).to.eq(1n);
+      // The stake came back and the aggregate fell to 0 (M22.4 mutation site).
+      expect((await contract.listings(0n)).stakedWei).to.eq(0n);
+      expect(await contract.publisherLockedStakeWei(signers.alice.address)).to.eq(0n);
 
-      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
-      const [sold] = await contract.getListings(SENTINEL_SOLD_IDX, 5, false);
-      const [delisted] = await contract.getListings(SENTINEL_DELISTED_IDX, 5, false);
-      expect(unsold.length).to.eq(0);
-      expect(sold.length).to.eq(1);
-      expect(delisted.length).to.eq(0);
+      // Step 2 — leverage: alice publishes a fresh ZERO-stake listing, hoping
+      // the farmed reputation makes it look trustworthy. Under M-REP the
+      // displayed reputation is capped at min(R_n, publisherLockedStakeWei) =
+      // min(cc+dt, 0) = 0, so the listing shows ZERO trust — no costless,
+      // unbacked reputation survives.
+      const leverageArgs = await makeArgs({
+        title: ethers.encodeBytes32String("Leverage"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0xa12n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, leverageArgs);
+      expect(await contract.getTrustValue(1n)).to.eq(0n);
+
+      // Regression: WITHOUT the cap the farmed rn = cc+dt saturates the honesty
+      // term, lifting a zero-stake listing to 50% trust on reclaimed capital.
+      let uncappedHonesty = ((cc + dt) * 10000n) / (cc + dt);
+      if (uncappedHonesty > 10000n) uncappedHonesty = 10000n;
+      const wouldBeTrust = uncappedHonesty / 2n; // = 5000
+      expect(wouldBeTrust).to.eq(5000n);
+      expect(await contract.getTrustValue(1n)).to.not.eq(wouldBeTrust);
     });
 
     // Spec §6 case 4: sold-out residual stake refunds to publisher.

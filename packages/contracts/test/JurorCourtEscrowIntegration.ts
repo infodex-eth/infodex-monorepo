@@ -206,7 +206,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       expect(trustValue).to.eq(10000n);
     });
 
-    it("Scenario 2: Veteran Publisher — reputation alone can hit 100% Trust", async () => {
+    it("Scenario 2 (M-REP): Veteran Publisher — reputation alone can NO LONGER hit 100% once the backing stake is reclaimed", async () => {
       const cc = courtCostWeiFor(priceCents);
       const dt = deterrenceWeiFor(priceCents);
       const ethSigners = await ethers.getSigners();
@@ -236,8 +236,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       }
 
       // R_n accrual: 10 * capWei = 10 * (cc + dt) per game-theory.md.
-      // Publisher-level reputation now far exceeds courtCost on a fresh
-      // zero-stake listing.
+      // Publisher-level reputation now far exceeds courtCost on a fresh listing.
       const args2 = await makeArgs({
         title: ethers.encodeBytes32String("Item2"),
         priceCentsUSD: priceCents,
@@ -246,15 +245,41 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
         numCopies: 0n,
         clearKey: 0x124n,
       });
-      // Stake = cc → liquidGuarantee already 100%. honestyGuarantee picks
-      // up the publisher-wide R_n boost; small extra stake pushes it past
-      // the cap.
+      // Listing 1 staked at cc → liquidGuarantee already 100%. While listing 0
+      // is still staked (cc+dt), publisherLockedStakeWei = (cc+dt)+cc easily
+      // backs R_n, so honesty saturates and trust reads a full 100% — the
+      // pre-reclaim baseline.
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args2, {
         value: cc,
       });
+      const trustBeforeReclaim = await contract.getTrustValue(1);
+      expect(trustBeforeReclaim).to.eq(10000n);
 
-      const trustValue = await contract.getTrustValue(1);
-      expect(trustValue).to.eq(10000n);
+      // M22.4 (M-REP / H1): the veteran now RECLAIMS the stake backing the
+      // reputation — delists listing 0 (refunds cc+dt to the proxy). With no
+      // live escrows the delist succeeds, and publisherLockedStakeWei collapses
+      // to just listing 1's cc. getTrustValue caps the displayed reputation at
+      // min(R_n, cc), so the honesty term can no longer saturate: trust drops
+      // BELOW 100%. (Pre-M-REP this still read 10000 — the H1/H4 overstatement.)
+      const delistData = contract.interface.encodeFunctionData("delistListing", [0n]);
+      await aliceProxy
+        .connect(signers.aliceBurner)
+        .executeBatch([{ to: await contract.getAddress(), value: 0n, data: delistData }]);
+
+      // publisherLockedStakeWei now == listing 1's stake only.
+      expect(await contract.publisherLockedStakeWei(signers.alice.address)).to.eq(cc);
+
+      // freeStake(1) = cc, rn capped to cc ⇒ honesty = (cc+cc)/(cc+dt) < 100%.
+      const cappedRn = cc; // R_n = 10*(cc+dt) >> cc, so the cap binds to cc
+      let honesty = ((cc + cappedRn) * 10000n) / (cc + dt);
+      if (honesty > 10000n) honesty = 10000n;
+      const expectedTrust = 10000n / 2n + honesty / 2n;
+
+      const trustAfterReclaim = await contract.getTrustValue(1);
+      expect(trustAfterReclaim).to.eq(expectedTrust);
+      // The sign-flip, by design: reputation alone no longer reaches 100%.
+      expect(trustAfterReclaim).to.be.lessThan(10000n);
+      expect(trustAfterReclaim).to.be.lessThan(trustBeforeReclaim);
     });
 
     it("Scenario 3: Reputation alone (50% Trust on a zero-stake listing)", async () => {
