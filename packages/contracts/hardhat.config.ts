@@ -57,7 +57,11 @@ const config: HardhatUserConfig = {
   // M22.2c: deployed-bytecode size is now a tracked, enforced budget. The
   // EIP-170 24576-byte breach in M22.2b was only caught when the deploy
   // reverted; `strict` turns that into a compile-time failure so the wall is
-  // hit loudly and early as the M22 track keeps adding gate code. `except`
+  // hit loudly and early as the M22 track keeps adding gate code. NOTE: the
+  // sizer prints TWO columns — `strict` enforces the LEFT *Deployed* column
+  // (EIP-170, 24576 B); read THAT for headroom, NOT the RIGHT *Initcode* column
+  // (EIP-3860, 49152 B). (M22.3's first feedback misread the 23.527 KiB initcode
+  // value as the deployed size and under-reported headroom by ~1.6 KiB.) `except`
   // drops the template/test-only artifacts from the report (none approach the
   // limit). Run a one-off report with `pnpm run size`.
   contractSizer: {
