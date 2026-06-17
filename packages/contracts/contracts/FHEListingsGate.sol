@@ -442,6 +442,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (escrowState.feeStoreBalanceWei == 0) revert FeeBalanceIs0();
         uint256 amount = escrowState.feeStoreBalanceWei;
         escrowState.feeStoreBalanceWei = 0;
+        // arbitrary-send-eth FP: pull-to-self (isOg, nonReentrant, CEI).
+        // slither-disable-next-line arbitrary-send-eth
         (bool refunded, ) = msg.sender.call{value: amount}("");
         if (!refunded) revert PaymentFailed();
     }
@@ -719,6 +721,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         emit ListingDelisted(listingIdx);
 
         if (stake > 0) {
+            // arbitrary-send-eth FP: pull-to-self (nonReentrant, CEI).
+            // slither-disable-next-line arbitrary-send-eth
             (bool refunded, ) = msg.sender.call{value: stake}("");
             if (!refunded) revert PaymentFailed();
             emit StakeRefundedOnDelist(listingIdx, listing.publisher, stake);
@@ -1499,6 +1503,8 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     function withdrawFromEscrow() external nonReentrant {
         uint256 amountToWithdraw = escrowState.processWithdrawal(msg.sender);
+        // arbitrary-send-eth FP: pull-to-self (nonReentrant, CEI).
+        // slither-disable-next-line arbitrary-send-eth
         (bool success, ) = msg.sender.call{value: amountToWithdraw}("");
         if (!success) revert PaymentFailed();
     }

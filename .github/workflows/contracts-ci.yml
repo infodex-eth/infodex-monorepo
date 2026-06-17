@@ -106,10 +106,33 @@ jobs:
       - name: Compile
         run: pnpm hardhat:compile
 
-      - name: Slither
-        uses: crytic/slither-action@v0.4.0
+      # Hardhat's npm import resolver rewrites a few dependency sources before
+      # compiling (e.g. @fhevm/solidity/config/ZamaConfig.sol: relative `../lib`
+      # imports -> bare `@fhevm/solidity/lib`), so the build-info AST no longer
+      # lines up byte-for-byte with the on-disk node_modules copy. Slither
+      # (--ignore-compile) reads offsets from the build-info but source text from
+      # disk, and aborts with "source code appears to be out of sync with the build
+      # artifacts" while *parsing* that file (so slither.config.json filter_paths,
+      # which only filters reported findings, cannot suppress it). Rewrite the
+      # affected on-disk sources to the exact compiled text. node_modules is an
+      # ephemeral per-job install, so overwriting the rewritten dep copies is safe.
+      - name: Sync sources to build-info (Slither prep)
+        working-directory: packages/contracts
+        run: node slitherSyncSources.cjs
+
+      - uses: actions/setup-python@v5
         with:
-          target: packages/contracts
-          slither-config: packages/contracts/slither.config.json
-          ignore-compile: true
-          fail-on: high
+          python-version: "3.11"
+
+      - name: Install Slither
+        run: pip install slither-analyzer==0.11.4
+
+      # Run in-job (not crytic/slither-action): Slither then shares this runner's
+      # node/pnpm and the freshly compiled artifacts, instead of the action's Docker
+      # container that has no node/npx and mis-resolves the pnpm-symlinked sources.
+      # Flags mirror the previous action inputs 1:1 — --ignore-compile (was
+      # ignore-compile: true), --config-file (was slither-config), --fail-high (was
+      # fail-on: high).
+      - name: Slither
+        working-directory: packages/contracts
+        run: slither . --ignore-compile --config-file slither.config.json --fail-high
