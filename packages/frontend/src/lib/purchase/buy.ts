@@ -60,7 +60,11 @@ export async function buyListing(
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,
     functionName: "buyListing",
-    args: [args.listingIdx],
+    // M22.3 added a `minCoverageWei` reserve-or-revert slippage floor. Pass 0 =
+    // shared coverage, byte-identical to pre-M-COVER behavior (no floor demanded,
+    // no CoverageBelowFloor revert). M22.7 owns the real UX: a buyer-chosen floor
+    // + surfacing CoverageBelowFloor as a slippage error.
+    args: [args.listingIdx, 0n],
     value: costWeiFor(args.priceCentsUSD),
     account: deps.walletAddr,
     chain: deps.walletChain,

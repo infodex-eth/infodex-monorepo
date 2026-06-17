@@ -3,7 +3,7 @@
   "chainId": "11155111",
   "contracts": {
     "BurnerProxy": {
-      "address": "0xBD4CaA5830ef12aAa53F5d84d8c04cE1A7A233bF",
+      "address": "0x6e7020104e23F80050721466d90497FFEcA9CC3E",
       "abi": [
         {
           "inputs": [
@@ -71,7 +71,7 @@
       ]
     },
     "BurnerProxyFactory": {
-      "address": "0x200d7C582AefbB0Fb62166cCEDae4c5cEdA7214F",
+      "address": "0x28c07e21cbF70eDdd3f50DE00d7b2da2209b0530",
       "abi": [
         {
           "inputs": [],
@@ -138,7 +138,7 @@
       ]
     },
     "BurnerRegistry": {
-      "address": "0x08ef3f006FbD7F95f623aED5bEd4705746DE7992",
+      "address": "0x57EB53662620AbADD0F83960A8590Ca03ff8A8a0",
       "abi": [
         {
           "inputs": [],
@@ -392,8 +392,196 @@
         }
       ]
     },
+    "DoublyLinkedListingsLib": {
+      "address": "0x1A94D1677C4767d1ee908329D5dc369BA1a3c05A",
+      "abi": [
+        {
+          "inputs": [],
+          "name": "ListingNodeAlreadyExists",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "ListingNodeHasntBeenInserted",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "ListingNodeIdxOOB",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "ListingNodeWrongList",
+          "type": "error"
+        }
+      ]
+    },
+    "EscrowLib": {
+      "address": "0xFcda6b52bA1f0867932e4dFAee578CbA30e77168",
+      "abi": [
+        {
+          "inputs": [],
+          "name": "DisputeWindowClosed",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "DisputeWindowStillOpen",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidRating",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidState",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidWinner",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "NoFundsToWithdraw",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "NotDisputed",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "OnlyArbitrator",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "OnlyBuyer",
+          "type": "error"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": true,
+              "internalType": "uint256",
+              "name": "escrowId",
+              "type": "uint256"
+            },
+            {
+              "indexed": true,
+              "internalType": "address",
+              "name": "buyer",
+              "type": "address"
+            },
+            {
+              "indexed": false,
+              "internalType": "uint8",
+              "name": "rating",
+              "type": "uint8"
+            }
+          ],
+          "name": "EscrowCompleted",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": true,
+              "internalType": "uint256",
+              "name": "escrowId",
+              "type": "uint256"
+            },
+            {
+              "indexed": true,
+              "internalType": "address",
+              "name": "buyer",
+              "type": "address"
+            },
+            {
+              "indexed": true,
+              "internalType": "address",
+              "name": "seller",
+              "type": "address"
+            },
+            {
+              "indexed": false,
+              "internalType": "uint64",
+              "name": "itemIdx",
+              "type": "uint64"
+            },
+            {
+              "indexed": false,
+              "internalType": "uint96",
+              "name": "amount",
+              "type": "uint96"
+            }
+          ],
+          "name": "EscrowCreated",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": true,
+              "internalType": "uint256",
+              "name": "escrowId",
+              "type": "uint256"
+            }
+          ],
+          "name": "EscrowDisputed",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": true,
+              "internalType": "uint256",
+              "name": "escrowId",
+              "type": "uint256"
+            },
+            {
+              "indexed": false,
+              "internalType": "address",
+              "name": "winner",
+              "type": "address"
+            }
+          ],
+          "name": "EscrowResolved",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": true,
+              "internalType": "address",
+              "name": "user",
+              "type": "address"
+            },
+            {
+              "indexed": false,
+              "internalType": "uint256",
+              "name": "amount",
+              "type": "uint256"
+            }
+          ],
+          "name": "FundsQueued",
+          "type": "event"
+        }
+      ]
+    },
     "FHEListingsGate": {
-      "address": "0x6F9676772a361f7a6C5190910746a4265D945059",
+      "address": "0x0Fa522B3E05d376d650BE4768857C33dD78ac02F",
       "abi": [
         {
           "inputs": [
@@ -447,6 +635,11 @@
           "type": "error"
         },
         {
+          "inputs": [],
+          "name": "ArbitratorAlreadySet",
+          "type": "error"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint64",
@@ -491,17 +684,17 @@
         },
         {
           "inputs": [],
+          "name": "CoverageBelowFloor",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "DefaultFinalizationOnlyIfNoDispute",
           "type": "error"
         },
         {
           "inputs": [],
-          "name": "DisputeWindowClosed",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "DisputeWindowStillOpen",
+          "name": "EthPriceOutOfBounds",
           "type": "error"
         },
         {
@@ -531,6 +724,11 @@
         },
         {
           "inputs": [],
+          "name": "InvalidArbitrator",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "InvalidBurnerRegistry",
           "type": "error"
         },
@@ -541,47 +739,12 @@
         },
         {
           "inputs": [],
-          "name": "InvalidRating",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "InvalidState",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "InvalidWinner",
-          "type": "error"
-        },
-        {
-          "inputs": [],
           "name": "ListingIsSoldOut",
           "type": "error"
         },
         {
           "inputs": [],
-          "name": "ListingNodeAlreadyExists",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "ListingNodeHasntBeenInserted",
-          "type": "error"
-        },
-        {
-          "inputs": [],
           "name": "ListingNodeIdxOOB",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "ListingNodeWrongList",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "NoFundsToWithdraw",
           "type": "error"
         },
         {
@@ -601,11 +764,6 @@
         },
         {
           "inputs": [],
-          "name": "NotDisputed",
-          "type": "error"
-        },
-        {
-          "inputs": [],
           "name": "NotInAppealableState",
           "type": "error"
         },
@@ -617,16 +775,6 @@
         {
           "inputs": [],
           "name": "NotPublisher",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "OnlyArbitrator",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "OnlyBuyer",
           "type": "error"
         },
         {
@@ -652,6 +800,22 @@
         {
           "inputs": [],
           "name": "RegistryAlreadySet",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint8",
+              "name": "bits",
+              "type": "uint8"
+            },
+            {
+              "internalType": "uint256",
+              "name": "value",
+              "type": "uint256"
+            }
+          ],
+          "name": "SafeCastOverflowedUintDowncast",
           "type": "error"
         },
         {
@@ -784,100 +948,6 @@
           "inputs": [
             {
               "indexed": true,
-              "internalType": "uint256",
-              "name": "escrowId",
-              "type": "uint256"
-            },
-            {
-              "indexed": true,
-              "internalType": "address",
-              "name": "buyer",
-              "type": "address"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "rating",
-              "type": "uint8"
-            }
-          ],
-          "name": "EscrowCompleted",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "uint256",
-              "name": "escrowId",
-              "type": "uint256"
-            },
-            {
-              "indexed": true,
-              "internalType": "address",
-              "name": "buyer",
-              "type": "address"
-            },
-            {
-              "indexed": true,
-              "internalType": "address",
-              "name": "seller",
-              "type": "address"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint64",
-              "name": "itemIdx",
-              "type": "uint64"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint96",
-              "name": "amount",
-              "type": "uint96"
-            }
-          ],
-          "name": "EscrowCreated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "uint256",
-              "name": "escrowId",
-              "type": "uint256"
-            }
-          ],
-          "name": "EscrowDisputed",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "uint256",
-              "name": "escrowId",
-              "type": "uint256"
-            },
-            {
-              "indexed": false,
-              "internalType": "address",
-              "name": "winner",
-              "type": "address"
-            }
-          ],
-          "name": "EscrowResolved",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
               "internalType": "contract IArbitrator",
               "name": "_arbitrator",
               "type": "address"
@@ -921,25 +991,6 @@
             }
           ],
           "name": "FallbackSettled",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "address",
-              "name": "user",
-              "type": "address"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint256",
-              "name": "amount",
-              "type": "uint256"
-            }
-          ],
-          "name": "FundsQueued",
           "type": "event"
         },
         {
@@ -1340,6 +1391,11 @@
               "internalType": "uint64",
               "name": "listingIdx",
               "type": "uint64"
+            },
+            {
+              "internalType": "uint128",
+              "name": "minCoverageWei",
+              "type": "uint128"
             }
           ],
           "name": "buyListing",
@@ -1409,25 +1465,6 @@
               "internalType": "uint64",
               "name": "",
               "type": "uint64"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint256",
-              "name": "escrowId",
-              "type": "uint256"
-            }
-          ],
-          "name": "capAtRaiseWei",
-          "outputs": [
-            {
-              "internalType": "uint128",
-              "name": "",
-              "type": "uint128"
             }
           ],
           "stateMutability": "view",
@@ -1724,6 +1761,11 @@
                   "internalType": "uint48",
                   "name": "retrialDeadline",
                   "type": "uint48"
+                },
+                {
+                  "internalType": "uint128",
+                  "name": "reservedCoverageWei",
+                  "type": "uint128"
                 }
               ],
               "internalType": "struct EscrowLib.Escrow",
@@ -2148,12 +2190,50 @@
               "type": "uint256"
             }
           ],
+          "name": "publisherAppealHeldWei",
+          "outputs": [
+            {
+              "internalType": "uint128",
+              "name": "",
+              "type": "uint128"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "escrowId",
+              "type": "uint256"
+            }
+          ],
           "name": "publisherCourtStakeWei",
           "outputs": [
             {
               "internalType": "uint128",
               "name": "",
               "type": "uint128"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "publisher",
+              "type": "address"
+            }
+          ],
+          "name": "publisherLockedStakeWei",
+          "outputs": [
+            {
+              "internalType": "uint256",
+              "name": "",
+              "type": "uint256"
             }
           ],
           "stateMutability": "view",
@@ -2175,6 +2255,25 @@
           "name": "raiseDispute",
           "outputs": [],
           "stateMutability": "payable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint64",
+              "name": "listingIdx",
+              "type": "uint64"
+            }
+          ],
+          "name": "reservedStakeWei",
+          "outputs": [
+            {
+              "internalType": "uint128",
+              "name": "",
+              "type": "uint128"
+            }
+          ],
+          "stateMutability": "view",
           "type": "function"
         },
         {
@@ -2320,7 +2419,7 @@
       ]
     },
     "JurorCourt": {
-      "address": "0x5Ae07b3C3508893920D1430Bae4fDa1174382Ef2",
+      "address": "0xB43c855DEAE30106A14A11A63939A2B480545D0d",
       "abi": [
         {
           "inputs": [
@@ -2959,11 +3058,6 @@
             {
               "internalType": "uint256",
               "name": "finalRuling",
-              "type": "uint256"
-            },
-            {
-              "internalType": "uint256",
-              "name": "numJurors",
               "type": "uint256"
             },
             {
