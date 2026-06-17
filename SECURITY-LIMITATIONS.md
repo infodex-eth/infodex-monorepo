@@ -1,0 +1,90 @@
+# Security limitations — InfoDEX v1
+
+This document discloses, honestly and up front, the security limitations that ship with **v1** of the
+InfoDEX marketplace. It is the public-facing companion to the internal
+`SECURITY_REMEDIATION_SPEC.md` (internal); the three limitations below are
+**known, accepted, and scheduled for removal** in later versions.
+
+The remediation track (M22) hardened the contract's _money_ paths — per-escrow coverage reservation,
+reputation honesty, locked-fund fixes, and a global solvency invariant. What follows is what v1 does
+**not** yet guarantee. None of these break the wallet-only-payout or solvency invariants; they are
+trust / decentralization / privacy limitations, disclosed so buyers and sellers can self-select.
+
+## 1. Verdicts are fully centralized (M2)
+
+The v1 court runs a single **fast-lane** tier whose voter set is exactly `{admin, ai1, ai2}` — the
+platform admin plus two automated AI oracles, **all admin-controlled** — deciding every dispute by a
+2-of-3 quorum. There is no independent, staked juror pool in v1 (the Medium / Large tiers and the
+token-based juror pool arrive in v2 / M19).
+
+**What "trustless finalization" does and does not cover.** M16.0 made dispute _finalization_
+permissionless: once the votes are in (or the vote window closes), anyone can mark the ballots
+publicly-decryptable and submit the KMS-signed tally to `finalize` (`FHE.checkSignatures`), which
+applies the 2-of-3 quorum and executes the ruling — no trusted decryptor, no admin-gated
+`executeRuling`. But this secures only the **tally**, not the **votes**. The three votes themselves
+still come entirely from admin-controlled keys, so **the platform decides every verdict**. Trustless
+finalization removes the platform's ability to _miscount_ an honest vote set; it does not remove the
+platform's ability to _cast_ the votes.
+
+**Mitigation / roadmap.** v2's reputation-and-stake-weighted juror pool (M19), plus juror slashing
+(M17, M18), replace the AI/admin voters on the Medium and Large tiers with independent,
+economically-accountable jurors. The fast-lane remains in v2 only as a cheap / quick option.
+
+## 2. Permanent juror FHE ACL + jurors are the platform (M5)
+
+To rule on a dispute, a v1 juror is granted `FHE.allow` on the disputed listing's encrypted content
+key so it can inspect the goods. That decryption ACL is **permanent** — it is never revoked after the
+dispute closes. Combined with §1 (the jurors **are** the platform), this means:
+
+> The platform can buy + dispute any listing through a sock-puppet buyer for **~free** (the court
+> cost, deterrence, and juror rewards all cycle back to the platform, which is buyer, juror, and
+> fee-recipient at once), and thereby obtain **perpetual decryption** of that listing's content.
+
+In other words, listing content is **not** confidential from the platform operator in v1. The FHE
+layer protects content from _other buyers and the public_, not from the operator who controls the
+juror keys.
+
+**Mitigation / roadmap.** Revocable, dispute-scoped juror ACLs and an independent juror pool (M19)
+remove the "jurors == platform" identity that makes the sock-puppet attack ~free. Until then, do not
+publish content you are unwilling to disclose to the platform operator.
+
+## 3. Deferred reputation exposure-netting residual (ship-gate)
+
+v1's reputation model (M-REP, M22.4) binds a publisher's _displayed_ reputation to **currently-locked,
+slashable capital**: `getTrustValue` uses `freeStake = stakedWei - reservedStakeWei` for the liquid
+term and caps the reputation term at `min(R_n, publisherLockedStakeWei)`. The **hard** guarantee —
+each buyer's per-escrow `reservedCoverageWei`, reserved at buy time and never silently diluted by a
+later concurrent buyer (M-COVER, M22.3) — is **always honest**.
+
+The **residual** is the _soft_ cross-listing signal. Without per-publisher **exposure-netting**,
+stake locked on listing X still vouches (as a reputation soft-signal) for listing Y, even though a
+scam on Y slashes **Y's** stake, not X's. A publisher can therefore spread one pool of conviction
+across many listings such that the aggregate _displayed_ trust overstates the per-listing slashable
+backing — but only on the soft reputation signal, **never** on the hard per-escrow reservation a
+buyer actually locks in at buy.
+
+> **This disclosure is the hard ship-gate for the v1 redeploy (M22.6).** See
+> `SECURITY_REMEDIATION_SPEC.md` (internal) §2.2.
+
+**Mitigation / roadmap.** Per-publisher exposure-netting at **M19** nets locked stake against
+outstanding exposure so the soft signal can no longer overstate per-listing backing. Until then,
+buyers who need a hard guarantee should rely on the per-escrow coverage they reserve at buy
+(`minCoverageWei`), which is exact and un-dilutable.
+
+## What v1 _does_ guarantee
+
+For balance, the properties the remediation track **does** lock down (see
+`SECURITY_REMEDIATION_SPEC.md` (internal) and the working-invariants in
+`LISTING_FLOW_ROADMAP.md` (internal)):
+
+- **Wallet-only payouts** — every value-emitting path terminates at `pendingWithdrawals[wallet]` (or
+  the single documented `delistListing` refund), never a proxy / burner address.
+- **Per-escrow coverage reservation** — a buyer's reserved coverage is snapshotted at buy and cannot
+  be silently diluted by a later concurrent buyer (M-COVER).
+- **Reputation honesty** — displayed reputation never exceeds currently-locked slashable stake;
+  farmed-then-reclaimed reputation collapses (M-REP).
+- **No party-to-party transfers in disputes** — the winner recovers only their own stake / fee;
+  juror and platform amounts do not depend on which side won (incentive neutrality). A buyer-abandoned
+  no-majority refunds the buyer's deterrence and lets the platform keep only the court cost (M7).
+- **Global solvency invariant** — the contract's ETH ledger is conserved across every settlement path
+  (the M22.1 harness).
