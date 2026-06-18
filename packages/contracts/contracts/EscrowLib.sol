@@ -42,6 +42,19 @@ library EscrowLib {
         uint128 reservedCoverageWei; // Slot 4: 16 bytes
     }
 
+    // M23.0: per-listing average-rating accumulator. A *soft, supplementary*
+    // trust signal (game-theory.md §"On the workings of trust value"), entirely
+    // distinct from the hard coverage / `getTrustValue` metric. Accumulated only
+    // on the RATED success path (`approveDelivery`); auto-settled deals (the 255
+    // sentinel in `claimPassedDeadline`) and disputed sales contribute nothing.
+    // Both fields are `uint128` so `{sum, count}` pack into one slot; `rating`
+    // is bounded `< 11` by `InvalidRating`, so neither can realistically
+    // overflow. The displayed average is `sum / count`, computed off-chain.
+    struct RatingAgg {
+        uint128 sum;
+        uint128 count;
+    }
+
     // Master state struct stored by the main contract. The two reputation
     // mappings track per-publisher stake-on-success / stake-on-loss under the
     // SR1 stake-based reputation model (see STAKE_REDESIGN_SPEC.md §3.1.4 and
@@ -53,6 +66,10 @@ library EscrowLib {
         mapping(address => uint256) pendingWithdrawals;
         mapping(address => uint256) publisherStakeOnSuccess;
         mapping(address => uint256) publisherStakeOnLoss;
+        // M23.0: per-listing average-rating accumulator, keyed by listing index
+        // (`escrow.itemIdx`). Appended as the FINAL member so every existing
+        // member keeps its storage slot. See `RatingAgg` + `approveDelivery`.
+        mapping(uint64 => RatingAgg) listingRatings;
     }
 
     // --- Events ---
@@ -149,6 +166,15 @@ library EscrowLib {
         escrow.status = Status.Reviewed;
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
         self.publisherStakeOnSuccess[escrow.seller] += escrow.reservedCoverageWei;
+
+        // M23.0: accumulate the buyer's rating into the per-listing average
+        // (RATED success path ONLY — `claimPassedDeadline`'s 255 sentinel and
+        // disputed sales are intentionally excluded, so `count` is the number of
+        // genuine 0–10 ratings). `rating` is `< 11` by the guard above, so these
+        // `uint128` accumulators cannot realistically overflow.
+        RatingAgg storage agg = self.listingRatings[escrow.itemIdx];
+        agg.sum += rating;
+        agg.count += 1;
 
         emit EscrowCompleted(_escrowId, escrow.buyer, rating);
         emit FundsQueued(escrow.seller, escrow.amount);

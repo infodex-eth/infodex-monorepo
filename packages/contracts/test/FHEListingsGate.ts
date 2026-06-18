@@ -2417,4 +2417,85 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(liquidB / 2n + bugHonestyB / 2n).to.not.eq(expectedTrust);
     });
   });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // M23.0 — per-listing average-rating aggregate. A soft, supplementary trust
+  // signal (game-theory.md §"On the workings of trust value"), accumulated ONLY
+  // on the rated success path (`EscrowLib.approveDelivery`). `getListingRating`
+  // returns the running `(sum, count)` keyed by listing index; the average is
+  // `sum / count` off-chain. The auto-settle 255 sentinel
+  // (`claimPassedDeadline`) and disputed sales contribute nothing.
+  // ─────────────────────────────────────────────────────────────────────────
+  describe("M23.0 — average-rating aggregate", () => {
+    const priceCents = 10_00n;
+    const costWei = priceCents * WEI_PER_CENT;
+    const cc = courtCostWeiFor(priceCents);
+    const dt = deterrenceWeiFor(priceCents);
+
+    /// Publish an Infinite listing as alice with one slash-worth banked so the
+    /// floor-0 buys below always succeed. The listing is index 0; every escrow's
+    /// `itemIdx` is 0, so all ratings key into `getListingRating(0n)`.
+    async function publishInfinite(clearKey: bigint) {
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("RT"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+    }
+
+    it("approve accumulates: two buyers rating 8 + 10 → getListingRating == (18, 2)", async () => {
+      await publishInfinite(0x2300n);
+
+      // Both buyers floor-0 the same listing (itemIdx 0 for every escrow).
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei }); // escrow 0
+      await contract.connect(signers.charlie).buyListing(0n, 0n, { value: costWei }); // escrow 1
+
+      // Nothing rated yet.
+      const pre = await contract.getListingRating(0n);
+      expect(pre.sum).to.eq(0n);
+      expect(pre.count).to.eq(0n);
+
+      await contract.connect(signers.bob).approveDelivery(0, 8);
+      await contract.connect(signers.charlie).approveDelivery(1, 10);
+
+      const agg = await contract.getListingRating(0n);
+      expect(agg.sum).to.eq(18n); // 8 + 10
+      expect(agg.count).to.eq(2n);
+    });
+
+    it("auto-settle EXCLUDED: claimPassedDeadline (255 sentinel) does not accumulate → (rating, 1)", async () => {
+      await publishInfinite(0x2301n);
+
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei }); // escrow 0
+      await contract.connect(signers.charlie).buyListing(0n, 0n, { value: costWei }); // escrow 1
+
+      // bob rates within the window → one genuine rating.
+      await contract.connect(signers.bob).approveDelivery(0, 9);
+
+      // charlie never rates; the dispute window closes and the seller auto-claims
+      // escrow 1 → EscrowCompleted(255), which MUST NOT touch listingRatings.
+      await time.increase(TEST_WINDOWS.disputeWindow + 10);
+      await contract.connect(signers.alice).claimPassedDeadline(1);
+
+      const agg = await contract.getListingRating(0n);
+      expect(agg.sum).to.eq(9n);
+      expect(agg.count).to.eq(1n); // the auto-settled escrow added nothing — NOT 2
+    });
+
+    it("a 0 rating still counts: getListingRating == (0, 1) — distinct from the 255 sentinel", async () => {
+      await publishInfinite(0x2302n);
+
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei }); // escrow 0
+      await contract.connect(signers.bob).approveDelivery(0, 0);
+
+      const agg = await contract.getListingRating(0n);
+      expect(agg.sum).to.eq(0n);
+      expect(agg.count).to.eq(1n); // a genuine 0 increments count (≠ the 255 no-rating sentinel)
+    });
+  });
 });

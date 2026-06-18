@@ -1509,6 +1509,25 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         return (liquidGuarantee / 2) + (honestyGuarantee / 2);
     }
 
+    /// @notice M23.0: the per-listing average-rating aggregate — a soft,
+    ///         supplementary trust signal (game-theory.md §"On the workings of
+    ///         trust value"), distinct from the hard `getTrustValue` coverage
+    ///         metric. Accumulated only on the RATED success path
+    ///         (`EscrowLib.approveDelivery`); auto-settled deals (the 255
+    ///         sentinel) and disputed sales contribute nothing, so `count` is
+    ///         the number of genuine 0–10 ratings. The frontend renders
+    ///         `sum / count`. Reads the delegatecall-linked `escrowState` slot
+    ///         directly, exactly as `getTrustValue` reads `publisherStakeOnSuccess`.
+    /// @param listingIdx the listing index (== `escrow.itemIdx`).
+    /// @return sum   the running sum of all 0–10 ratings on this listing.
+    /// @return count the number of rated, approved deals on this listing.
+    function getListingRating(
+        uint64 listingIdx
+    ) external view returns (uint256 sum, uint256 count) {
+        EscrowLib.RatingAgg storage agg = escrowState.listingRatings[listingIdx];
+        return (agg.sum, agg.count);
+    }
+
     function withdrawFromEscrow() external nonReentrant {
         uint256 amountToWithdraw = escrowState.processWithdrawal(msg.sender);
         // arbitrary-send-eth FP: pull-to-self (nonReentrant, CEI).
