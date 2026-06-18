@@ -1527,10 +1527,17 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     });
 
     it("Non-OG cannot call ogWithdraw", async () => {
-      await expect(contract.connect(signers.alice).ogWithdraw()).to.be.revertedWithCustomError(
-        contract,
-        "NotOg",
-      );
+      // Asserted via staticCall (eth_call), not a tx: under coverage
+      // instrumentation the shifted bytecode offsets tip this inlined-`isOg`
+      // NotOg revert into @fhevm/hardhat-plugin@0.4.2's undecodable zone, so a tx
+      // assert crashes the coverage run ("Fhevm assertion failed", FhevmProvider-
+      // Extender._handleEthSendTransaction) even though it passes un-instrumented.
+      // eth_call isn't intercepted by the plugin, so it decodes NotOg normally —
+      // this lets the coverage CI step drop continue-on-error (M22.8). Semantics
+      // preserved (the modifier reverts first); Sepolia decodes from the ABI.
+      await expect(
+        contract.connect(signers.alice).ogWithdraw.staticCall(),
+      ).to.be.revertedWithCustomError(contract, "NotOg");
     });
 
     it("Buyer cannot buy the same listing twice", async () => {

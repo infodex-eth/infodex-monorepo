@@ -66,17 +66,15 @@ jobs:
       - name: Contract size budget (EIP-170)
         run: pnpm --filter ./packages/contracts run size
 
-      # solidity-coverage instruments the bytecode, which shifts the call-site
-      # offsets @fhevm/hardhat-plugin's EDR revert decoder is sensitive to, so a
-      # couple of tx-based revert assertions throw "Fhevm assertion failed" under
-      # coverage only — they pass in the un-instrumented "Contracts test suite"
-      # step above, which is the authoritative test-pass gate. The coverage
-      # *report* is still written, so tolerate this step's exit code and let the
-      # threshold gate below be the real coverage gate. (See milestone-feedback/
-      # M21.1.md: assert such reverts via .staticCall — but M22.6 ships no test
-      # diff, so the tolerance lives here, not in the suite.)
+      # solidity-coverage instruments the bytecode, shifting the call-site offsets
+      # @fhevm/hardhat-plugin's EDR revert decoder is sensitive to. M22.8 converted
+      # the one tx-based revert assertion that tipped into the undecodable zone
+      # under coverage (ogWithdraw → NotOg, test/FHEListingsGate.ts) to a
+      # `.staticCall` assert — eth_call isn't intercepted by the plugin's broken tx
+      # handler, so coverage now runs clean. This step therefore gates on its own
+      # exit code (continue-on-error dropped); the threshold gate below is the
+      # coverage floor.
       - name: Coverage
-        continue-on-error: true
         run: pnpm --filter ./packages/contracts run coverage
 
       # Authoritative coverage gate: fails if coverage-summary.json is missing
