@@ -71,6 +71,20 @@ outstanding exposure so the soft signal can no longer overstate per-listing back
 buyers who need a hard guarantee should rely on the per-escrow coverage they reserve at buy
 (`minCoverageWei`), which is exact and un-dilutable.
 
+## 4. Jurors are not slashed in v1 (L3, L4)
+
+v1 has **no on-chain juror slashing**. Two review findings capture this: non-participating and
+minority jurors are not penalised (**L3**), and a buyer-abandoned dispute pays jurors nothing
+(**L4**). Both are **inert in v1**: the court is `{admin, ai1, ai2}` (§1) — platform bots that
+always vote — and `castVote` posts no juror stake, so there is no independent juror to penalise and
+nothing staked to slash. (Since M7, a buyer-abandoned no-majority refunds the buyer's deterrence and
+the platform keeps only the court cost — see below.) These are not open v1 risks; they become live
+gaps only once jurors are independent and staked.
+
+**Mitigation / roadmap.** The token-based juror pool (**M19**) introduces staked, independent
+jurors; non-participant slashing (**M17**) and minority slashing (**M18**) then have real stake to
+act on.
+
 ## What v1 _does_ guarantee
 
 For balance, the properties the remediation track **does** lock down (see
