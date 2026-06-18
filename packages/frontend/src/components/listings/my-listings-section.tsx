@@ -12,6 +12,12 @@
 // All write paths require `featuresFor(chainId).fheWritesEnabled` AND a
 // derived burner. Below those gates the section renders an inline
 // explainer (mirroring `BurnerGate`'s copy).
+//
+// M22.7.4 adds the publisher dispute surface: for each listing with live
+// escrows it enumerates the listing's escrows (the bounded `CopyPurchased`
+// scan — there is no per-listing escrow getter) and mounts the role-aware
+// `DisputeRowActions` for each active dispute, so a publisher can submit
+// evidence (wallet-direct) and appeal a BuyerWins majority (burner-routed).
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
@@ -50,11 +56,18 @@ import {
   type UploadPhase,
 } from "@/lib/publish";
 import { useWeiPerCent } from "@/lib/eth-price";
+import {
+  ESCROW_STATUS,
+  findListingEscrows,
+  type ListingEscrow,
+} from "@/lib/purchase";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
+import { DisputeRowActions } from "../court/dispute-row-actions";
 import { PrivateFilePicker } from "../publish/private-file-picker";
 import { DeriveBurnerButton } from "../wallet/derive-burner-button";
+import { FundingSplit } from "../wallet/funding-split";
 import { Link } from "wouter-preact";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
@@ -71,6 +84,29 @@ const SENTINELS: ReadonlyArray<{ idx: bigint; kind: OwnedRow["sentinel"] }> = [
   { idx: 0n, kind: "unsold" },
   { idx: 3n, kind: "under-staked" },
 ];
+
+/** The escrow statuses with a LIVE dispute the publisher can act on (mirrors the
+ *  buyer's `disputeActive`). Terminal `DisputeEnded*` are excluded — their
+ *  outcome is conveyed by the listing's `liveEscrowCount` (which decrements on
+ *  settlement) and live-polling court state for settled escrows doesn't scale. */
+const DISPUTE_ACTIVE_STATUSES: ReadonlySet<number> = new Set([
+  ESCROW_STATUS.InDispute,
+  ESCROW_STATUS.AwaitingRetrial,
+  ESCROW_STATUS.AwaitingFinalization,
+]);
+
+/** Current UNIX time in seconds, ticking on `intervalMs`. Pure client clock that
+ *  drives the per-dispute appeal/finalize window gates + countdown without any
+ *  RPC (mirrors `purchased-listings-section.tsx`). Scoped to `ListingDisputes`
+ *  so the stake-management rows don't re-render every second. */
+function useNow(intervalMs = 1000): number {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
 
 export function MyListingsSection() {
   const { chain } = useChain();
@@ -147,7 +183,17 @@ export function MyListingsSection() {
 
   return (
     <section>
-      <h4 class="m-0 mb-2">Your listings</h4>
+      <div class="flex items-center justify-between gap-2 mb-2">
+        <h4 class="m-0">Your listings</h4>
+        <button
+          type="button"
+          class="btn btn-sm"
+          onClick={() => setRefreshNonce((n) => n + 1)}
+          disabled={loading}
+        >
+          {loading ? <span class="loading loading-spinner loading-xs" /> : "Refresh"}
+        </button>
+      </div>
       {!features.fheWritesEnabled && (
         <div class="alert alert-warning text-sm mb-2">
           <span>
@@ -175,6 +221,7 @@ export function MyListingsSection() {
             key={row.listingIdx}
             row={row}
             writesReady={writesReady}
+            refreshNonce={refreshNonce}
             getDeps={() =>
               burner && wallet && address && proxyAddr
                 ? {
@@ -199,11 +246,20 @@ export function MyListingsSection() {
 interface OwnedListingRowProps {
   readonly row: OwnedRow;
   readonly writesReady: boolean;
+  /** Bumped by the section Refresh / a completed stake action — re-scans this
+   *  listing's disputes and re-reads each mounted court row in place. */
+  readonly refreshNonce: number;
   readonly getDeps: () => StakeOpDeps | null;
   readonly onActionDone: () => void;
 }
 
-function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListingRowProps) {
+function OwnedListingRow({
+  row,
+  writesReady,
+  refreshNonce,
+  getDeps,
+  onActionDone,
+}: OwnedListingRowProps) {
   const { listingIdx, listing, sentinel } = row;
   const title = hexToString(listing.title).replace(/\0/g, "") || "Untitled";
 
@@ -455,6 +511,84 @@ function OwnedListingRow({ row, writesReady, getDeps, onActionDone }: OwnedListi
           setPending={(p) => setPending(p)}
         />
       )}
+      {/* Only listings with a live (unsettled) escrow can carry an active
+          dispute, so the bounded CopyPurchased scan is skipped otherwise. */}
+      {listing.liveEscrowCount > 0 && (
+        <ListingDisputes listingIdx={listingIdx} listing={listing} refreshNonce={refreshNonce} />
+      )}
+    </div>
+  );
+}
+
+interface ListingDisputesProps {
+  readonly listingIdx: ListingIdx;
+  readonly listing: ListingData;
+  readonly refreshNonce: number;
+}
+
+/** The publisher dispute surface for one listing (M22.7.4). Enumerates the
+ *  listing's escrows via the bounded `CopyPurchased` scan (`findListingEscrows`
+ *  — there is no per-listing escrow getter), keeps the ones with an active
+ *  dispute, and mounts the role-aware `DisputeRowActions` for each. Self-gates on
+ *  Sepolia (`fheWritesEnabled`) — disputes can't be raised or acted on elsewhere
+ *  — and renders nothing when the listing has no active dispute. The
+ *  `DisputeRowActions` each derive `isSeller` and offer only the seller-permitted
+ *  actions (evidence wallet-direct; appeal on a BuyerWins majority). */
+function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesProps) {
+  const { chain } = useChain();
+  const publicClient = useViem();
+  const features = featuresFor(chain.id);
+  const now = useNow();
+
+  const [escrows, setEscrows] = useState<readonly ListingEscrow[]>([]);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    if (!features.fheWritesEnabled) {
+      setEscrows([]);
+      return;
+    }
+    let cancelled = false;
+    setError(false);
+    (async () => {
+      try {
+        const found = await findListingEscrows(listingIdx, { publicClient, chainId: chain.id });
+        if (!cancelled) {
+          setEscrows(found.filter((e) => DISPUTE_ACTIVE_STATUSES.has(Number(e.escrow.status))));
+        }
+      } catch (err) {
+        console.error("ListingDisputes: read failed", err);
+        if (!cancelled) setError(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [listingIdx, publicClient, chain.id, features.fheWritesEnabled, refreshNonce]);
+
+  if (!features.fheWritesEnabled) return null;
+  if (escrows.length === 0) {
+    return error ? (
+      <p class="text-xs text-error m-0">Couldn't load dispute status for this listing.</p>
+    ) : null;
+  }
+
+  return (
+    <div class="border-t border-base-content/15 pt-2 mt-1 flex flex-col gap-2">
+      <h6 class="m-0 text-sm font-semibold">Disputes on this listing ({escrows.length})</h6>
+      <p class="text-xs text-base-content/60 m-0">
+        Submitting evidence is a direct wallet action; appealing a buyer-win verdict routes through
+        your burner proxy — keep the burner funded.
+      </p>
+      <FundingSplit />
+      {escrows.map((e) => (
+        <DisputeRowActions
+          key={e.escrowId.toString()}
+          row={{ listingIdx, escrowId: e.escrowId, escrow: e.escrow, listing }}
+          now={now}
+          refreshNonce={refreshNonce}
+        />
+      ))}
     </div>
   );
 }

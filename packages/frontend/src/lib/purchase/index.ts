@@ -33,6 +33,9 @@ export type { EscrowData, ApproveDeliveryArgs, MyPurchase } from "./escrow";
 export { findMyPurchases } from "./purchases";
 export type { MyPurchaseRow } from "./purchases";
 
+export { findListingEscrows } from "./listing-escrows";
+export type { ListingEscrow } from "./listing-escrows";
+
 export { usePurchaseFlow } from "./use-purchase-flow";
 export type { BuyerPhase, UsePurchaseFlow, CoverageInfo } from "./use-purchase-flow";
 
