@@ -18,6 +18,10 @@ interface Props {
   onInput: (next: string) => void;
   /** Listing price in cents — drives the suggested-stake default. */
   priceCentsUSD: bigint;
+  /** Live `weiPerCent` (`weiPerCentFrom(ethPriceUsd8Dec())`), or null while the
+   *  on-chain price read is in flight. The suggestion must track the live price
+   *  the contract will snapshot at create time. */
+  weiPerCent: bigint | null;
   /** True once the user has accepted the suggested default; used so we
    *  don't trample manual edits on every keystroke. */
   onUseSuggestion: () => void;
@@ -39,24 +43,28 @@ export function StakeInput({
   value,
   onInput,
   priceCentsUSD,
+  weiPerCent,
   onUseSuggestion,
   error,
 }: Props) {
   const recommendedWei = useMemo(
-    () => suggestedStakeWei(priceCentsUSD),
-    [priceCentsUSD],
+    () => (weiPerCent !== null ? suggestedStakeWei(priceCentsUSD, weiPerCent) : null),
+    [priceCentsUSD, weiPerCent]
   );
-  const recommendedEth = useMemo(() => formatEther(recommendedWei), [recommendedWei]);
+  const recommendedEth = useMemo(
+    () => (recommendedWei !== null ? formatEther(recommendedWei) : null),
+    [recommendedWei]
+  );
 
   const parsedWei = useMemo(() => tryParseWei(value), [value]);
-  const underStaked = parsedWei !== null && parsedWei < recommendedWei;
+  const underStaked = parsedWei !== null && recommendedWei !== null && parsedWei < recommendedWei;
 
   return (
     <div class="form-control w-full">
       <div class="label">
         <span class="label-text">Stake (ETH)</span>
         <span class="label-text-alt text-base-content/60">
-          recommended {recommendedEth} ETH (covers snapshot court cost + deterrence)
+          recommended {recommendedEth ?? "…"} ETH (covers snapshot court cost + deterrence)
         </span>
       </div>
       <label class={`input input-bordered flex items-center gap-2${error ? " input-error" : ""}`}>
@@ -67,14 +75,10 @@ export function StakeInput({
           data-testid="stake-input"
           value={value}
           onInput={(e) => onInput((e.target as HTMLInputElement).value)}
-          placeholder={recommendedEth}
+          placeholder={recommendedEth ?? ""}
         />
         <span class="text-base-content/60">ETH</span>
-        <button
-          type="button"
-          class="btn btn-xs btn-ghost"
-          onClick={onUseSuggestion}
-        >
+        <button type="button" class="btn btn-xs btn-ghost" onClick={onUseSuggestion}>
           Use suggested
         </button>
       </label>
@@ -87,8 +91,8 @@ export function StakeInput({
         <div class="alert alert-warning mt-2 text-sm">
           <span>
             This listing is under-staked — it will be posted to the low-trust feed and may not be
-            shown to buyers paginating the default feed. Click <em>Use suggested</em> to fully
-            cover the snapshot court cost + deterrence.
+            shown to buyers paginating the default feed. Click <em>Use suggested</em> to fully cover
+            the snapshot court cost + deterrence.
           </span>
         </div>
       )}

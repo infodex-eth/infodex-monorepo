@@ -13,6 +13,7 @@ import type { PublicClient, ReadContractReturnType } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
 import { featuresFor } from "@/lib/chain-config";
+import { useWeiPerCent } from "@/lib/eth-price";
 import { recoverPrivateFile } from "@/lib/publish";
 import type { FheSignTypedDataFn, RecoverPrivatePhase } from "@/lib/publish";
 import { useChain } from "@/components/providers/chain-provider";
@@ -58,6 +59,22 @@ export interface UsePurchaseFlowArgs {
   readonly listingIdx: bigint;
 }
 
+/** The seller capital backing this listing's copies (M-COVER, §2.1). There is
+ *  no on-chain `freeStake` getter — `freeStakeWei` is derived from
+ *  `listing.stakedWei − reservedStakeWei(idx)`; `grantableWei` is the largest
+ *  coverage floor a buyer can demand and still get
+ *  (`min(freeStake, snapshotCourtCost + snapshotDeterrence)`). */
+export interface CoverageInfo {
+  /** Σ `reservedCoverageWei` over this listing's live escrows. */
+  readonly reservedStakeWei: bigint;
+  /** `stakedWei − reservedStakeWei` — currently unreserved seller stake. */
+  readonly freeStakeWei: bigint;
+  /** `snapshotCourtCostWei + snapshotDeterrenceWei` — one dispute's slash-worth. */
+  readonly slashWorthWei: bigint;
+  /** `min(freeStakeWei, slashWorthWei)` — max grantable coverage floor right now. */
+  readonly grantableWei: bigint;
+}
+
 export interface UsePurchaseFlow {
   readonly phase: BuyerPhase;
   /** Connected + on a chain that can buy (Sepolia). */
@@ -68,7 +85,19 @@ export interface UsePurchaseFlow {
   readonly restoring: boolean;
   /** Blocks left in the Safe/Hard finality wait, or null outside that phase. */
   readonly blocksRemaining: bigint | null;
-  buy(): Promise<void>;
+  /** Live `weiPerCent` for the price quote, or null while the on-chain
+   *  `ethPriceUsd8Dec` read is in flight / failed. */
+  readonly weiPerCent: bigint | null;
+  /** Reserved/free seller-stake split backing this listing, or null while the
+   *  read is in flight / unavailable on this chain. */
+  readonly coverage: CoverageInfo | null;
+  /** The coverage snapshotted to THIS buyer's own escrow
+   *  (`reservedCoverageWei` from `getEscrow`) once they hold a copy; `0n` =
+   *  shared coverage. Null when there's no owned escrow yet / read in flight. */
+  readonly escrowReservedCoverageWei: bigint | null;
+  /** Buy a copy. `minCoverageWei` is the demanded coverage floor (default `0n`
+   *  = shared coverage, byte-identical to the pre-M-COVER flow). */
+  buy(minCoverageWei?: bigint): Promise<void>;
   grantAccess(): Promise<void>;
   receive(): Promise<void>;
   approve(rating: number): Promise<void>;
@@ -106,6 +135,9 @@ function friendlyBuyerError(err: unknown): string {
   if (/InsufficientFunds/i.test(msg)) {
     return "Your wallet doesn't have enough ETH to cover the price.";
   }
+  if (/CoverageBelowFloor/i.test(msg)) {
+    return "The dedicated coverage you asked for exceeds what's currently free on this listing — lower the coverage floor or choose shared coverage, then try again.";
+  }
   if (/ListingIsSoldOut/i.test(msg)) {
     return "This listing just sold out.";
   }
@@ -123,9 +155,12 @@ export function usePurchaseFlow({ listing, listingIdx }: UsePurchaseFlowArgs): U
   const { wallet, address } = useWallet();
   const { chain } = useChain();
   const features = featuresFor(chain.id);
+  const { weiPerCent } = useWeiPerCent();
 
   const [phase, setPhase] = useState<BuyerPhase>({ kind: "idle" });
   const [restoring, setRestoring] = useState(false);
+  const [coverage, setCoverage] = useState<CoverageInfo | null>(null);
+  const [escrowReservedCoverageWei, setEscrowReservedCoverageWei] = useState<bigint | null>(null);
 
   // Latest phase for callbacks/async without re-binding them on every change.
   const phaseRef = useRef<BuyerPhase>(phase);
@@ -213,6 +248,68 @@ export function usePurchaseFlow({ listing, listingIdx }: UsePurchaseFlowArgs): U
     };
   }, [chain.id, address, features.fheWritesEnabled, listingIdx, strategy]);
 
+  // Coverage split (M-COVER, §2.1). Reads the per-listing `reservedStakeWei`
+  // aggregate getter and derives `freeStake = stakedWei − reservedStakeWei` +
+  // the grantable floor `min(freeStake, snapshotCourtCost + snapshotDeterrence)`
+  // — there is no on-chain `freeStake` getter. Bounded single read; informational
+  // (a failure on a chain without the gate just hides the split). Re-reads when
+  // the listing's stake snapshot or chain changes.
+  useEffect(() => {
+    let cancelled = false;
+    setCoverage(null);
+    (async () => {
+      try {
+        const reserved = (await (client as unknown as PublicClient).readContract({
+          address: FHEListingsGate.address,
+          abi: FHEListingsGate.abi,
+          functionName: "reservedStakeWei",
+          args: [listingIdx],
+        })) as bigint;
+        if (cancelled) return;
+        const freeStakeWei = listing.stakedWei > reserved ? listing.stakedWei - reserved : 0n;
+        const slashWorthWei = listing.snapshotCourtCostWei + listing.snapshotDeterrenceWei;
+        const grantableWei = freeStakeWei < slashWorthWei ? freeStakeWei : slashWorthWei;
+        setCoverage({ reservedStakeWei: reserved, freeStakeWei, slashWorthWei, grantableWei });
+      } catch (err) {
+        if (!cancelled) console.warn("coverage read failed:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    client,
+    chain.id,
+    listingIdx,
+    listing.stakedWei,
+    listing.snapshotCourtCostWei,
+    listing.snapshotDeterrenceWei,
+  ]);
+
+  // Per-escrow coverage backing THIS buyer's copy (M-COVER, §2.1): the
+  // `reservedCoverageWei` snapshotted to their escrow at buy (`0n` = shared).
+  // Read once per owned escrow so the panel can show what specifically backs
+  // the buyer, distinct from the listing-wide free/reserved split above.
+  const ownedEscrowId = "escrowId" in phase ? phase.escrowId : null;
+  useEffect(() => {
+    let cancelled = false;
+    setEscrowReservedCoverageWei(null);
+    if (ownedEscrowId === null) return;
+    const deps = getDepsRef.current();
+    if (!deps) return;
+    (async () => {
+      try {
+        const escrow = await readEscrow(ownedEscrowId, deps);
+        if (!cancelled) setEscrowReservedCoverageWei(escrow.reservedCoverageWei);
+      } catch (err) {
+        if (!cancelled) console.warn("escrow coverage read failed:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ownedEscrowId]);
+
   // Finality block-watch — mounted only while waiting. Re-checks `p.kind` inside
   // the updater so it never clobbers a phase the user advanced between ticks.
   useEffect(() => {
@@ -238,32 +335,52 @@ export function usePurchaseFlow({ listing, listingIdx }: UsePurchaseFlowArgs): U
     return unwatch;
   }, [phase.kind, client]);
 
-  const buy = useCallback(async () => {
-    const deps = getDeps();
-    if (!deps) {
-      setPhase({ kind: "error", message: "Connect a wallet to buy.", recover: { kind: "idle" } });
-      return;
-    }
-    setPhase({ kind: "buying" });
-    try {
-      const { escrowId, purchaseBlock } = await buyListing(
-        { listingIdx, priceCentsUSD: listing.priceCentsUSD },
-        deps
-      );
-      if (isImmediateAccess(strategy)) {
-        setPhase({ kind: "readyToReceive", escrowId });
+  const buy = useCallback(
+    async (minCoverageWei: bigint = 0n) => {
+      const deps = getDeps();
+      if (!deps) {
+        setPhase({ kind: "error", message: "Connect a wallet to buy.", recover: { kind: "idle" } });
         return;
       }
-      const currentBlock = await deps.publicClient.getBlockNumber();
-      setPhase(
-        canRequestAccess(currentBlock, purchaseBlock, strategy)
-          ? { kind: "readyToGrant", escrowId, purchaseBlock, strategy }
-          : { kind: "awaitingFinality", escrowId, purchaseBlock, currentBlock, strategy }
-      );
-    } catch (err) {
-      setPhase({ kind: "error", message: friendlyBuyerError(err), recover: { kind: "idle" } });
-    }
-  }, [getDeps, listingIdx, listing.priceCentsUSD, strategy]);
+      // Paid buys MUST forward the live-price `value` — quoting a stale price
+      // under-funds the call and the contract reverts `InsufficientFunds`. Free
+      // listings cost 0 regardless, so they proceed even if the price read failed.
+      const isFree = listing.priceCentsUSD <= 0n;
+      if (!isFree && weiPerCent === null) {
+        setPhase({
+          kind: "error",
+          message: "Still fetching the live ETH price — try again in a moment.",
+          recover: { kind: "idle" },
+        });
+        return;
+      }
+      setPhase({ kind: "buying" });
+      try {
+        const { escrowId, purchaseBlock } = await buyListing(
+          {
+            listingIdx,
+            priceCentsUSD: listing.priceCentsUSD,
+            weiPerCent: weiPerCent ?? 0n,
+            minCoverageWei,
+          },
+          deps
+        );
+        if (isImmediateAccess(strategy)) {
+          setPhase({ kind: "readyToReceive", escrowId });
+          return;
+        }
+        const currentBlock = await deps.publicClient.getBlockNumber();
+        setPhase(
+          canRequestAccess(currentBlock, purchaseBlock, strategy)
+            ? { kind: "readyToGrant", escrowId, purchaseBlock, strategy }
+            : { kind: "awaitingFinality", escrowId, purchaseBlock, currentBlock, strategy }
+        );
+      } catch (err) {
+        setPhase({ kind: "error", message: friendlyBuyerError(err), recover: { kind: "idle" } });
+      }
+    },
+    [getDeps, listingIdx, listing.priceCentsUSD, strategy, weiPerCent]
+  );
 
   const grantAccess = useCallback(async () => {
     const cur = phaseRef.current;
@@ -370,6 +487,9 @@ export function usePurchaseFlow({ listing, listingIdx }: UsePurchaseFlowArgs): U
     notReadyReason,
     restoring,
     blocksRemaining,
+    weiPerCent,
+    coverage,
+    escrowReservedCoverageWei,
     buy,
     grantAccess,
     receive,

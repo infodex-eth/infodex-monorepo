@@ -108,12 +108,7 @@ export {
   type WhichUpload,
 } from "./upload";
 
-export {
-  BASE_COURT_COST_WEI,
-  ETH_PRICE_IN_USD_8_DECIMALS,
-  WEI_PER_CENT,
-  suggestedStakeWei,
-} from "./stake";
+export { BASE_COURT_COST_WEI, weiPerCentFrom, suggestedStakeWei } from "./stake";
 
 export {
   commitListing,

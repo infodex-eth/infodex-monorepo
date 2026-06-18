@@ -34,7 +34,7 @@ export { findMyPurchases } from "./purchases";
 export type { MyPurchaseRow } from "./purchases";
 
 export { usePurchaseFlow } from "./use-purchase-flow";
-export type { BuyerPhase, UsePurchaseFlow } from "./use-purchase-flow";
+export type { BuyerPhase, UsePurchaseFlow, CoverageInfo } from "./use-purchase-flow";
 
 export {
   CourtTier,

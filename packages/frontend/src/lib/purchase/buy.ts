@@ -10,7 +10,6 @@ import { parseEventLogs } from "viem";
 import type { Address, Chain, Hex, PublicClient, WalletClient } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
-import { WEI_PER_CENT } from "@/lib/publish/stake";
 
 /** Dependencies every purchase write needs. The buyer is wallet-direct, so —
  *  unlike the publisher's `StakeOpDeps` / `PreflightDeps` — there is NO burner
@@ -27,17 +26,29 @@ export interface PurchaseWriteDeps {
 }
 
 /** Exact mirror of `FHEListingsGate.buyListing`:
- *  `costWei = priceCentsUSD * WEI_PER_CENT`. Free listings (price 0) cost
- *  nothing. The contract requires `msg.value >= costWei` and refunds any
- *  excess, so the UI forwards EXACTLY `costWei`. */
-export function costWeiFor(priceCentsUSD: bigint): bigint {
+ *  `costWei = priceCentsUSD * weiPerCent`. `weiPerCent` is the LIVE on-chain
+ *  price (`weiPerCentFrom(ethPriceUsd8Dec())`, read via `lib/eth-price.ts`) —
+ *  the contract recomputes `costWei` from the same storage value at execution
+ *  time, so a stale frontend price would forward too little `value` and revert
+ *  `InsufficientFunds`. Free listings (price 0) cost nothing regardless of
+ *  price. The contract requires `msg.value >= costWei` and refunds any excess,
+ *  so the UI forwards EXACTLY `costWei`. */
+export function costWeiFor(priceCentsUSD: bigint, weiPerCent: bigint): bigint {
   if (priceCentsUSD <= 0n) return 0n;
-  return priceCentsUSD * WEI_PER_CENT;
+  return priceCentsUSD * weiPerCent;
 }
 
 export interface BuyListingArgs {
   readonly listingIdx: bigint;
   readonly priceCentsUSD: bigint;
+  /** Live `weiPerCent` for the `value` forwarded — must match the price the
+   *  contract reads at execution time (see `costWeiFor`). */
+  readonly weiPerCent: bigint;
+  /** Buyer-demanded coverage floor (M-COVER slippage guard). `0n` opts into
+   *  shared coverage — byte-identical to the pre-M-COVER flow (no floor, no
+   *  `CoverageBelowFloor` revert). A positive floor reserves dedicated
+   *  seller stake for THIS escrow or reverts `CoverageBelowFloor`. */
+  readonly minCoverageWei: bigint;
 }
 
 export interface BuyListingResult {
@@ -60,12 +71,12 @@ export async function buyListing(
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,
     functionName: "buyListing",
-    // M22.3 added a `minCoverageWei` reserve-or-revert slippage floor. Pass 0 =
-    // shared coverage, byte-identical to pre-M-COVER behavior (no floor demanded,
-    // no CoverageBelowFloor revert). M22.7 owns the real UX: a buyer-chosen floor
-    // + surfacing CoverageBelowFloor as a slippage error.
-    args: [args.listingIdx, 0n],
-    value: costWeiFor(args.priceCentsUSD),
+    // M22.3 added a `minCoverageWei` reserve-or-revert slippage floor; M22.7.0
+    // threads the buyer's chosen floor here (`0n` = shared coverage,
+    // byte-identical to pre-M-COVER — no floor demanded, no CoverageBelowFloor
+    // revert). The caller surfaces CoverageBelowFloor as a slippage error.
+    args: [args.listingIdx, args.minCoverageWei],
+    value: costWeiFor(args.priceCentsUSD, args.weiPerCent),
     account: deps.walletAddr,
     chain: deps.walletChain,
   });

@@ -6,10 +6,11 @@
 
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { Link } from "wouter-preact";
-import { formatEther, type ReadContractReturnType } from "viem";
+import { formatEther, parseEther, type ReadContractReturnType } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
 import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } from "@/lib/purchase";
+import type { CoverageInfo } from "@/lib/purchase";
 import MarkdownViewer from "../markdown-viewer";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -24,6 +25,105 @@ function trimEth(eth: string): string {
   let out = eth.replace(/0+$/, "");
   if (out.endsWith(".")) out += "0";
   return out;
+}
+
+function fmtEth(wei: bigint): string {
+  return `${trimEth(formatEther(wei))} ETH`;
+}
+
+/** Parse an ETH-decimal string to wei, or null if blank/malformed. */
+function tryParseEthWei(s: string): bigint | null {
+  const t = s.trim();
+  if (t.length === 0) return null;
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  try {
+    return parseEther(t as `${number}`);
+  } catch {
+    return null;
+  }
+}
+
+/** Reserved/free seller-stake split + the optional dedicated-coverage floor
+ *  (M-COVER, §2.1). The split is read-only and shows wherever the gate is
+ *  deployed; the floor control is the new write UI, rendered only when buying
+ *  is possible (`ready`, Sepolia-gated upstream). Default = shared coverage
+ *  (floor 0), byte-identical to the pre-M-COVER buy. */
+function CoverageSection({
+  coverage,
+  ready,
+  dedicated,
+  setDedicated,
+  floorEth,
+  setFloorEth,
+  floorWei,
+}: {
+  coverage: CoverageInfo | null;
+  ready: boolean;
+  dedicated: boolean;
+  setDedicated: (v: boolean) => void;
+  floorEth: string;
+  setFloorEth: (v: string) => void;
+  floorWei: bigint | null;
+}) {
+  if (!coverage) return null;
+  const overGrantable = floorWei !== null && floorWei > coverage.grantableWei;
+  return (
+    <div class="flex flex-col gap-2 rounded-box border border-base-300 p-3 text-sm">
+      <div class="flex flex-wrap gap-x-4 gap-y-1">
+        <span>
+          Coverage free now:{" "}
+          <span class="font-medium" data-testid="coverage-free">
+            {fmtEth(coverage.freeStakeWei)}
+          </span>
+        </span>
+        <span class="text-base-content/60">reserved: {fmtEth(coverage.reservedStakeWei)}</span>
+      </div>
+      <p class="text-base-content/60">
+        Seller stake backs disputes. By default your copy draws on the shared pool. You can instead
+        reserve dedicated coverage so a later buyer's dispute can't drain what backs you.
+      </p>
+      {ready && (
+        <label class="flex items-center gap-2">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            data-testid="coverage-dedicated-toggle"
+            checked={dedicated}
+            onChange={(e) => setDedicated((e.target as HTMLInputElement).checked)}
+          />
+          <span>Reserve dedicated coverage for my copy</span>
+        </label>
+      )}
+      {ready && dedicated && (
+        <div class="flex flex-col gap-1">
+          <label class="input input-bordered input-sm flex items-center gap-2">
+            <input
+              type="text"
+              inputmode="decimal"
+              class="grow"
+              data-testid="coverage-floor-input"
+              placeholder={trimEth(formatEther(coverage.grantableWei))}
+              value={floorEth}
+              onInput={(e) => setFloorEth((e.target as HTMLInputElement).value)}
+            />
+            <span class="text-base-content/60">ETH</span>
+            <button
+              type="button"
+              class="btn btn-xs btn-ghost"
+              onClick={() => setFloorEth(trimEth(formatEther(coverage.grantableWei)))}
+            >
+              Max
+            </button>
+          </label>
+          <span class={`text-xs ${overGrantable ? "text-warning" : "text-base-content/60"}`}>
+            {overGrantable
+              ? `Above the ${fmtEth(coverage.grantableWei)} free right now — the buy will revert unless coverage frees up.`
+              : `Up to ${fmtEth(coverage.grantableWei)} can be reserved for your copy. You still pay only the listing price.`}
+          </span>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Render the decrypted plaintext: markdown when it decodes as UTF-8, otherwise
@@ -73,12 +173,29 @@ function PurchasedContent({ content, listingIdx }: { content: Uint8Array; listin
 
 export default function BuyPanel({ listing, listingIdx }: Props) {
   const flow = usePurchaseFlow({ listing, listingIdx });
-  const { phase } = flow;
+  const { phase, weiPerCent, coverage } = flow;
   const [rating, setRating] = useState<number | null>(null);
 
-  const priceWei = costWeiFor(listing.priceCentsUSD);
+  // Coverage floor (M-COVER, §2.1): default = shared coverage (floor 0). When
+  // the buyer opts into dedicated coverage, the floor is the parsed ETH input.
+  const [dedicated, setDedicated] = useState(false);
+  const [floorEth, setFloorEth] = useState("");
+  const floorWei = useMemo(
+    () => (dedicated ? tryParseEthWei(floorEth) : 0n),
+    [dedicated, floorEth]
+  );
+
   const isFree = listing.priceCentsUSD === 0n;
-  const priceLabel = isFree ? "free" : `${trimEth(formatEther(priceWei))} ETH`;
+  // Quote from the LIVE price (`flow.weiPerCent`). Null while the read is in
+  // flight / failed — the Buy CTA stays disabled so we never forward a
+  // stale-priced `value` the contract would reject as `InsufficientFunds`.
+  const priceWei = isFree
+    ? 0n
+    : weiPerCent !== null
+      ? costWeiFor(listing.priceCentsUSD, weiPerCent)
+      : null;
+  const priceReady = priceWei !== null;
+  const priceLabel = isFree ? "free" : priceWei !== null ? fmtEth(priceWei) : "…";
   const isActive = Number(listing.status) === 0;
 
   function renderAction() {
@@ -92,13 +209,28 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
           );
         }
         return (
-          <div class="flex flex-wrap items-center gap-3">
-            <button class="btn btn-primary" disabled={!flow.ready} onClick={flow.buy}>
-              {isFree ? "Buy (free)" : `Buy for ${priceLabel}`}
-            </button>
-            <span class="text-sm text-base-content/60">
-              One wallet prompt. You pay exactly {priceLabel}.
-            </span>
+          <div class="flex flex-col gap-3">
+            <CoverageSection
+              coverage={coverage}
+              ready={flow.ready}
+              dedicated={dedicated}
+              setDedicated={setDedicated}
+              floorEth={floorEth}
+              setFloorEth={setFloorEth}
+              floorWei={floorWei}
+            />
+            <div class="flex flex-wrap items-center gap-3">
+              <button
+                class="btn btn-primary"
+                disabled={!flow.ready || !priceReady || floorWei === null}
+                onClick={() => flow.buy(floorWei ?? 0n)}
+              >
+                {isFree ? "Buy (free)" : `Buy for ${priceLabel}`}
+              </button>
+              <span class="text-sm text-base-content/60">
+                One wallet prompt. You pay exactly {priceLabel}.
+              </span>
+            </div>
           </div>
         );
       case "buying":
@@ -269,6 +401,13 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
         </div>
       )}
       {renderAction()}
+      {flow.escrowReservedCoverageWei !== null && (
+        <p class="text-xs text-base-content/60" data-testid="escrow-coverage">
+          {flow.escrowReservedCoverageWei > 0n
+            ? `Your copy is backed by ${fmtEth(flow.escrowReservedCoverageWei)} of dedicated seller coverage.`
+            : "Your copy draws on this listing's shared coverage pool."}
+        </p>
+      )}
     </section>
   );
 }

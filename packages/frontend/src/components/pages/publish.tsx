@@ -21,6 +21,7 @@ import { useViem } from "../providers/viem-provider";
 import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
 import { useBurner } from "@/lib/burner";
 import { suggestedStakeWei, warmFheInstance, warmTurboSdk } from "@/lib/publish";
+import { useWeiPerCent } from "@/lib/eth-price";
 import type { PublishFormInputs } from "@/lib/publish";
 import { expandInlineImages, type InlineImageMap } from "@/lib/markdown-images";
 import { BurnerGate } from "../publish/burner-gate";
@@ -205,8 +206,16 @@ export default function PublishPage() {
     return touched[key] ? errors[key] : undefined;
   }
 
+  // Live ETH/USD price (`weiPerCentFrom(ethPriceUsd8Dec())`). The suggested
+  // stake must track the SAME price the contract snapshots at create time —
+  // a stale $2000 could route a "covered" listing into the under-staked
+  // sentinel. Null while the read is in flight (suggestion shows "…").
+  const { weiPerCent } = useWeiPerCent();
   const priceCents = useMemo(() => parsePriceCents(form.priceUSD).value ?? 0n, [form.priceUSD]);
-  const recommendedStakeWei = useMemo(() => suggestedStakeWei(priceCents), [priceCents]);
+  const recommendedStakeWei = useMemo(
+    () => (weiPerCent !== null ? suggestedStakeWei(priceCents, weiPerCent) : null),
+    [priceCents, weiPerCent]
+  );
 
   async function onSubmit(e: Event) {
     e.preventDefault();
@@ -404,7 +413,9 @@ export default function PublishPage() {
             value={form.stakeEth}
             onInput={(next) => update("stakeEth", next)}
             priceCentsUSD={priceCents}
+            weiPerCent={weiPerCent}
             onUseSuggestion={() => {
+              if (recommendedStakeWei === null) return; // price not loaded yet
               update(
                 "stakeEth",
                 // Trim trailing zeros — `formatEther` returns "0.009000000000000000".

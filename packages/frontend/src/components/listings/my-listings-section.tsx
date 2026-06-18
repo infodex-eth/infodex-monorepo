@@ -49,6 +49,7 @@ import {
   type RecoverPrivatePhase,
   type UploadPhase,
 } from "@/lib/publish";
+import { useWeiPerCent } from "@/lib/eth-price";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
@@ -469,7 +470,11 @@ interface RelistModalProps {
 function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalProps) {
   const { listingIdx, listing } = row;
   const oldStakeEth = formatEther(listing.stakedWei);
-  const suggestedEth = formatEther(suggestedStakeWei(listing.priceCentsUSD));
+  // Relist re-runs `createListing`, which re-snapshots the stake cost at the
+  // LIVE price — suggest against the same live `weiPerCent`, not a stale $2000.
+  const { weiPerCent } = useWeiPerCent();
+  const suggestedEth =
+    weiPerCent !== null ? formatEther(suggestedStakeWei(listing.priceCentsUSD, weiPerCent)) : null;
 
   const [stakeEth, setStakeEth] = useState(oldStakeEth);
   const [privateFile, setPrivateFile] = useState<File | null>(null);
@@ -655,7 +660,9 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
           <label class="form-control w-full">
             <div class="label">
               <span class="label-text">New stake (ETH)</span>
-              <span class="label-text-alt text-base-content/60">suggested {suggestedEth} ETH</span>
+              <span class="label-text-alt text-base-content/60">
+                suggested {suggestedEth ?? "…"} ETH
+              </span>
             </div>
             <input
               type="text"
