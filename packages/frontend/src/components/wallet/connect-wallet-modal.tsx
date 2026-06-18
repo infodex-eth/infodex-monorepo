@@ -8,6 +8,7 @@
 import { useRef } from "preact/hooks";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { DeriveBurnerButton } from "./derive-burner-button";
+import { FundingSplit } from "./funding-split";
 
 export function ConnectWallet() {
   const { address, connect, disconnect, isConnecting } = useWallet();
@@ -57,6 +58,10 @@ export function ConnectWallet() {
 
               {/* Burner section — derive on demand from the modal. */}
               <DeriveBurnerButton variant="card" />
+
+              {/* Balances + funding split (M22.7.3): where funds sit and what
+                  each identity needs to fund. */}
+              <FundingSplit />
 
               <button
                 onClick={() => {

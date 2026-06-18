@@ -35,6 +35,19 @@ export async function readWeiPerCent(publicClient: PublicClient): Promise<bigint
   return weiPerCentFrom(ethPriceUsd8Dec as bigint);
 }
 
+/** Approximate USD label for a wei amount at the contract's live price.
+ *  `weiPerCent` is wei-per-cent (`useWeiPerCent()` / `readWeiPerCent()`), so
+ *  `wei / weiPerCent` is whole cents — sub-cent precision is truncated, this is
+ *  a display-only approximation. Returns `null` when the price is unknown
+ *  (`weiPerCent` null/0) so callers can simply omit the USD line. The price MUST
+ *  come from the on-chain gate, never the Chainlink header feed
+ *  (`featuresFor().ethUsdFeedAddress`). */
+export function fmtUsdFromWei(wei: bigint, weiPerCent: bigint | null): string | null {
+  if (weiPerCent === null || weiPerCent <= 0n) return null;
+  const cents = wei / weiPerCent;
+  return `$${(Number(cents) / 100).toFixed(2)}`;
+}
+
 export interface WeiPerCentState {
   /** Live `1e24 / ethPriceUsd8Dec`, or `null` while loading / on read failure
    *  (e.g. a chain with no gate deploy). Consumers must NOT fall back to a

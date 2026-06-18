@@ -1,10 +1,11 @@
 import { useViem } from "@/components/providers/viem-provider";
 import { useEffect, useState } from "preact/hooks";
 import { useWallet } from "../providers/viem-wallet-provider";
-import { encodeFunctionData, etherUnits, parseAbi, parseEther } from "viem";
+import { encodeFunctionData, parseAbi, parseEther } from "viem";
 import { useChain } from "../providers/chain-provider";
 import { featuresFor } from "@/lib/chain-config";
 import { TurboUploadTester } from "@/components/home/turbo-upload-tester";
+import { FundingSplit } from "@/components/wallet/funding-split";
 
 const loggerAbi = parseAbi(["function initialize() external payable", "function sayHi() external"]);
 
@@ -27,7 +28,6 @@ export default function HomePage() {
   const loggerAvailable = features.loggerAddress !== null;
 
   const [blockNum, setBlockNum] = useState(0n);
-  const [balance, setBalance] = useState(0n);
 
   useEffect(() => {
     const unwatch = client.watchBlockNumber({
@@ -37,16 +37,6 @@ export default function HomePage() {
 
     return unwatch;
   }, [client]);
-
-  useEffect(() => {
-    if (address) {
-      client
-        .withCache({ ttlSeconds: 3 })
-        .getBalance({ address })
-        .then(setBalance)
-        .catch(console.error);
-    }
-  }, [address, client]);
 
   async function makeBatchedCall() {
     const loggerAddress = features.loggerAddress;
@@ -97,9 +87,9 @@ export default function HomePage() {
     <div>
       <h3>Current block number: {blockNum.toString()}</h3>
       <h6>Address: {address}</h6>
-      <p>
-        Balance: {Number((balance * BigInt(1000)) / BigInt(Math.pow(10, etherUnits.wei))) / 1000}
-      </p>
+      <div className="my-4">
+        <FundingSplit />
+      </div>
 
       {loggerAvailable ? (
         <button onClick={makeBatchedCall} className="btn btn-primary">
