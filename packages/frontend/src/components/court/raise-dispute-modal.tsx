@@ -51,6 +51,13 @@ export function RaiseDisputeModal({
             rules for the publisher, you forfeit it.
           </span>
         </div>
+        <div class="alert alert-warning text-sm mt-2">
+          <span>
+            Raising a dispute grants the court (the admin plus two AI oracles) decryption access to
+            this listing's content so jurors can rule — and in v1 that access is{" "}
+            <span class="font-semibold">permanent</span>, never revoked after the dispute closes.
+          </span>
+        </div>
         {error && (
           <div class="alert alert-error text-sm mt-2">
             <span>{error}</span>

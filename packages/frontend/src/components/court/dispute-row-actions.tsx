@@ -20,6 +20,8 @@ import {
   type MyPurchaseRow,
 } from "@/lib/purchase";
 
+import { SecurityLimitations } from "@/components/disclosure/security-limitations";
+
 import { AppealModal } from "./appeal-modal";
 import { RaiseDisputeModal } from "./raise-dispute-modal";
 import { SubmitEvidenceModal } from "./submit-evidence-modal";
@@ -257,6 +259,8 @@ export function DisputeRowActions({
       ) : (
         flow.notReadyReason && <p class="text-xs text-base-content/60 m-0">{flow.notReadyReason}</p>
       )}
+
+      <SecurityLimitations />
 
       {modal === "raise" && row.listing && (
         <RaiseDisputeModal

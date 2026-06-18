@@ -11,6 +11,7 @@ import { formatEther, parseEther, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } from "@/lib/purchase";
 import type { CoverageInfo } from "@/lib/purchase";
+import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 import MarkdownViewer from "../markdown-viewer";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -408,6 +409,7 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
             : "Your copy draws on this listing's shared coverage pool."}
         </p>
       )}
+      <SecurityLimitations />
     </section>
   );
 }
