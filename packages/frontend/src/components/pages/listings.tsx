@@ -11,6 +11,13 @@ export default function ListingsPage() {
     ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">
   >([[], []]);
   const [trustValuesBps, setTrustValuesBps] = useState<ReadonlyMap<bigint, number>>(new Map());
+  // Per-listing reserved seller stake (Σ `reservedCoverageWei` over live escrows)
+  // and the publisher's currently-locked aggregate (Σ `listing.stakedWei`). Both
+  // keyed by `listingIdx` so the card looks them up exactly like `trustValuesBps`.
+  const [reservedStakeWei, setReservedStakeWei] = useState<ReadonlyMap<bigint, bigint>>(new Map());
+  const [publisherLockedStakeWei, setPublisherLockedStakeWei] = useState<
+    ReadonlyMap<bigint, bigint>
+  >(new Map());
 
   // Use useEffect to automatically read the contract when the component mounts or client changes
   useEffect(() => {
@@ -33,30 +40,59 @@ export default function ListingsPage() {
     readContract();
   }, [client]);
 
-  // Batch `getTrustValue(idx)` per listing through viem's multicall
-  // (publicClient has `batch.multicall = true`). One round-trip per page
-  // load; results dropped into a Map keyed by listingIdx.
+  // Batch the trust display reads per listing through viem's multicall
+  // (publicClient has `batch.multicall = true`). One bounded round-trip per page
+  // load (M21 invariant — no `getLogs`): `getTrustValue(idx)`,
+  // `reservedStakeWei(idx)`, and `publisherLockedStakeWei(publisher)` join the
+  // same call (3 entries per listing, decoded with stride 3). Results drop into
+  // Maps keyed by listingIdx; a per-call failure just leaves that key unset so
+  // the card degrades to its loading placeholder.
   useEffect(() => {
+    const objs = listings[0];
     const idxs = listings[1];
     if (idxs.length === 0) {
       setTrustValuesBps(new Map());
+      setReservedStakeWei(new Map());
+      setPublisherLockedStakeWei(new Map());
       return;
     }
     async function readTrustValues() {
       try {
-        const results = await client.multicall({
-          contracts: idxs.map((idx) => ({
+        const contracts = idxs.flatMap((idx, i) => [
+          {
             address: FHEListingsGate.address,
             abi: FHEListingsGate.abi,
             functionName: "getTrustValue" as const,
-            args: [idx],
-          })),
+            args: [idx] as const,
+          },
+          {
+            address: FHEListingsGate.address,
+            abi: FHEListingsGate.abi,
+            functionName: "reservedStakeWei" as const,
+            args: [idx] as const,
+          },
+          {
+            address: FHEListingsGate.address,
+            abi: FHEListingsGate.abi,
+            functionName: "publisherLockedStakeWei" as const,
+            args: [objs[i].publisher] as const,
+          },
+        ]);
+        const results = await client.multicall({ contracts });
+        const trust = new Map<bigint, number>();
+        const reserved = new Map<bigint, bigint>();
+        const locked = new Map<bigint, bigint>();
+        idxs.forEach((idx, i) => {
+          const t = results[i * 3];
+          const r = results[i * 3 + 1];
+          const l = results[i * 3 + 2];
+          if (t?.status === "success") trust.set(idx, Number(t.result as bigint));
+          if (r?.status === "success") reserved.set(idx, r.result as bigint);
+          if (l?.status === "success") locked.set(idx, l.result as bigint);
         });
-        const map = new Map<bigint, number>();
-        results.forEach((r, i) => {
-          if (r.status === "success") map.set(idxs[i], Number(r.result as bigint));
-        });
-        setTrustValuesBps(map);
+        setTrustValuesBps(trust);
+        setReservedStakeWei(reserved);
+        setPublisherLockedStakeWei(locked);
       } catch (err) {
         console.error("Error reading trust values:", err);
       }
@@ -68,7 +104,12 @@ export default function ListingsPage() {
     <div>
       <h3>Unsold Listings</h3>
       <p>number: {listings[0].length}</p>
-      <ListingsGroup listings={listings} trustValuesBps={trustValuesBps} />
+      <ListingsGroup
+        listings={listings}
+        trustValuesBps={trustValuesBps}
+        reservedStakeWei={reservedStakeWei}
+        publisherLockedStakeWei={publisherLockedStakeWei}
+      />
     </div>
   );
 }

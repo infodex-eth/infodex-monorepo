@@ -38,6 +38,11 @@ function trimEth(eth: string): string {
   return out;
 }
 
+/** Compact `<wei> ETH` label (mirrors the buy panel's local helper). */
+function fmtEth(wei: bigint): string {
+  return `${trimEth(formatEther(wei))} ETH`;
+}
+
 function formatPriceUSD(priceCentsUSD: bigint): string {
   if (priceCentsUSD === 0n) return "Free";
   return new Intl.NumberFormat("en-US", {
@@ -63,6 +68,11 @@ export default function ListingDetailPage({ params }: Props) {
 
   const [listing, setListing] = useState<Listing | null>(null);
   const [trustValueBps, setTrustValueBps] = useState<number | null>(null);
+  // Honest-trust breakdown reads (M-REP, §2.2). `reservedStakeWei` rides the
+  // initial multicall (idx known up front); `publisherLockedStakeWei` is a
+  // dependent follow-up read (publisher known only after `getListing`).
+  const [reservedStakeWei, setReservedStakeWei] = useState<bigint | null>(null);
+  const [publisherLockedStakeWei, setPublisherLockedStakeWei] = useState<bigint | null>(null);
   const [chainState, setChainState] = useState<"loading" | "ok" | "not-found">("loading");
 
   const [publicMd, setPublicMd] = useState<string | null>(null);
@@ -77,7 +87,7 @@ export default function ListingDetailPage({ params }: Props) {
     let cancelled = false;
     async function readChain() {
       try {
-        const [listingRes, trustRes] = await client.multicall({
+        const [listingRes, trustRes, reservedRes] = await client.multicall({
           contracts: [
             {
               address: FHEListingsGate.address,
@@ -89,6 +99,12 @@ export default function ListingDetailPage({ params }: Props) {
               address: FHEListingsGate.address,
               abi: FHEListingsGate.abi,
               functionName: "getTrustValue" as const,
+              args: [listingIdx!],
+            },
+            {
+              address: FHEListingsGate.address,
+              abi: FHEListingsGate.abi,
+              functionName: "reservedStakeWei" as const,
               args: [listingIdx!],
             },
           ],
@@ -107,6 +123,9 @@ export default function ListingDetailPage({ params }: Props) {
         if (trustRes.status === "success") {
           setTrustValueBps(Number(trustRes.result as bigint));
         }
+        if (reservedRes.status === "success") {
+          setReservedStakeWei(reservedRes.result as bigint);
+        }
         setChainState("ok");
       } catch (err) {
         console.error("listing read failed:", err);
@@ -118,6 +137,31 @@ export default function ListingDetailPage({ params }: Props) {
       cancelled = true;
     };
   }, [client, params.listingIdx]);
+
+  // Dependent follow-up read (M-REP, §2.2): the reputation cap aggregate is keyed
+  // by publisher, which `getListing` resolves, so it can't ride the initial
+  // multicall. Bounded + informational — a failure just hides the cap line.
+  useEffect(() => {
+    if (!listing) return;
+    const publisher = listing.publisher;
+    let cancelled = false;
+    (async () => {
+      try {
+        const locked = await client.readContract({
+          address: FHEListingsGate.address,
+          abi: FHEListingsGate.abi,
+          functionName: "publisherLockedStakeWei",
+          args: [publisher],
+        });
+        if (!cancelled) setPublisherLockedStakeWei(locked as bigint);
+      } catch (err) {
+        if (!cancelled) console.warn("publisherLockedStakeWei read failed:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, listing]);
 
   useEffect(() => {
     if (!listing) return;
@@ -171,6 +215,15 @@ export default function ListingDetailPage({ params }: Props) {
   const courtEth = trimEth(formatEther(listing.snapshotCourtCostWei));
   const deterrenceEth = trimEth(formatEther(listing.snapshotDeterrenceWei));
   const trustPct = trustValueBps === null ? null : (trustValueBps / 100).toFixed(1);
+
+  // Honest-trust breakdown (M-REP, §2.2). `getTrustValue` (the bps above) is the
+  // on-chain source of truth — never recomputed here. `freeStake = stakedWei −
+  // reservedStakeWei` is the only client-side derivation (no on-chain getter).
+  const freeStakeWei =
+    reservedStakeWei !== null && listing.stakedWei > reservedStakeWei
+      ? listing.stakedWei - reservedStakeWei
+      : 0n;
+  const noLockedStake = publisherLockedStakeWei === 0n;
 
   // SR1 §3.1.5 — multi-copy over-commit warning (lifted from listing-card.tsx).
   const liveCommitWei =
@@ -246,6 +299,43 @@ export default function ListingDetailPage({ params }: Props) {
             <div class="font-mono">{deterrenceEth} ETH</div>
           </div>
         </div>
+
+        {reservedStakeWei !== null && (
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
+            <div>
+              <div class="text-base-content/60">Free coverage</div>
+              <div class="font-mono">{fmtEth(freeStakeWei)}</div>
+            </div>
+            <div>
+              <div class="text-base-content/60">Reserved for buyers</div>
+              <div class="font-mono">{fmtEth(reservedStakeWei)}</div>
+            </div>
+            <div>
+              <div class="text-base-content/60">Publisher locks (cap)</div>
+              <div class="font-mono">
+                {publisherLockedStakeWei === null ? "…" : fmtEth(publisherLockedStakeWei)}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <p class="text-sm text-base-content/60">
+          Trust uses <span class="font-medium">free (unreserved) stake</span> plus the publisher's
+          reputation, <span class="font-medium">capped at the stake they still lock</span> — you
+          can't display reputation you no longer back with slashable capital. Reserved coverage and
+          floor-0 deals legitimately lower the liquid number.
+        </p>
+
+        {noLockedStake && trustPct !== null && (
+          <div class="alert alert-warning text-sm">
+            <span>
+              This publisher currently locks no slashable stake, so past reputation doesn't count
+              toward trust — only currently-backed capital does. A veteran with reputation but no
+              locked stake therefore does not show 100%.
+            </span>
+          </div>
+        )}
+
         {overCommitted && (
           <div class="alert alert-warning text-sm">
             <span>

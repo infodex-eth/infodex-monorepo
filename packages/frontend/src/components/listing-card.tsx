@@ -14,6 +14,14 @@ interface ListingCardProps {
    *  pass the result through; while loading the card renders a small
    *  placeholder. */
   trustValueBps?: number;
+  /** Σ `reservedCoverageWei` over this listing's live escrows, from
+   *  `reservedStakeWei(idx)`. Drives the reserved/free coverage split.
+   *  `undefined` while the batched read is in flight. */
+  reservedStakeWei?: bigint;
+  /** Publisher's currently-locked aggregate stake (Σ `listing.stakedWei`),
+   *  from `publisherLockedStakeWei(publisher)` — the reputation cap M-REP
+   *  applies inside `getTrustValue`. `undefined` while in flight. */
+  publisherLockedStakeWei?: bigint;
 }
 
 /** Trim trailing zeros from a `formatEther` result for compact display. */
@@ -22,6 +30,11 @@ function trimEth(eth: string): string {
   let out = eth.replace(/0+$/, "");
   if (out.endsWith(".")) out += "0";
   return out;
+}
+
+/** Compact `<wei> ETH` label (mirrors the buy panel's local helper). */
+function fmtEth(wei: bigint): string {
+  return `${trimEth(formatEther(wei))} ETH`;
 }
 
 /**
@@ -46,7 +59,13 @@ function trimEth(eth: string): string {
  * />
  * ```
  */
-export function ListingCard({ listingIdx, listing, trustValueBps }: ListingCardProps) {
+export function ListingCard({
+  listingIdx,
+  listing,
+  trustValueBps,
+  reservedStakeWei,
+  publisherLockedStakeWei,
+}: ListingCardProps) {
   // Decode the hex title to a normal string (strips trailing null bytes usually found in padding)
   const decodedTitle = hexToString(listing.title).replace(/\0/g, "");
 
@@ -77,6 +96,21 @@ export function ListingCard({ listingIdx, listing, trustValueBps }: ListingCardP
   const courtEth = trimEth(formatEther(listing.snapshotCourtCostWei));
   const deterrenceEth = trimEth(formatEther(listing.snapshotDeterrenceWei));
   const trustPct = trustValueBps === undefined ? null : (trustValueBps / 100).toFixed(1);
+
+  // Honest-trust breakdown (M-REP, §2.2). `getTrustValue` is the on-chain source
+  // of truth — never recomputed here. `freeStake = stakedWei − reservedStakeWei`
+  // is the one client-side derivation (no on-chain getter for it). The reputation
+  // term inside the bps is capped at `publisherLockedStakeWei`, so a publisher who
+  // no longer locks slashable stake can't display reputation they don't back.
+  const reserved = reservedStakeWei;
+  const freeStakeWei =
+    reserved !== undefined && listing.stakedWei > reserved ? listing.stakedWei - reserved : 0n;
+  const noLockedStake = publisherLockedStakeWei === 0n;
+  const trustTitle =
+    `Stake ${stakeEth} ETH covers court ${courtEth} + deterrence ${deterrenceEth}.` +
+    (publisherLockedStakeWei !== undefined
+      ? ` Trust caps reputation at the ${fmtEth(publisherLockedStakeWei)} this publisher still locks — reserved coverage and unbacked reputation lower it.`
+      : "");
 
   // Multi-copy over-commit warning (SR1 §3.1.5). NumCopiesCategory.One === 0;
   // values 1 (N) and 2 (Infinite) are multi-copy.
@@ -139,15 +173,30 @@ export function ListingCard({ listingIdx, listing, trustValueBps }: ListingCardP
           <div class="text-sm text-base-content/70 relative z-10 whitespace-nowrap">
             {listing.numCopies.toString()} copies available
           </div>
-          <div
-            class="text-sm relative z-10 whitespace-nowrap"
-            title={`Stake ${stakeEth} ETH covers court ${courtEth} + deterrence ${deterrenceEth}`}
-          >
-            {trustPct === null ? (
-              <span class="loading loading-dots loading-xs" aria-label="loading trust value" />
-            ) : (
-              <span>
-                Trust: <span class="font-semibold">{trustPct}%</span>
+          <div class="text-sm relative z-10 flex flex-col items-start sm:items-end gap-0.5">
+            <span title={trustTitle}>
+              {trustPct === null ? (
+                <span class="loading loading-dots loading-xs" aria-label="loading trust value" />
+              ) : (
+                <>
+                  Trust: <span class="font-semibold">{trustPct}%</span>
+                </>
+              )}
+            </span>
+            {reserved !== undefined && (
+              <span
+                class="text-xs text-base-content/50 whitespace-nowrap"
+                title="Free (unreserved) seller stake backs your copy unless a buyer reserves dedicated coverage. Reserved coverage legitimately lowers the liquid trust shown."
+              >
+                {fmtEth(freeStakeWei)} free · {fmtEth(reserved)} reserved
+              </span>
+            )}
+            {noLockedStake && trustPct !== null && (
+              <span
+                class="text-xs text-warning whitespace-nowrap"
+                title="This publisher locks no slashable stake, so past reputation doesn't count toward trust — only currently-backed capital does."
+              >
+                no locked stake
               </span>
             )}
           </div>
