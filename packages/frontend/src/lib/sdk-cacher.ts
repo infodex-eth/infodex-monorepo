@@ -22,6 +22,13 @@ export function createCachedSdk<T extends object>(sdk: T, sdkName: string): Cach
         const originalValue = Reflect.get(target, prop, receiver);
 
         if (typeof originalValue === "function") {
+          // No caching requested → transparent passthrough. Preserve the
+          // method's native return shape so synchronous watchers (e.g.
+          // watchBlockNumber) hand back their unwatch fn directly instead of a
+          // Promise that wraps it.
+          if (!activeOptions) {
+            return (...args: any[]) => originalValue.apply(target, args);
+          }
           return async (...args: any[]) => {
             if (!activeOptions) return originalValue.apply(target, args);
 
