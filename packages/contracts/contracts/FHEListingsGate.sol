@@ -127,6 +127,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     struct Publisher {
         address selfAddress;
+        // M23.1: pointer to the publisher's off-chain profile manifest (Arweave/
+        // ANS-104 id). A full bytes32 slot — set via `setProfileManifest`, read
+        // back by the public `/user/:address` profile page (M23.10).
+        bytes32 profileManifestId;
         uint64[] listingsIdxs;
     }
 
@@ -283,8 +287,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         uint256 _ethPriceUsd8Dec
     ) {
         linkedListings.initialize();
-        publishers.push(Publisher({selfAddress: address(0), listingsIdxs: new uint64[](0)}));
-        publishers.push(Publisher({selfAddress: msg.sender, listingsIdxs: new uint64[](0)}));
+        publishers.push(
+            Publisher({selfAddress: address(0), profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+        );
+        publishers.push(
+            Publisher({selfAddress: msg.sender, profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+        );
         publisherToIdx[msg.sender] = 1;
 
         disputeWindow = _disputeWindow;
@@ -467,13 +475,50 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         return publishers[idx].listingsIdxs[arrayIndex];
     }
 
+    /// @notice Point the caller's publisher record at an off-chain profile
+    ///         manifest (Arweave/ANS-104 id). Keyed by `msg.sender` — consistent
+    ///         with `getSelfPublisherProfile` — and deliberately NOT
+    ///         burner-proxy-routed: the profile is public, so it needs no
+    ///         BurnerProxy in its path (unlike `createListing` / `castVote`).
+    /// @param manifestId the profile manifest pointer (bytes32(0) clears it).
+    function setProfileManifest(bytes32 manifestId) external {
+        uint64 idx = publisherToIdx[msg.sender];
+        if (idx == 0) revert NotAPublisher();
+
+        publishers[idx].profileManifestId = manifestId;
+        emit PublisherProfileUpdated(msg.sender, manifestId);
+    }
+
+    /// @notice Address-keyed read backing the public `/user/:address` profile
+    ///         page (M23.10): returns the profile pointer plus the full listing
+    ///         gallery in one call.
+    /// @param publisher the publisher address to look up.
+    function getPublisherProfile(
+        address publisher
+    )
+        external
+        view
+        returns (address selfAddress, bytes32 profileManifestId, uint64[] memory listingsIdxs)
+    {
+        uint64 idx = publisherToIdx[publisher];
+        if (idx == 0) revert NotAPublisher();
+
+        Publisher storage pub = publishers[idx];
+        return (pub.selfAddress, pub.profileManifestId, pub.listingsIdxs);
+    }
+
     function addSelfPublisher() public {
         if (publisherToIdx[msg.sender] != 0) revert AlreadyAPublisher();
 
         uint64 idx = uint64(publishers.length);
-        publishers.push(Publisher({selfAddress: msg.sender, listingsIdxs: new uint64[](0)}));
+        publishers.push(
+            Publisher({selfAddress: msg.sender, profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+        );
         publisherToIdx[msg.sender] = idx;
     }
+
+    /// M23.1: emitted when a publisher repoints their off-chain profile manifest.
+    event PublisherProfileUpdated(address indexed publisher, bytes32 manifestId);
 
     event ListingPosted(
         address indexed publisher,
@@ -589,7 +634,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             // Inline the publisher record (cannot call `addSelfPublisher`
             // here — that helper uses `msg.sender`, which is the proxy).
             uint64 pIdx = uint64(publishers.length);
-            publishers.push(Publisher({selfAddress: wallet, listingsIdxs: new uint64[](0)}));
+            publishers.push(
+                Publisher({selfAddress: wallet, profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+            );
             publisherToIdx[wallet] = pIdx;
         }
 
