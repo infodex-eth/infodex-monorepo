@@ -6,6 +6,7 @@ import { useViem } from "../providers/viem-provider";
 import MarkdownViewer from "../markdown-viewer";
 import BuyPanel from "../listings/buy-panel";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
+import { fmtEth, trimEth } from "@/lib/format-eth";
 
 type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
 
@@ -30,18 +31,6 @@ const COPIES_LABEL: Record<number, string> = {
   1: "Limited copies",
   2: "Unlimited copies",
 };
-
-function trimEth(eth: string): string {
-  if (!eth.includes(".")) return eth;
-  let out = eth.replace(/0+$/, "");
-  if (out.endsWith(".")) out += "0";
-  return out;
-}
-
-/** Compact `<wei> ETH` label (mirrors the buy panel's local helper). */
-function fmtEth(wei: bigint): string {
-  return `${trimEth(formatEther(wei))} ETH`;
-}
 
 function formatPriceUSD(priceCentsUSD: bigint): string {
   if (priceCentsUSD === 0n) return "Free";

@@ -1,6 +1,7 @@
 import { Link } from "wouter-preact";
 import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
+import { fmtEth, trimEth } from "@/lib/format-eth";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
 
@@ -22,19 +23,6 @@ interface ListingCardProps {
    *  from `publisherLockedStakeWei(publisher)` — the reputation cap M-REP
    *  applies inside `getTrustValue`. `undefined` while in flight. */
   publisherLockedStakeWei?: bigint;
-}
-
-/** Trim trailing zeros from a `formatEther` result for compact display. */
-function trimEth(eth: string): string {
-  if (!eth.includes(".")) return eth;
-  let out = eth.replace(/0+$/, "");
-  if (out.endsWith(".")) out += "0";
-  return out;
-}
-
-/** Compact `<wei> ETH` label (mirrors the buy panel's local helper). */
-function fmtEth(wei: bigint): string {
-  return `${trimEth(formatEther(wei))} ETH`;
 }
 
 /**

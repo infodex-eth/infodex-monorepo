@@ -12,6 +12,7 @@ import { FHEListingsGate } from "@/contracts";
 import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } from "@/lib/purchase";
 import type { CoverageInfo } from "@/lib/purchase";
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
+import { fmtEth, trimEth } from "@/lib/format-eth";
 import MarkdownViewer from "../markdown-viewer";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -19,17 +20,6 @@ type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListin
 interface Props {
   listing: ListingData;
   listingIdx: bigint;
-}
-
-function trimEth(eth: string): string {
-  if (!eth.includes(".")) return eth;
-  let out = eth.replace(/0+$/, "");
-  if (out.endsWith(".")) out += "0";
-  return out;
-}
-
-function fmtEth(wei: bigint): string {
-  return `${trimEth(formatEther(wei))} ETH`;
 }
 
 /** Parse an ETH-decimal string to wei, or null if blank/malformed. */
