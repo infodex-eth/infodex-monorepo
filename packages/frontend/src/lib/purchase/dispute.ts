@@ -8,10 +8,11 @@
 //     write, and the "anyone can call" finalizers (`finalizeIfAppealWindowClosed`
 //     / `executeAppealFallback` / `triggerDefaultFinalization`). One popup each.
 //   - BURNER-ROUTED: the evidence ARTIFACT upload (funded burner Turbo balance,
-//     `uploadEvidenceArtifact`) and the `appeal` write (`appealAsBuyer` via
+//     `uploadEvidenceArtifact`) and the `appeal` write (`appealViaProxy` via
 //     `BurnerProxy.executeBatch`, because `FHEListingsGate.appeal` resolves the
 //     appellant through `_resolveWallet()` — a registered proxy is required).
-//     The buyer onboards that proxy via `ensureBurnerStack` (lib/burner).
+//     The appellant (buyer OR publisher) onboards that proxy via
+//     `ensureBurnerStack` (lib/burner).
 //
 // Pure helpers (`availableAction`, `canSubmitEvidence`, `disputeOutcomeLabel`,
 // cost math) are unit-tested. The impure writes / reads run against a live
@@ -184,12 +185,15 @@ export function encodeAppealCall({
   };
 }
 
-/** File an appeal as the buyer. Routes `appeal` through the buyer's
- *  `BurnerProxy.executeBatch` (the proxy must already exist — call
- *  `ensureBurnerStack` first). Sizes the wallet top-up like
- *  `topUpListingStake`: silent when the burner already covers
- *  `appealValueWei + gas`, otherwise one popup. */
-export async function appealAsBuyer(
+/** File an appeal via the appellant's `BurnerProxy.executeBatch` (the proxy must
+ *  already exist — call `ensureBurnerStack` first). Role-neutral: the contract
+ *  resolves the appellant through `_resolveWallet`, so BOTH the buyer (loser on a
+ *  SellerWins majority / tie) and the publisher (loser on a BuyerWins majority)
+ *  route their `appeal` through their own proxy — a wallet-direct appeal reverts
+ *  `BurnerNotRegistered`. Sizes the wallet top-up like `topUpListingStake`:
+ *  silent when the burner already covers `appealValueWei + gas`, otherwise one
+ *  popup. */
+export async function appealViaProxy(
   args: {
     escrowId: bigint;
     appealValueWei: bigint;
@@ -203,7 +207,7 @@ export async function appealAsBuyer(
   const fees = await deps.publicClient.estimateFeesPerGas();
   const { maxFeePerGas } = fees;
   if (typeof maxFeePerGas !== "bigint") {
-    throw new Error("appealAsBuyer: estimateFeesPerGas did not return EIP-1559 fees");
+    throw new Error("appealViaProxy: estimateFeesPerGas did not return EIP-1559 fees");
   }
   const burnerBalanceWei = await deps.publicClient.getBalance({ address: deps.burner.address });
   const gasCeilingWei = maxFeePerGas * STAKE_BATCH_GAS_LIMIT;
@@ -572,13 +576,16 @@ export interface AvailableActionInput {
   readonly retrialDeadline: number;
   /** Whether the connected wallet is `escrow.buyer`. */
   readonly isBuyer: boolean;
+  /** Whether the connected wallet is `escrow.seller` (= the listing publisher,
+   *  sealed at `createListing`). Mutually exclusive with `isBuyer`. */
+  readonly isSeller: boolean;
 }
 
 /** Pure derivation of the primary CTA. Encodes the SR4/SR5 contract guards so
  *  no offered action can revert (wrong role, closed/open window, exhausted
  *  rounds, winner-self-appeal, wrong appealRound for the terminator). */
 export function availableAction(input: AvailableActionInput): DisputeAction {
-  const { status, appealRound, currentRuling, nowSec, disputeDeadline, retrialDeadline, isBuyer } =
+  const { status, appealRound, currentRuling, nowSec, disputeDeadline, retrialDeadline, isBuyer, isSeller } =
     input;
   const appealWindowOpen = nowSec <= retrialDeadline;
   const canStillAppeal = appealRound < 2;
@@ -592,12 +599,17 @@ export function availableAction(input: AvailableActionInput): DisputeAction {
       return "none";
 
     case ESCROW_STATUS.AwaitingFinalization:
-      // A majority verdict (ruling 1 or 2) is in its 24h appeal window.
+      // A majority verdict (ruling 1 or 2) is in its 24h appeal window. Only the
+      // LOSER of the round may appeal (`OnlyLosingPartyMayAppeal`); the winner
+      // self-appealing would revert, so it is never offered.
       if (!appealWindowOpen) return "finalize";
       if (!canStillAppeal) return "none";
       // ruling 1 = seller wins → buyer is the loser and may appeal.
-      // ruling 2 = buyer wins → buyer is the winner (publisher appeals, not us).
-      return currentRuling === RULING.SellerWins && isBuyer ? "appealLoser" : "none";
+      // ruling 2 = buyer wins → publisher (= seller) is the loser, `loser =
+      //   listing.publisher`, and may appeal (burner-routed, 2×/4× courtCost).
+      if (currentRuling === RULING.SellerWins && isBuyer) return "appealLoser";
+      if (currentRuling === RULING.BuyerWins && isSeller) return "appealLoser";
+      return "none";
 
     case ESCROW_STATUS.AwaitingRetrial:
       // A no-majority round. Buyer-only free appeal while the window is open.
@@ -638,11 +650,21 @@ export function appealValueFor(action: DisputeAction, appealCostWei: bigint): bi
 }
 
 /** Terminal-outcome label that disambiguates the 50/50 fallback (which lands in
- *  the `DisputeEndedPublisherWon` status) from a genuine publisher win. */
-export function disputeOutcomeLabel(status: number, isFallback: boolean): string | null {
-  if (status === ESCROW_STATUS.DisputeEndedBuyerWon) return "Dispute resolved — you were refunded";
+ *  the `DisputeEndedPublisherWon` status) from a genuine publisher win.
+ *  Perspective-aware via `isBuyer`: the same terminal status reads "you were
+ *  refunded" / "publisher won" for the buyer but "buyer was refunded" / "you
+ *  won" for the publisher. The 50/50 fallback copy is role-neutral. */
+export function disputeOutcomeLabel(
+  status: number,
+  isFallback: boolean,
+  isBuyer: boolean
+): string | null {
+  if (status === ESCROW_STATUS.DisputeEndedBuyerWon) {
+    return isBuyer ? "Dispute resolved — you were refunded" : "Dispute resolved — the buyer was refunded";
+  }
   if (status === ESCROW_STATUS.DisputeEndedPublisherWon) {
-    return isFallback ? "Settled 50/50 — no majority after appeals" : "Dispute resolved — publisher won";
+    if (isFallback) return "Settled 50/50 — no majority after appeals";
+    return isBuyer ? "Dispute resolved — publisher won" : "Dispute resolved — you won";
   }
   return null;
 }

@@ -45,7 +45,7 @@ export {
   executeAppealFallback,
   triggerDefaultFinalization,
   encodeAppealCall,
-  appealAsBuyer,
+  appealViaProxy,
   uploadEvidenceArtifact,
   findDisputeId,
   readCourtState,

@@ -27,7 +27,7 @@ import { useWallet } from "@/components/providers/viem-wallet-provider";
 import type { PurchaseWriteDeps } from "./buy";
 import { ESCROW_STATUS } from "./escrow";
 import {
-  appealAsBuyer,
+  appealViaProxy,
   appealValueFor,
   executeAppealFallback,
   finalizeIfAppealWindowClosed,
@@ -84,6 +84,8 @@ export interface UseDisputeFlow {
   readonly court: CourtState | null;
   /** Whether the connected wallet is this escrow's buyer. */
   readonly isBuyer: boolean;
+  /** Whether the connected wallet is this escrow's seller (= publisher). */
+  readonly isSeller: boolean;
   /** Connected + on a chain that can write (Sepolia). */
   readonly ready: boolean;
   readonly notReadyReason: string | null;
@@ -294,7 +296,7 @@ export function useDisputeFlow({
       );
       const stakeDeps: StakeOpDeps = { ...deps, burner: b, proxyAddr };
       setPhase({ kind: "appealing", court, label: stakeLabel({ kind: "awaitingWallet" }) });
-      await appealAsBuyer(
+      await appealViaProxy(
         {
           escrowId: court.escrowId,
           appealValueWei,
@@ -354,6 +356,8 @@ export function useDisputeFlow({
   const isConnected = address !== null && wallet !== null;
   const isBuyer =
     !!court && !!address && court.buyer.toLowerCase() === (address as Address).toLowerCase();
+  const isSeller =
+    !!court && !!address && court.seller.toLowerCase() === (address as Address).toLowerCase();
   const ready = isConnected && features.fheWritesEnabled;
   const notReadyReason = !isConnected
     ? "Connect a wallet to manage this dispute."
@@ -365,6 +369,7 @@ export function useDisputeFlow({
     phase,
     court,
     isBuyer,
+    isSeller,
     ready,
     notReadyReason,
     refresh,

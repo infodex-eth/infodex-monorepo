@@ -99,7 +99,7 @@ export function DisputeRowActions({
   });
   const [modal, setModal] = useState<null | "raise" | "appeal" | "evidence">(null);
 
-  const { phase, court, isBuyer } = flow;
+  const { phase, court, isBuyer, isSeller } = flow;
   const phaseError = phase.kind === "error" ? phase.message : null;
 
   if (!court) {
@@ -114,6 +114,7 @@ export function DisputeRowActions({
     disputeDeadline: court.disputeDeadline,
     retrialDeadline: court.retrialDeadline,
     isBuyer,
+    isSeller,
   });
 
   const inFlight = phase.kind !== "ready" && phase.kind !== "error";
@@ -129,7 +130,7 @@ export function DisputeRowActions({
         ? "Submitting evidence…"
         : null;
 
-  const outcome = disputeOutcomeLabel(court.status, court.isFallback);
+  const outcome = disputeOutcomeLabel(court.status, court.isFallback, isBuyer);
   const showEvidence = canSubmitEvidence(court.status);
   const isTie = court.status === ESCROW_STATUS.AwaitingRetrial;
   // The appeal panel needs the per-round base cost; derive it from `appealCost`
@@ -278,6 +279,7 @@ export function DisputeRowActions({
       {modal === "appeal" && (
         <AppealModal
           isTie={isTie}
+          appellantSide={isSeller ? "publisher" : "buyer"}
           snapshotCourtCostWei={snapshotCourtCostWei}
           currentRound={appealRound01}
           appealCostWei={court.appealCostWei}

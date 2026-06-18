@@ -31,6 +31,7 @@ function input(overrides: Partial<AvailableActionInput>): AvailableActionInput {
     disputeDeadline: OPEN,
     retrialDeadline: OPEN,
     isBuyer: true,
+    isSeller: false,
     ...overrides,
   };
 }
@@ -115,6 +116,63 @@ describe("availableAction — the UI never offers a reverting action", () => {
   });
 });
 
+describe("availableAction — seller (publisher) role", () => {
+  // The seller is escrow.seller (= listing.publisher) and is never isBuyer. It is
+  // only ever offered the loser-appeal on a BuyerWins majority plus the
+  // role-agnostic terminators — never raise, never a tie appeal, never a
+  // winner self-appeal.
+  const asSeller = { isBuyer: false, isSeller: true } as const;
+
+  describe("AwaitingFinalization (majority verdict)", () => {
+    const base = { status: ESCROW_STATUS.AwaitingFinalization, ...asSeller };
+
+    it("BuyerWins (ruling 2) inside the window with rounds left → appeal (publisher is the loser)", () => {
+      expect(availableAction(input({ ...base, currentRuling: 2, appealRound: 0 }))).toBe("appealLoser");
+      expect(availableAction(input({ ...base, currentRuling: 2, appealRound: 1 }))).toBe("appealLoser");
+    });
+
+    it("SellerWins (ruling 1) → none (the publisher won — no winner self-appeal)", () => {
+      expect(availableAction(input({ ...base, currentRuling: 1 }))).toBe("none");
+    });
+
+    it("BuyerWins but rounds exhausted (round 2) → none", () => {
+      expect(availableAction(input({ ...base, currentRuling: 2, appealRound: 2 }))).toBe("none");
+    });
+
+    it("BuyerWins but window closed → finalize (anyone)", () => {
+      expect(availableAction(input({ ...base, currentRuling: 2, retrialDeadline: CLOSED }))).toBe(
+        "finalize"
+      );
+    });
+  });
+
+  it("AwaitingBuyerDecision → none (raises are buyer-only — the seller never raises)", () => {
+    expect(availableAction(input({ status: ESCROW_STATUS.AwaitingBuyerDecision, ...asSeller }))).toBe(
+      "none"
+    );
+  });
+
+  it("AwaitingRetrial open window → none (tie / no-majority appeals are buyer-only)", () => {
+    expect(
+      availableAction(input({ status: ESCROW_STATUS.AwaitingRetrial, appealRound: 0, ...asSeller }))
+    ).toBe("none");
+    expect(
+      availableAction(input({ status: ESCROW_STATUS.AwaitingRetrial, appealRound: 1, ...asSeller }))
+    ).toBe("none");
+  });
+
+  it("AwaitingRetrial window closed → the same role-agnostic terminators the buyer sees", () => {
+    const base = { status: ESCROW_STATUS.AwaitingRetrial, retrialDeadline: CLOSED, ...asSeller };
+    expect(availableAction(input({ ...base, appealRound: 0 }))).toBe("triggerDefault");
+    expect(availableAction(input({ ...base, appealRound: 1 }))).toBe("fallback");
+    expect(availableAction(input({ ...base, appealRound: 2 }))).toBe("fallback");
+  });
+
+  it("InDispute → none (voting; evidence is the only — secondary — option)", () => {
+    expect(availableAction(input({ status: ESCROW_STATUS.InDispute, ...asSeller }))).toBe("none");
+  });
+});
+
 describe("canSubmitEvidence", () => {
   it("is true only during an active dispute", () => {
     expect(canSubmitEvidence(ESCROW_STATUS.InDispute)).toBe(true);
@@ -141,13 +199,30 @@ describe("appealValueFor", () => {
 });
 
 describe("disputeOutcomeLabel", () => {
-  it("labels buyer/publisher wins and disambiguates the 50/50 fallback", () => {
-    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedBuyerWon, false)).toMatch(/refunded/i);
-    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, false)).toMatch(
+  it("labels outcomes from the buyer's perspective and disambiguates the 50/50 fallback", () => {
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedBuyerWon, false, true)).toMatch(
+      /you were refunded/i
+    );
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, false, true)).toMatch(
       /publisher won/i
     );
-    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, true)).toMatch(/50\/50/);
-    expect(disputeOutcomeLabel(ESCROW_STATUS.InDispute, false)).toBeNull();
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, true, true)).toMatch(/50\/50/);
+    expect(disputeOutcomeLabel(ESCROW_STATUS.InDispute, false, true)).toBeNull();
+  });
+
+  it("flips the win/loss copy for the publisher; the 50/50 fallback stays role-neutral", () => {
+    // Publisher (isBuyer=false): a buyer-won verdict means the publisher LOST —
+    // never the buyer-centric "you were refunded".
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedBuyerWon, false, false)).toMatch(
+      /buyer was refunded/i
+    );
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedBuyerWon, false, false)).not.toMatch(
+      /you were refunded/i
+    );
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, false, false)).toMatch(
+      /you won/i
+    );
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, true, false)).toMatch(/50\/50/);
   });
 });
 

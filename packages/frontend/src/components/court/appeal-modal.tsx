@@ -6,11 +6,14 @@
 
 import { formatEther } from "viem";
 
-import { AppealCtaPanel } from "./appeal-cta-panel";
+import { AppealCtaPanel, type AppellantSide } from "./appeal-cta-panel";
 
 export interface AppealModalProps {
   /** No-majority (tie) appeal — buyer-only, free. Otherwise majority-loser. */
   readonly isTie: boolean;
+  /** Which losing party is appealing — drives the CTA copy ("Appeal as buyer /
+   *  publisher" + opponent labels). Tie appeals are buyer-only. */
+  readonly appellantSide: AppellantSide;
   readonly snapshotCourtCostWei: bigint;
   /** 0 = first appeal (round 1, 2×), 1 = second appeal (round 2, 4×). */
   readonly currentRound: 0 | 1;
@@ -24,6 +27,7 @@ export interface AppealModalProps {
 
 export function AppealModal({
   isTie,
+  appellantSide,
   snapshotCourtCostWei,
   currentRound,
   appealCostWei,
@@ -54,7 +58,7 @@ export function AppealModal({
             </p>
             <AppealCtaPanel
               snapshotCourtCostWei={snapshotCourtCostWei}
-              appellantSide="buyer"
+              appellantSide={appellantSide}
               currentRound={currentRound}
             />
             <div class="text-sm flex items-baseline gap-2 mt-2">
