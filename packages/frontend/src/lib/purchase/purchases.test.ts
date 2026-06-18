@@ -14,7 +14,7 @@ import { findMyPurchases } from "./purchases";
 
 const BUYER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as const;
 const SEPOLIA = 11155111;
-const SEPOLIA_FLOOR = 11_056_563n; // COPY_PURCHASED_FROM_BLOCK[sepolia] (M21.1 deploy)
+const SEPOLIA_FLOOR = 11_077_733n; // COPY_PURCHASED_FROM_BLOCK[sepolia] (M22.6 deploy)
 
 interface CopyLog {
   args: { buyer: string; listingIdx: bigint; escrowId: bigint };

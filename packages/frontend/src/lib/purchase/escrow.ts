@@ -108,13 +108,13 @@ export const COPY_PURCHASED_EVENT = parseAbiItem(
 
 /** Per-chain lower bound for the `CopyPurchased` getLogs scan — now used ONLY by
  *  the retained chunked-scan fallbacks (sites 1–3) behind the M21.1 on-chain
- *  getters. The M21.1 Sepolia redeploy of `FHEListingsGate` landed at block
- *  11_056_563 — a safe floor: the address filter ignores anything before it, and
+ *  getters. The M22.6 Sepolia redeploy of `FHEListingsGate` landed at block
+ *  11_077_733 — a safe floor: the address filter ignores anything before it, and
  *  a later redeploy only widens an empty prefix. Other chains scan from genesis
  *  (buying is Sepolia-only). Exported and shared with `purchases.ts` /
  *  `dispute.ts`. */
 export const COPY_PURCHASED_FROM_BLOCK: Record<number, bigint> = {
-  11155111: 11_056_563n, // sepolia (M21.1 deploy block)
+  11155111: 11_077_733n, // sepolia (M22.6 deploy block)
 };
 
 /** Single-listing purchase restore (B1, site 2). Reads the on-chain
