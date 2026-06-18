@@ -571,10 +571,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // the live `ethPriceUsd8Dec` and snapshots the result, so a later
         // `setEthPriceUsd` only affects listings created after it.
         uint256 weiPerCent = 1e24 / ethPriceUsd8Dec;
-        uint128 courtCostWei = uint128(
-            BASE_COURT_COST_WEI + ((uint256(priceCentsUSD) * 3) / 100) * weiPerCent
-        );
-        uint128 deterrenceWei = uint128(((uint256(priceCentsUSD) * 10) / 100) * weiPerCent);
+        // M22.8 (L2): SafeCast the dispute-cost snapshots. Bounded by
+        // construction (priceCentsUSD fits the listing's USD-cent field), so
+        // this is defense-in-depth — a SafeCast revert beats a silent truncation.
+        uint128 courtCostWei =
+            (BASE_COURT_COST_WEI + ((uint256(priceCentsUSD) * 3) / 100) * weiPerCent).toUint128();
+        uint128 deterrenceWei = (((uint256(priceCentsUSD) * 10) / 100) * weiPerCent).toUint128();
 
         euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
         FHE.allowThis(keyCt);
@@ -1036,8 +1038,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             uint256 cost = arbitratorContract.appealCost(disputeID, "");
             if (msg.value != cost) revert InvalidAppealStake();
 
-            uint128 ownTopUp = uint128(cost / 2);
-            uint128 contingent = uint128(cost - cost / 2);
+            // M22.8 (L2): SafeCast the appeal split. `cost` is the arbitrator's
+            // appealCost (bounded), so defense-in-depth.
+            uint128 ownTopUp = (cost / 2).toUint128();
+            uint128 contingent = (cost - cost / 2).toUint128();
 
             // Symmetric per-round top-up. The own-top-up flows with the
             // appellant's stake; the contingent goes to the opposing side
@@ -1285,7 +1289,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             uint256 fromStakePlatform =
                 drawableLeftAfterJurors > deterrenceWei ? deterrenceWei : drawableLeftAfterJurors;
             uint256 slashedBase = fromStakeJurors + fromStakePlatform;
-            listing.stakedWei -= uint128(slashedBase);
+            // M22.8 (L2): SafeCast. `slashedBase <= drawableBase <= stakedWei`
+            // (uint128) by construction, so defense-in-depth.
+            listing.stakedWei -= slashedBase.toUint128();
             // M22.4 (M-REP): the slashed base leaves the aggregate.
             publisherLockedStakeWei[listing.publisher] -= slashedBase;
             emit StakeSlashed(listingIdx, escrowId, slashedBase);
@@ -1387,7 +1393,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             // (clamped deduction + full refund). `listing.stakedWei` (base
             // deterrence stake) is untouched on a seller win (SR1).
             uint256 stakeDeduction = publisherAppealOwn + loserContingentRefund;
-            publisherAppealHeldWei[escrowId] -= uint128(stakeDeduction);
+            // M22.8 (L2): SafeCast. The bucket holds EXACTLY this escrow's appeal
+            // portion (== stakeDeduction) by construction, so defense-in-depth.
+            publisherAppealHeldWei[escrowId] -= stakeDeduction.toUint128();
 
             if (publisherAppealOwn > 0) {
                 escrowState.pendingWithdrawals[listing.publisher] += publisherAppealOwn;
