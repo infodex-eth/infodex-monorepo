@@ -90,7 +90,7 @@ describe("availableAction — the UI never offers a reverting action", () => {
       expect(availableAction(input({ ...base, appealRound: 2 }))).toBe("none");
     });
 
-    it("window closed: round-2 → fallback, round-0 → default, round-1 → none (no terminator)", () => {
+    it("window closed: round-2 → fallback, round-1 → fallback (H3/M22.2b), round-0 → default", () => {
       expect(availableAction(input({ ...base, appealRound: 2, retrialDeadline: CLOSED }))).toBe(
         "fallback"
       );
@@ -98,7 +98,7 @@ describe("availableAction — the UI never offers a reverting action", () => {
         "triggerDefault"
       );
       expect(availableAction(input({ ...base, appealRound: 1, retrialDeadline: CLOSED }))).toBe(
-        "none"
+        "fallback"
       );
     });
   });

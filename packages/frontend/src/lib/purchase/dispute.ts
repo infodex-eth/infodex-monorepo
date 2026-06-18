@@ -604,12 +604,12 @@ export function availableAction(input: AvailableActionInput): DisputeAction {
       if (appealWindowOpen) {
         return canStillAppeal && isBuyer ? "appealTieBuyer" : "none";
       }
-      // Window closed without a further appeal:
-      if (appealRound >= 2) return "fallback"; // round-2 no-majority → 50/50
+      // Window closed without a further appeal. H3 / M22.2b widened the
+      // `executeAppealFallback` round guard to "revert only when appealRound
+      // == 0", so a round-1 OR round-2 abandonment routes to the same 50/50
+      // body; round 0 stays owned by `triggerDefaultFinalization`.
       if (appealRound === 0) return "triggerDefault"; // round-0 tie abandoned → default
-      // appealRound === 1 abandoned has no on-chain terminator in v1 (contract
-      // gap) — offer nothing rather than a reverting tx.
-      return "none";
+      return "fallback"; // round-1/2 no-majority → 50/50
 
     default:
       // Reviewed / ChallengePeriodEnded / DisputeEnded* — terminal, no action.
