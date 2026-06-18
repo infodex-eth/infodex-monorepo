@@ -2498,4 +2498,57 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(agg.count).to.eq(1n); // a genuine 0 increments count (≠ the 255 no-rating sentinel)
     });
   });
+
+  describe("M23.1 — publisher profile pointer", () => {
+    const priceCents = 10_00n;
+    const cc = courtCostWeiFor(priceCents);
+    const dt = deterrenceWeiFor(priceCents);
+    const MANIFEST = ethers.encodeBytes32String("profile-v1");
+
+    /// Publish one listing as alice via her proxy. `createListing` lazy-registers
+    /// the resolved wallet (alice, NOT the proxy) as a publisher and pushes the
+    /// listing index into her gallery → a length-1 `listingsIdxs`.
+    async function publishOne() {
+      const args = await makeArgs({ priceCentsUSD: priceCents });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+    }
+
+    it("setProfileManifest stores + emits; getPublisherProfile returns the pointer + length-1 gallery", async () => {
+      await publishOne();
+
+      // Keyed by msg.sender = alice (the resolved publisher wallet) — the public
+      // profile path is deliberately NOT burner-proxy-routed.
+      await expect(contract.connect(signers.alice).setProfileManifest(MANIFEST))
+        .to.emit(contract, "PublisherProfileUpdated")
+        .withArgs(signers.alice.address, MANIFEST);
+
+      const [selfAddress, profileManifestId, listingsIdxs] =
+        await contract.getPublisherProfile(signers.alice.address);
+      expect(selfAddress).to.eq(signers.alice.address);
+      expect(profileManifestId).to.eq(MANIFEST);
+      expect(listingsIdxs.length).to.eq(1); // one publish → length-1 gallery
+      expect(listingsIdxs[0]).to.eq(0n); // the first listing index
+    });
+
+    it("a non-publisher reverts NotAPublisher on both setProfileManifest and getPublisherProfile", async () => {
+      // charlie never published / registered as a publisher.
+      await expect(
+        contract.connect(signers.charlie).setProfileManifest(MANIFEST),
+      ).to.be.revertedWithCustomError(contract, "NotAPublisher");
+      await expect(
+        contract.getPublisherProfile(signers.charlie.address),
+      ).to.be.revertedWithCustomError(contract, "NotAPublisher");
+    });
+
+    it("an unset profile reads bytes32(0) (ethers.ZeroHash)", async () => {
+      // alice is registered by the publish (lazy-register initializer) but never
+      // calls setProfileManifest → the pointer is its bytes32(0) default.
+      await publishOne();
+
+      const [, profileManifestId] = await contract.getPublisherProfile(signers.alice.address);
+      expect(profileManifestId).to.eq(ethers.ZeroHash);
+    });
+  });
 });
