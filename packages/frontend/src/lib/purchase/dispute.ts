@@ -46,7 +46,9 @@ import {
   submitFundTransaction,
   uploadDataItem,
   wincToWei,
+  type Evidence,
 } from "@/lib/publish";
+import { fetchEvidence } from "@/lib/arweave/fetch";
 
 import type { PurchaseWriteDeps } from "./buy";
 import { COPY_PURCHASED_FROM_BLOCK, ESCROW_STATUS, readEscrow } from "./escrow";
@@ -71,6 +73,15 @@ const DISPUTE_EVENT = parseAbiItem(
   "event Dispute(address indexed _arbitrator, uint256 indexed _disputeID, uint256 _metaEvidenceID, uint256 _evidenceGroupID)"
 );
 
+// ERC-1497 evidence (emit-only — IArbitrable stores no evidence on-chain). The
+// at-raise `Evidence` (M23.2) and any later `submitEvidence` share the INDEXED
+// `_evidenceGroupID = escrowId`, so one escrow-scoped scan returns the full
+// trail. Unlike `DISPUTE_EVENT` (whose group id is NOT indexed → filtered
+// client-side), this is a server-side topic filter.
+const EVIDENCE_EVENT = parseAbiItem(
+  "event Evidence(address indexed _arbitrator, uint256 indexed _evidenceGroupID, address indexed _party, string _evidence)"
+);
+
 // ---------------------------------------------------------------------------
 // Wallet-direct writes (no burner).
 // ---------------------------------------------------------------------------
@@ -81,10 +92,17 @@ export interface RaiseDisputeArgs {
    *  snapshotDeterrenceWei` (contract refunds any excess). */
   readonly snapshotCourtCostWei: bigint;
   readonly snapshotDeterrenceWei: bigint;
+  /** ERC-1497 evidence URI for the at-raise `Evidence` emit (M23.2). REQUIRED
+   *  and non-empty — the contract reverts `EmptyEvidence` otherwise. Resolved by
+   *  `useDisputeFlow.raise` from the raise modal's upload-or-paste input (the
+   *  same `SubmitEvidenceInput` resolution `submitEvidence` uses). */
+  readonly evidenceURI: string;
 }
 
 /** Raise a dispute on the Small fast-lane. One wallet popup; waits the receipt
- *  and reads the `disputeId` from the `Dispute` event. */
+ *  and reads the `disputeId` from the `Dispute` event. The 3-arg M23.2 contract
+ *  emits `Evidence(arbitrator, escrowId, buyer, evidenceURI)` atomically with
+ *  `Dispute`, so the claim is on-chain in the same tx. */
 export async function raiseDispute(
   args: RaiseDisputeArgs,
   deps: PurchaseWriteDeps
@@ -94,11 +112,10 @@ export async function raiseDispute(
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,
     functionName: "raiseDispute",
-    // M23.3 carried-fix (M22.6→M22.7.0 pattern): raiseDispute is now 3-arg —
-    // the contract requires a non-empty `evidenceURI` (reverts EmptyEvidence).
-    // The empty-string placeholder greens the typecheck but leaves dispute-raise
-    // intentionally broken at runtime until M23.9 wires a real evidence URI.
-    args: [args.escrowId, CourtTier.Small, ""],
+    // 3-arg M23.2 raiseDispute: the non-empty `evidenceURI` (3rd positional arg,
+    // before `value`) clears the `EmptyEvidence` require. `useDisputeFlow.raise`
+    // guarantees it is non-empty (modal `canSubmit` gate + upload-or-paste).
+    args: [args.escrowId, CourtTier.Small, args.evidenceURI],
     value,
     account: deps.walletAddr,
     chain: deps.walletChain,
@@ -553,6 +570,76 @@ export async function readCourtState(
     rulingHistory,
     isFallback,
   };
+}
+
+export interface DisputeEvidenceEntry {
+  /** The submitter (`msg.sender` at raise / `submitEvidence`) — buyer or seller. */
+  readonly party: Address;
+  /** The on-chain `evidenceURI` string — a pointer to the ERC-1497 evidence JSON. */
+  readonly evidenceURI: string;
+  readonly blockNumber: bigint;
+  /** Resolved ERC-1497 evidence JSON, or `null` when the artifact fetch/parse
+   *  failed (the row is kept with its raw `evidenceURI` either way). */
+  readonly evidence: Evidence | null;
+}
+
+/** Read an escrow's full ERC-1497 evidence trail. Evidence is emit-only (M23.2 /
+ *  IArbitrable: no on-chain storage or getter), so this is a BOUNDED scan per the
+ *  Bounded-reads invariant — keyed on the INDEXED `_evidenceGroupID = escrowId`
+ *  (a server-side filter), lower-bounded by the sale block
+ *  (`buyerToBlockNumberAtSale`, falling back to the `COPY_PURCHASED_FROM_BLOCK`
+ *  floor only when the getter is absent), chunked ≤9k via `getLogsChunked` —
+ *  never `deployBlock → latest`. Deliberately OUT of `readCourtState`: the Arweave
+ *  fetches are slow/failable, so each is resolved here and a per-item failure
+ *  keeps the row (with its raw URI) instead of dropping it. Shared buyer +
+ *  publisher surface. */
+export async function readDisputeEvidence(
+  escrowId: bigint,
+  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
+): Promise<DisputeEvidenceEntry[]> {
+  const escrow = await readEscrow(escrowId, deps);
+  const itemIdx = escrow.itemIdx as bigint;
+  const buyer = escrow.buyer as Address;
+
+  // Lower bound = the buyer's sale block (no evidence can predate the sale). The
+  // floor fallback fires ONLY when the getter is missing (old deploy / wrong
+  // chain), mirroring `findMyPurchase`'s `isMissingGetter` gate.
+  let fromBlock: bigint;
+  try {
+    const saleBlock = await deps.publicClient.readContract({
+      address: FHEListingsGate.address,
+      abi: FHEListingsGate.abi,
+      functionName: "buyerToBlockNumberAtSale",
+      args: [itemIdx, buyer],
+    });
+    fromBlock = saleBlock as bigint;
+  } catch (err) {
+    if (!isMissingGetter(err)) throw err;
+    fromBlock = COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n;
+  }
+
+  const logs = await getLogsChunked(deps.publicClient, {
+    address: FHEListingsGate.address,
+    event: EVIDENCE_EVENT,
+    args: { _evidenceGroupID: escrowId },
+    fromBlock,
+  });
+
+  return Promise.all(
+    logs.map(async (log) => {
+      const party = log.args._party as Address;
+      const evidenceURI = log.args._evidence as string;
+      const blockNumber = log.blockNumber ?? 0n;
+      let evidence: Evidence | null = null;
+      try {
+        evidence = await fetchEvidence(evidenceURI);
+      } catch {
+        // Tolerate a per-item fetch/parse failure — keep the row with its raw URI.
+        evidence = null;
+      }
+      return { party, evidenceURI, blockNumber, evidence };
+    })
+  );
 }
 
 // ---------------------------------------------------------------------------

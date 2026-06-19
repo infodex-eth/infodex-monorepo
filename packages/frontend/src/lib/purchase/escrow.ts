@@ -54,6 +54,24 @@ export function isValidRating(rating: number): boolean {
   return Number.isInteger(rating) && rating >= RATING_MIN && rating <= RATING_MAX;
 }
 
+/** A listing's aggregate rating from `getListingRating(idx) → (sum, count)`
+ *  (M23.0): running totals over RATED approvals only. Auto-settled (255-sentinel)
+ *  and disputed sales write nothing on-chain by design, so `count` is "rated
+ *  approvals", not "total sales". */
+export interface ListingRating {
+  readonly sum: bigint;
+  readonly count: bigint;
+}
+
+/** Client-side average on the 0–10 scale, or `null` when there are no ratings
+ *  yet (`count == 0` — guards div-by-zero). The getter stores the totals, never
+ *  an average. A soft, supplementary signal — distinct from the hard
+ *  `getTrustValue` coverage %. */
+export function listingRatingAverage(rating: ListingRating | undefined): number | null {
+  if (!rating || rating.count === 0n) return null;
+  return Number(rating.sum) / Number(rating.count);
+}
+
 /** Live `getEscrow` read (no cache — escrow status drives the state machine). */
 export async function readEscrow(
   escrowId: bigint,
@@ -106,15 +124,16 @@ export const COPY_PURCHASED_EVENT = parseAbiItem(
   "event CopyPurchased(address indexed buyer, uint64 indexed listingIdx, uint256 escrowId)"
 );
 
-/** Per-chain lower bound for the `CopyPurchased` getLogs scan — now used ONLY by
- *  the retained chunked-scan fallbacks (sites 1–3) behind the M21.1 on-chain
- *  getters. The M22.6 Sepolia redeploy of `FHEListingsGate` landed at block
- *  11_077_733 — a safe floor: the address filter ignores anything before it, and
- *  a later redeploy only widens an empty prefix. Other chains scan from genesis
- *  (buying is Sepolia-only). Exported and shared with `purchases.ts` /
- *  `dispute.ts`. */
+/** Per-chain lower bound for the `CopyPurchased` getLogs scan — used by the
+ *  retained chunked-scan fallbacks (sites 1–3) behind the M21.1 on-chain getters
+ *  AND as the missing-getter fallback floor for the M23.9 evidence-log scan
+ *  (`readDisputeEvidence`). The M23.3 Sepolia redeploy of `FHEListingsGate`
+ *  landed at block 11_091_094 — a safe floor: the address filter ignores
+ *  anything before it, and a later redeploy only widens an empty prefix. Other
+ *  chains scan from genesis (buying is Sepolia-only). Exported and shared with
+ *  `purchases.ts` / `dispute.ts`. */
 export const COPY_PURCHASED_FROM_BLOCK: Record<number, bigint> = {
-  11155111: 11_077_733n, // sepolia (M22.6 deploy block)
+  11155111: 11_091_094n, // sepolia (M23.3 deploy block)
 };
 
 /** Single-listing purchase restore (B1, site 2). Reads the on-chain

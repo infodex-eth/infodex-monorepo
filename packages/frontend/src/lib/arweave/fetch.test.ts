@@ -19,7 +19,13 @@ import {
   SERVE_BY_ID_BACKOFF_BASE_MS,
   SERVE_BY_ID_GATEWAYS,
 } from "./gateways";
-import { fetchByIdRaw, fetchManifestContent, fetchPublicMd, manifestExists } from "./fetch";
+import {
+  fetchByIdRaw,
+  fetchManifestContent,
+  fetchPublicMd,
+  manifestExists,
+  parseArweaveId,
+} from "./fetch";
 
 const MANIFEST = ("0x" + "ab".repeat(32)) as `0x${string}`;
 
@@ -190,6 +196,36 @@ describe("fetchManifestContent (race)", () => {
     });
 
     await expect(fetchPublicMd(MANIFEST)).resolves.toBe("# md");
+  });
+});
+
+describe("parseArweaveId", () => {
+  // A representative 43-char base64url data-item id.
+  const ID = "k1QM4n_Tf3-xampleIdAbc123def456GHI789jkl0MN";
+
+  it("returns a bare id unchanged", () => {
+    expect(parseArweaveId(ID)).toBe(ID);
+  });
+
+  it("strips a full https://arweave.net/<id> gateway URL", () => {
+    expect(parseArweaveId(`https://arweave.net/${ID}`)).toBe(ID);
+  });
+
+  it("strips an ar://<id> scheme", () => {
+    expect(parseArweaveId(`ar://${ID}`)).toBe(ID);
+  });
+
+  it("keeps only the first segment of <id>/<path>", () => {
+    expect(parseArweaveId(`${ID}/metaEvidence.json`)).toBe(ID);
+  });
+
+  it("strips both the gateway origin and a trailing /<path>", () => {
+    expect(parseArweaveId(`https://arweave.net/${ID}/public.md`)).toBe(ID);
+  });
+
+  it("drops a query string / hash and trims surrounding whitespace", () => {
+    expect(parseArweaveId(`  https://arweave.net/${ID}?x=1#frag  `)).toBe(ID);
+    expect(parseArweaveId(`ar://${ID}/child?y=2`)).toBe(ID);
   });
 });
 

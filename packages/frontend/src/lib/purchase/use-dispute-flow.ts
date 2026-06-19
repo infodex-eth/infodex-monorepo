@@ -92,7 +92,7 @@ export interface UseDisputeFlow {
   refresh(): Promise<void>;
   /** Action methods resolve `true` on success so the caller can close its
    *  modal; on failure they leave the phase in `error` and resolve `false`. */
-  raise(): Promise<boolean>;
+  raise(input: SubmitEvidenceInput): Promise<boolean>;
   appeal(): Promise<boolean>;
   submitEvidence(input: SubmitEvidenceInput): Promise<boolean>;
   /** Run whichever "anyone can call" terminator the current state allows. */
@@ -213,29 +213,67 @@ export function useDisputeFlow({
     setPhase({ kind: "error", message: friendlyDisputeError(err), recover: { kind: "ready", court } });
   }, []);
 
-  const raise = useCallback(async (): Promise<boolean> => {
-    const court = readyCourt();
-    if (!court) return false;
-    if (snapshotCourtCostWei === undefined || snapshotDeterrenceWei === undefined) {
-      setPhase({
-        kind: "error",
-        message: "Listing details are unavailable — can't read the dispute stake.",
-        recover: { kind: "ready", court },
-      });
-      return false;
-    }
-    const deps = getWriteDeps();
-    if (!deps) return false;
-    setPhase({ kind: "raising", court });
-    try {
-      await raiseDispute({ escrowId: court.escrowId, snapshotCourtCostWei, snapshotDeterrenceWei }, deps);
-      await refresh();
-      return true;
-    } catch (err) {
-      fail(err, court);
-      return false;
-    }
-  }, [readyCourt, getWriteDeps, snapshotCourtCostWei, snapshotDeterrenceWei, refresh, fail]);
+  const raise = useCallback(
+    async (sub: SubmitEvidenceInput): Promise<boolean> => {
+      const court = readyCourt();
+      if (!court) return false;
+      if (snapshotCourtCostWei === undefined || snapshotDeterrenceWei === undefined) {
+        setPhase({
+          kind: "error",
+          message: "Listing details are unavailable — can't read the dispute stake.",
+          recover: { kind: "ready", court },
+        });
+        return false;
+      }
+      const deps = getWriteDeps();
+      if (!deps) return false;
+      try {
+        // Resolve the mandatory evidence URI exactly as `submitEvidence` does:
+        // a pasted URI is used as-is; an upload is burner-funded and completes
+        // BEFORE the wallet popup. The raise itself stays wallet-direct (value =
+        // court + deterrence) — only the optional upload routes through the burner.
+        let evidenceURI: string;
+        if (sub.kind === "uri") {
+          evidenceURI = sub.evidenceURI;
+        } else {
+          setPhase({ kind: "onboarding", court, label: "Preparing your burner…" });
+          const b = await ensureBurner();
+          const uploadDeps: BurnerUploadDeps = { ...deps, burner: b };
+          setPhase({ kind: "uploading", court, label: uploadLabel("signing") });
+          const res = await uploadEvidenceArtifact(
+            {
+              fileBytes: sub.fileBytes,
+              fileName: sub.fileName,
+              contentType: sub.contentType,
+              statement: sub.statement,
+            },
+            uploadDeps,
+            (p) => setPhase((c) => (c.kind === "uploading" ? { ...c, label: uploadLabel(p) } : c))
+          );
+          evidenceURI = res.evidenceURI;
+        }
+        setPhase({ kind: "raising", court });
+        await raiseDispute(
+          { escrowId: court.escrowId, snapshotCourtCostWei, snapshotDeterrenceWei, evidenceURI },
+          deps
+        );
+        await refresh();
+        return true;
+      } catch (err) {
+        fail(err, court);
+        return false;
+      }
+    },
+    [
+      readyCourt,
+      getWriteDeps,
+      snapshotCourtCostWei,
+      snapshotDeterrenceWei,
+      ensureBurner,
+      refresh,
+      fail,
+    ]
+  );
 
   const submitEvidence = useCallback(
     async (sub: SubmitEvidenceInput): Promise<boolean> => {

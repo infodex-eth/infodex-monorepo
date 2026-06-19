@@ -20,6 +20,7 @@ export {
   escrowStatusLabel,
   canApproveDelivery,
   isValidRating,
+  listingRatingAverage,
   RATING_MIN,
   RATING_MAX,
   readEscrow,
@@ -28,7 +29,7 @@ export {
   COPY_PURCHASED_EVENT,
   COPY_PURCHASED_FROM_BLOCK,
 } from "./escrow";
-export type { EscrowData, ApproveDeliveryArgs, MyPurchase } from "./escrow";
+export type { EscrowData, ApproveDeliveryArgs, MyPurchase, ListingRating } from "./escrow";
 
 export { findMyPurchases } from "./purchases";
 export type { MyPurchaseRow } from "./purchases";
@@ -52,6 +53,7 @@ export {
   uploadEvidenceArtifact,
   findDisputeId,
   readCourtState,
+  readDisputeEvidence,
   availableAction,
   canSubmitEvidence,
   appealValueFor,
@@ -65,6 +67,7 @@ export type {
   UploadEvidenceArgs,
   CourtState,
   RulingHistoryEntry,
+  DisputeEvidenceEntry,
   DisputeAction,
   AvailableActionInput,
 } from "./dispute";

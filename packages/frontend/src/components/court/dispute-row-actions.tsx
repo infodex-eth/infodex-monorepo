@@ -8,19 +8,24 @@
 // court-progress summary (participation, ruling history, appeal countdown), and
 // the raise / appeal / evidence modals.
 
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import type { PublicClient } from "viem";
 
 import {
   availableAction,
   canSubmitEvidence,
   disputeOutcomeLabel,
   ESCROW_STATUS,
+  readDisputeEvidence,
   useDisputeFlow,
   type CourtState,
+  type DisputeEvidenceEntry,
   type MyPurchaseRow,
 } from "@/lib/purchase";
 
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
+import { useViem } from "@/components/providers/viem-provider";
+import { useChain } from "@/components/providers/chain-provider";
 
 import { AppealModal } from "./appeal-modal";
 import { RaiseDisputeModal } from "./raise-dispute-modal";
@@ -35,6 +40,101 @@ function formatWindow(secondsLeft: number): string {
   const h = Math.floor(secondsLeft / 3600);
   const m = Math.floor((secondsLeft % 3600) / 60);
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function shortAddr(addr: string): string {
+  return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
+}
+
+/** The escrow's ERC-1497 evidence trail (the at-raise claim + any later
+ *  submissions). Owns its own loading/empty/error state via a lazy
+ *  `readDisputeEvidence` — a BOUNDED, escrow-scoped log scan + Arweave fetch kept
+ *  out of `readCourtState`'s getter path. Shared buyer + publisher surface. */
+function EvidenceList({ escrowId }: { escrowId: bigint }) {
+  const client = useViem();
+  const { chain } = useChain();
+  const [state, setState] = useState<
+    | { kind: "loading" }
+    | { kind: "error" }
+    | { kind: "ready"; entries: readonly DisputeEvidenceEntry[] }
+  >({ kind: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ kind: "loading" });
+    (async () => {
+      try {
+        const entries = await readDisputeEvidence(escrowId, {
+          publicClient: client as unknown as PublicClient,
+          chainId: chain.id,
+        });
+        if (!cancelled) setState({ kind: "ready", entries });
+      } catch {
+        if (!cancelled) setState({ kind: "error" });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, chain.id, escrowId]);
+
+  return (
+    <div class="mt-1 flex flex-col gap-1 border-t border-base-300 pt-1">
+      <span class="font-semibold">
+        Evidence submitted
+        {state.kind === "loading" && (
+          <span
+            class="loading loading-dots loading-xs ml-2 align-middle"
+            aria-label="loading evidence"
+          />
+        )}
+      </span>
+      {state.kind === "error" && (
+        <p class="m-0 text-base-content/60">Couldn't load evidence — try refreshing.</p>
+      )}
+      {state.kind === "ready" && state.entries.length === 0 && (
+        <p class="m-0 text-base-content/60">No evidence submitted yet.</p>
+      )}
+      {state.kind === "ready" && state.entries.length > 0 && (
+        <ul class="m-0 flex flex-col gap-2 list-none p-0">
+          {state.entries.map((e, i) => (
+            <li key={i} class="border-l-2 border-base-300 pl-2">
+              <div class="text-xs text-base-content/50 font-mono">{shortAddr(e.party)}</div>
+              {e.evidence ? (
+                <>
+                  {e.evidence.name && <div class="font-medium">{e.evidence.name}</div>}
+                  {e.evidence.description && (
+                    <p class="m-0 text-base-content/70 whitespace-pre-wrap break-words">
+                      {e.evidence.description}
+                    </p>
+                  )}
+                  {e.evidence.fileURI && (
+                    <a
+                      href={e.evidence.fileURI}
+                      target="_blank"
+                      rel="noreferrer"
+                      class="link link-info text-xs"
+                    >
+                      View attached artifact
+                    </a>
+                  )}
+                </>
+              ) : (
+                <a
+                  href={e.evidenceURI}
+                  target="_blank"
+                  rel="noreferrer"
+                  class="link link-info text-xs break-all"
+                >
+                  {e.evidenceURI}
+                </a>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 function CourtProgress({ court, now }: { court: CourtState; now: number }) {
@@ -78,6 +178,7 @@ function CourtProgress({ court, now }: { court: CourtState; now: number }) {
           )}
         </p>
       )}
+      <EvidenceList escrowId={court.escrowId} />
     </div>
   );
 }
@@ -119,7 +220,10 @@ export function DisputeRowActions({
 
   const inFlight = phase.kind !== "ready" && phase.kind !== "error";
   const finalizing = phase.kind === "finalizing";
-  const raising = phase.kind === "raising";
+  // Raise can now upload evidence (burner-onboard → upload) before the wallet
+  // popup, so its busy-state spans onboarding/uploading/raising — not just raising.
+  const raiseBusy =
+    phase.kind === "onboarding" || phase.kind === "uploading" || phase.kind === "raising";
   const evidenceBusy =
     phase.kind === "onboarding" || phase.kind === "uploading" || phase.kind === "submittingEvidence";
   const appealBusy = phase.kind === "onboarding" || phase.kind === "appealing";
@@ -267,10 +371,11 @@ export function DisputeRowActions({
         <RaiseDisputeModal
           snapshotCourtCostWei={row.listing.snapshotCourtCostWei}
           snapshotDeterrenceWei={row.listing.snapshotDeterrenceWei}
-          busy={raising}
+          busy={raiseBusy}
+          phaseLabel={inFlightLabel}
           error={phaseError}
-          onConfirm={async () => {
-            if (await flow.raise()) setModal(null);
+          onConfirm={async (input) => {
+            if (await flow.raise(input)) setModal(null);
           }}
           onClose={closeModal}
         />

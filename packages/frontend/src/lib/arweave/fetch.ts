@@ -23,7 +23,12 @@
 // is thrown.
 
 import { hexToBytes } from "viem";
-import { PRIVATE_ENC_FILENAME, PUBLIC_MD_FILENAME, type MetaEvidence } from "@/lib/publish/erc1497";
+import {
+  PRIVATE_ENC_FILENAME,
+  PUBLIC_MD_FILENAME,
+  type Evidence,
+  type MetaEvidence,
+} from "@/lib/publish/erc1497";
 import {
   ARWEAVE_GATEWAY_TIMEOUT_MS,
   PRIMARY_ARWEAVE_GATEWAY,
@@ -53,6 +58,24 @@ export function arweaveUrl(manifestIdHex: `0x${string}`, pathInManifest?: string
   return pathInManifest
     ? `${PRIMARY_ARWEAVE_GATEWAY}/${id}/${pathInManifest}`
     : `${PRIMARY_ARWEAVE_GATEWAY}/${id}`;
+}
+
+/** Extract the bare Arweave data-item id from an `evidenceURI` — the form
+ *  gateways accept at `/raw/<id>`. Accepts a full gateway URL
+ *  (`https://arweave.net/<id>`), an `ar://<id>` URI, a bare id, and any of those
+ *  with a trailing `/<path>` (or query/hash), returning just the first path
+ *  segment. Pure (no fetch) — unit-tested across every input form. */
+export function parseArweaveId(uri: string): string {
+  let s = uri.trim();
+  if (/^ar:\/\//i.test(s)) {
+    s = s.slice("ar://".length);
+  } else {
+    // Strip an http(s) gateway origin (`https://arweave.net/`, sandbox hosts, …).
+    const origin = /^https?:\/\/[^/]+\//i.exec(s);
+    if (origin) s = s.slice(origin[0].length);
+  }
+  // Keep only the first path segment (drop `/<path>` suffixes + any query/hash).
+  return s.split(/[/?#]/)[0];
 }
 
 // --- low-level fetch primitives ---------------------------------------------
@@ -251,6 +274,29 @@ export async function fetchMetaEvidence(
 ): Promise<MetaEvidence> {
   const res = await fetchManifestContent(manifestIdHex, undefined, init);
   return (await res.json()) as MetaEvidence;
+}
+
+/** Resolve an ERC-1497 `Evidence` JSON from a stored `evidenceURI` (M23.9).
+ *  Unlike `fetchMetaEvidence`, the URI points straight at a single JSON data
+ *  item — the dispute write stores a full `https://arweave.net/<id>` item URL,
+ *  NOT a `bytes32` path manifest — so this is pure serve-by-id (no manifest-path
+ *  resolution; `manifestIdToArweavePath` / `fetchManifestContent` do not apply).
+ *  Raced across `SERVE_BY_ID_GATEWAYS` for the same reason the manifest read is:
+ *  turbo-gateway.com's optimistic cache resolves fresh evidence within seconds,
+ *  arweave.net is the always-on fallback once it settles. First leg wins; the
+ *  losers are aborted. Throws `AggregateError` if every gateway fails. */
+export async function fetchEvidence(uri: string): Promise<Evidence> {
+  const id = parseArweaveId(uri);
+  if (!id) throw new Error(`fetchEvidence: no Arweave id in "${uri}"`);
+  const ctl = new AbortController();
+  try {
+    const res = await Promise.any(
+      SERVE_BY_ID_GATEWAYS.map((gateway) => fetchByIdRaw(id, { gateway, signal: ctl.signal }))
+    );
+    return (await res.json()) as Evidence;
+  } finally {
+    ctl.abort();
+  }
 }
 
 export async function fetchPublicMd(

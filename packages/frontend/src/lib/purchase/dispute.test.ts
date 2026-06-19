@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { decodeFunctionData } from "viem";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { decodeFunctionData, type PublicClient } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
 import { buildEvidence, evidenceToBytes } from "@/lib/publish";
+import { fetchEvidence } from "@/lib/arweave/fetch";
 
 import { ESCROW_STATUS } from "./escrow";
 import {
@@ -13,8 +14,18 @@ import {
   disputeOutcomeLabel,
   encodeAppealCall,
   friendlyDisputeError,
+  readDisputeEvidence,
   type AvailableActionInput,
 } from "./dispute";
+
+// `readDisputeEvidence` resolves each evidence URI via `fetchEvidence` (Arweave);
+// stub it so the reader test stays a pure on-chain-scan unit (mirrors how
+// `purchases.test.ts` stubs the network). Spread the real module so every other
+// export stays intact.
+vi.mock("@/lib/arweave/fetch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/arweave/fetch")>();
+  return { ...actual, fetchEvidence: vi.fn() };
+});
 
 // Shared clock for the guard table. `open` windows expire in the future,
 // `closed` ones in the past.
@@ -258,5 +269,132 @@ describe("friendlyDisputeError", () => {
 
   it("passes an unrecognised message through", () => {
     expect(friendlyDisputeError(new Error("boom"))).toBe("boom");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// readDisputeEvidence — bounded, escrow-scoped emit-only scan (M23.9).
+// ---------------------------------------------------------------------------
+
+const SEPOLIA = 11155111;
+const SEPOLIA_FLOOR = 11_091_094n; // COPY_PURCHASED_FROM_BLOCK[sepolia] (M23.3 deploy)
+const BUYER = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as const;
+const SELLER = "0xcccccccccccccccccccccccccccccccccccccccc" as const;
+const COURT = "0xdddddddddddddddddddddddddddddddddddddddd" as const;
+const URI_A = "https://arweave.net/EVIDENCE_A";
+const URI_B = "https://arweave.net/EVIDENCE_B";
+
+interface EvidenceLog {
+  args: { _arbitrator: string; _evidenceGroupID: bigint; _party: string; _evidence: string };
+  blockNumber: bigint;
+}
+function evidenceLog(party: string, uri: string, blockNumber: bigint, group = 7n): EvidenceLog {
+  return { args: { _arbitrator: COURT, _evidenceGroupID: group, _party: party, _evidence: uri }, blockNumber };
+}
+
+function makeEvidenceClient(opts: {
+  itemIdx?: bigint;
+  buyer?: string;
+  saleBlock?: bigint;
+  saleBlockError?: "missing" | "transient";
+  logs?: EvidenceLog[];
+  head?: bigint;
+}): PublicClient {
+  return {
+    getBlockNumber: vi.fn(async () => opts.head ?? SEPOLIA_FLOOR + 5_000n),
+    getLogs: vi.fn(async () => opts.logs ?? []),
+    readContract: vi.fn(async (params: { functionName: string }) => {
+      const { functionName } = params;
+      if (functionName === "getEscrow") {
+        return { itemIdx: opts.itemIdx ?? 5n, buyer: opts.buyer ?? BUYER };
+      }
+      if (functionName === "buyerToBlockNumberAtSale") {
+        if (opts.saleBlockError === "missing") {
+          throw new Error('execution reverted: buyerToBlockNumberAtSale returned no data ("0x")');
+        }
+        if (opts.saleBlockError === "transient") {
+          throw new Error("HTTP request failed: 429 Too Many Requests");
+        }
+        return opts.saleBlock ?? 0n;
+      }
+      throw new Error(`unexpected read ${functionName}`);
+    }),
+  } as unknown as PublicClient;
+}
+
+const fetchEvidenceMock = vi.mocked(fetchEvidence);
+
+describe("readDisputeEvidence", () => {
+  beforeEach(() => {
+    fetchEvidenceMock.mockReset();
+  });
+
+  it("scans from the sale block and filters by the escrow's indexed _evidenceGroupID", async () => {
+    const saleBlock = SEPOLIA_FLOOR + 2_000n;
+    const client = makeEvidenceClient({
+      itemIdx: 5n,
+      buyer: BUYER,
+      saleBlock,
+      head: saleBlock + 100n,
+      logs: [evidenceLog(BUYER, URI_A, saleBlock + 1n), evidenceLog(SELLER, URI_B, saleBlock + 2n)],
+    });
+    fetchEvidenceMock.mockImplementation(async (uri: string) => ({
+      name: uri === URI_A ? "Buyer claim" : "Seller rebuttal",
+      description: "see attached",
+      fileURI: "https://arweave.net/FILE",
+    }));
+
+    const entries = await readDisputeEvidence(7n, { publicClient: client, chainId: SEPOLIA });
+
+    // (a) lower bound = the sale block; (b) escrow-scoped via the indexed filter.
+    const call = vi.mocked(client.getLogs).mock.calls[0][0] as { args: unknown; fromBlock: bigint };
+    expect(call.fromBlock).toBe(saleBlock);
+    expect(call.args).toEqual({ _evidenceGroupID: 7n });
+
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ party: BUYER, evidenceURI: URI_A });
+    expect(entries[0].evidence).toEqual({
+      name: "Buyer claim",
+      description: "see attached",
+      fileURI: "https://arweave.net/FILE",
+    });
+    expect(entries[1]).toMatchObject({ party: SELLER, evidenceURI: URI_B });
+  });
+
+  it("falls back to COPY_PURCHASED_FROM_BLOCK[sepolia] when buyerToBlockNumberAtSale is missing", async () => {
+    const client = makeEvidenceClient({
+      saleBlockError: "missing",
+      head: SEPOLIA_FLOOR + 100n,
+      logs: [],
+    });
+
+    await readDisputeEvidence(7n, { publicClient: client, chainId: SEPOLIA });
+
+    const call = vi.mocked(client.getLogs).mock.calls[0][0] as { fromBlock: bigint };
+    expect(call.fromBlock).toBe(SEPOLIA_FLOOR);
+  });
+
+  it("rethrows a transient sale-block read error instead of falling back to the floor", async () => {
+    const client = makeEvidenceClient({ saleBlockError: "transient" });
+    await expect(
+      readDisputeEvidence(7n, { publicClient: client, chainId: SEPOLIA }),
+    ).rejects.toThrow(/HTTP request failed/);
+    expect(client.getLogs).not.toHaveBeenCalled();
+  });
+
+  it("tolerates a per-item fetch failure — keeps the row with its raw URI, evidence null", async () => {
+    const saleBlock = SEPOLIA_FLOOR + 2_000n;
+    const client = makeEvidenceClient({
+      saleBlock,
+      head: saleBlock + 100n,
+      logs: [evidenceLog(BUYER, URI_A, saleBlock + 1n)],
+    });
+    fetchEvidenceMock.mockRejectedValue(new Error("instant gateway exhausted"));
+
+    const entries = await readDisputeEvidence(7n, { publicClient: client, chainId: SEPOLIA });
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0].evidenceURI).toBe(URI_A);
+    expect(entries[0].evidence).toBeNull();
   });
 });
