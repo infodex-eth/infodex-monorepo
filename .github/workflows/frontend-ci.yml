@@ -1,0 +1,77 @@
+name: frontend-ci
+
+# M23.5: the frontend CI gate. Path-filtered to the frontend package plus the
+# contract sources that feed its committed ABIs. Fails on: a banned design pattern
+# (guard:design), stale frontend ABIs vs. the compiled contracts (guard:export-drift),
+# or a broken frontend build. Disjoint from contracts-ci.yml (which is contracts-only,
+# path-filtered to packages/contracts/**) — no job overlap.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/frontend/**"
+      - "packages/contracts/contracts/**"
+      - "packages/contracts/hardhat.config.ts"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/frontend-ci.yml"
+  pull_request:
+    paths:
+      - "packages/frontend/**"
+      - "packages/contracts/contracts/**"
+      - "packages/contracts/hardhat.config.ts"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/frontend-ci.yml"
+
+concurrency:
+  group: frontend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# hardhat.config.ts hard-exits (process.exit(1)) when these are unset, and the
+# export-drift guard runs `hardhat:compile` to produce the ABIs it diffs against. CI
+# never touches the sepolia network or Etherscan — both are only read into the
+# sepolia network/etherscan config blocks, which the compile never exercises — so
+# dummy values are safe. The key is the canonical Hardhat test account #0 (valid
+# format, zero value, never funded).
+env:
+  SEPOLIA_PRIVATE_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+  ETHERSCAN_API_KEY: "ci-dummy"
+
+jobs:
+  verify:
+    name: guard:design · guard:export-drift · build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+
+      # Fast static check first — banned design patterns in src/** (no build needed).
+      - name: Design guard (banned patterns)
+        run: pnpm --filter ./packages/frontend run guard:design
+
+      # Produce fresh artifacts/ for the export-drift guard to diff the committed
+      # frontend ABIs against (runs typechain post-compile). Never reads deployments/.
+      - name: Compile contracts
+        run: pnpm hardhat:compile
+
+      - name: Export-drift guard (ABI sync)
+        run: pnpm --filter ./packages/frontend run guard:export-drift
+
+      # tsc -b && vite build.
+      - name: Frontend build
+        run: pnpm frontend:build
