@@ -17,13 +17,18 @@
 // modal and the home panel.
 
 import { useEffect, useState } from "preact/hooks";
-import type { Address } from "viem";
+import type { Address, PublicClient } from "viem";
 
+import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { useBurner } from "@/lib/burner";
+import { featuresFor } from "@/lib/chain-config";
 import { fmtUsdFromWei, useWeiPerCent } from "@/lib/eth-price";
-import { fmtEth } from "@/lib/format-eth";
+import { errMessage, fmtEth } from "@/lib/fmt";
+import type { PurchaseWriteDeps } from "@/lib/purchase/buy";
+import { hasClaimable, readPendingBalance, withdrawFromEscrow } from "@/lib/wallet/withdraw";
+import { BusyButton } from "@/components/ui";
 
 /** Bounded, self-refreshing ETH balance for `address` (M22.7.3 D2). One
  *  `getBalance` point-read on mount + on each new block (the 3s cache dedupes
@@ -59,8 +64,54 @@ function useEthBalance(address: Address | null | undefined): bigint | null {
   return balance;
 }
 
+/** Bounded, self-refreshing pull-payment balance for `wallet` — the M23.6 read
+ *  analog of `useEthBalance`: one `getPendingBalance(wallet)` point-read on mount
+ *  + on each new block (the 3s cache dedupes), never a `getLogs`/log scan.
+ *  `refetch` forces an immediate FRESH (uncached) read — called post-withdraw so
+ *  the row drops to 0 on receipt without waiting for the next block or a manual
+ *  reload. `null` until the first read resolves (or while `wallet` is absent). */
+function usePendingBalance(wallet: Address | null | undefined): {
+  balance: bigint | null;
+  refetch: () => void;
+} {
+  const client = useViem();
+  const [balance, setBalance] = useState<bigint | null>(null);
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    if (!wallet) {
+      setBalance(null);
+      return;
+    }
+    let cancelled = false;
+    const read = (fresh: boolean) => {
+      const c = (fresh ? client : client.withCache({ ttlSeconds: 3 })) as unknown as PublicClient;
+      readPendingBalance(c, wallet)
+        .then((b) => {
+          if (!cancelled) setBalance(b);
+        })
+        .catch(console.error);
+    };
+    // A `nonce` bump (refetch) reads fresh — a just-mined withdraw must not be
+    // served the stale non-zero value from the 3s block cache. Mount and
+    // chain-switch reads (nonce 0) go through the cache like the block ticks do.
+    read(nonce > 0);
+    const unwatch = client.watchBlockNumber({
+      onBlockNumber: () => read(false),
+      pollingInterval: 5_000,
+    });
+    return () => {
+      cancelled = true;
+      unwatch();
+    };
+  }, [wallet, client, nonce]);
+
+  return { balance, refetch: () => setNonce((n) => n + 1) };
+}
+
 export function FundingSplit() {
   const { address } = useWallet();
+  const { chain } = useChain();
   const { burner, isCached, isSupportedChain } = useBurner();
   const { weiPerCent } = useWeiPerCent();
 
@@ -101,6 +152,78 @@ export function FundingSplit() {
           Burner identities are only used where browser-side FHE writes are enabled (Sepolia). On
           this chain your wallet covers everything.
         </p>
+      )}
+
+      {/* Claimable balance — the pull-payment exit. Gated on the per-chain
+          `fheWritesEnabled` SSOT (Sepolia), where settlements actually occur. */}
+      {featuresFor(chain.id).fheWritesEnabled && <ClaimableBalance weiPerCent={weiPerCent} />}
+    </div>
+  );
+}
+
+/** Claimable-balance row + Withdraw action (M23.6). Surfaces the existing
+ *  `pendingWithdrawals[wallet]` pull-payment — proceeds, refunds, and dispute
+ *  settlements all collect here, and `withdrawFromEscrow` is the only exit.
+ *  Self-contained: assembles `PurchaseWriteDeps` exactly as `use-dispute-flow`'s
+ *  `getWriteDeps` does (`useWallet` → wallet/address, `useChain` → chain,
+ *  `useViem` → publicClient) so the withdraw is WALLET-DIRECT (`msg.sender =
+ *  wallet`) — no burner/proxy in the path. */
+function ClaimableBalance({ weiPerCent }: { weiPerCent: bigint | null }) {
+  const client = useViem();
+  const { wallet, address } = useWallet();
+  const { chain } = useChain();
+
+  const { balance, refetch } = usePendingBalance(address);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const onWithdraw = async () => {
+    if (!wallet || !address) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const deps: PurchaseWriteDeps = {
+        walletClient: wallet,
+        walletAddr: address,
+        walletChain: chain,
+        publicClient: client as unknown as PublicClient,
+        chainId: chain.id,
+      };
+      await withdrawFromEscrow(deps);
+      // Re-read on receipt so the row drops to 0 with no manual reload.
+      refetch();
+    } catch (e) {
+      setError(errMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const usd = fmtUsdFromWei(balance ?? 0n, weiPerCent);
+
+  return (
+    <div className="flex flex-col gap-1 border-t border-base-300 pt-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-medium">Claimable balance</span>
+        <span className="font-mono text-sm whitespace-nowrap">
+          {balance === null ? "…" : fmtEth(balance)}
+          {balance !== null && usd && <span className="text-base-content/50"> · {usd}</span>}
+        </span>
+      </div>
+
+      {balance === null ? null : hasClaimable(balance) ? (
+        <>
+          <small className="text-base-content/60">
+            Proceeds, refunds, and dispute settlements collect here. Withdraw sweeps the full
+            balance to your wallet.
+          </small>
+          <BusyButton class="btn-primary btn-sm self-start" busy={busy} onClick={onWithdraw}>
+            Withdraw
+          </BusyButton>
+          {error && <small className="text-error">{error}</small>}
+        </>
+      ) : (
+        <small className="text-base-content/60">Nothing to withdraw.</small>
       )}
     </div>
   );
