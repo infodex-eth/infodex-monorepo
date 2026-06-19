@@ -27,6 +27,8 @@ import {
   type PendingUploadStatus,
   type UploadPhase,
 } from "@/lib/publish";
+import { errMessage } from "@/lib/fmt";
+import { uploadPhaseLabel } from "@/components/ui";
 
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
@@ -36,25 +38,6 @@ import { DeriveBurnerButton } from "../wallet/derive-burner-button";
 /** Statuses the banner can resume. A "preflight" row never broadcast its
  *  commit tx, so `resumeUpload` throws for it — exclude it. */
 const RESUMABLE: ReadonlyArray<PendingUploadStatus> = ["committed", "uploading"];
-
-/** Mirror the publish status panel's phase copy so the Resume button can show
- *  meaningful progress through Turbo crediting + the four uploads. */
-function uploadPhaseLabel(phase: UploadPhase | null): string {
-  switch (phase?.kind) {
-    case "checkingBalance":
-      return "Checking Turbo balance…";
-    case "submittingFundTx":
-    case "rebroadcastingTopUp":
-    case "buildingFreshTopUp":
-      return "Funding upload…";
-    case "creditingWait":
-      return "Waiting for Turbo credit…";
-    case "uploading":
-      return `Uploading ${phase.which}/4…`;
-    default:
-      return "Resuming…";
-  }
-}
 
 export function PendingUploadsBanner() {
   const { chain } = useChain();
@@ -134,7 +117,7 @@ export function PendingUploadsBanner() {
       if (controller.signal.aborted || err?.name === "AbortError") {
         // User dismissed / unmounted mid-resume — nothing to surface.
       } else {
-        setError(err?.shortMessage || err?.message || String(err));
+        setError(errMessage(err));
         // Re-scan so any rows that DID finish before the failure drop out.
         setRefreshNonce((n) => n + 1);
       }
@@ -186,7 +169,7 @@ export function PendingUploadsBanner() {
             <>
               <span class="loading loading-spinner loading-xs" />
               {many ? `Resuming ${progressIdx}/${rows.length} — ` : ""}
-              {uploadPhaseLabel(phase)}
+              {uploadPhaseLabel(phase, "Resuming…")}
             </>
           ) : (
             `Resume upload${many ? "s" : ""}`

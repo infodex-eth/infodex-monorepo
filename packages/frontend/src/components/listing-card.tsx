@@ -3,6 +3,7 @@ import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
 import { fmtEth, trimEth } from "@/lib/format-eth";
+import { Card, OverCommitWarning } from "@/components/ui";
 import { RatingBadge } from "./listings/rating-badge";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
@@ -115,7 +116,7 @@ export function ListingCard({
   const overCommitted = isMultiCopy && liveCommitWei > listing.stakedWei;
 
   return (
-    <div class="relative flex flex-col gap-2 p-2 border border-base-content/25 rounded-box hover:bg-base-200/50 transition-all group">
+    <Card class="relative flex flex-col gap-2 p-2 hover:bg-base-200/50 transition-all group">
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
         {/* Left Side: Main Listing Info */}
         <div class="flex flex-col flex-1 gap-1">
@@ -199,13 +200,8 @@ export function ListingCard({
       </div>
 
       {overCommitted && (
-        <div class="alert alert-warning text-sm w-full relative z-10">
-          <span>
-            Stake is over-committed across {listing.liveEscrowCount.toString()} outstanding buyers —
-            a later dispute may slash less than the headline trust value suggests.
-          </span>
-        </div>
+        <OverCommitWarning liveEscrowCount={listing.liveEscrowCount} class="w-full relative z-10" />
       )}
-    </div>
+    </Card>
   );
 }

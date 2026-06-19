@@ -18,6 +18,7 @@ import { Link } from "wouter-preact";
 import { formatEther, hexToString } from "viem";
 
 import { featuresFor } from "@/lib/chain-config";
+import { Card } from "@/components/ui";
 import {
   ESCROW_STATUS,
   escrowStatusLabel,
@@ -234,8 +235,8 @@ function PurchasedRow({
   const showDispute = (awaitingDecision && windowOpen) || disputeActive;
 
   return (
-    <div
-      class="border border-base-content/25 rounded-box p-3 flex flex-col gap-2"
+    <Card
+      class="p-3 flex flex-col gap-2"
       data-testid={`purchased-row-${listingIdx.toString()}`}
     >
       <div class="flex items-start justify-between gap-2">
@@ -283,6 +284,6 @@ function PurchasedRow({
       )}
 
       {showDispute && <DisputeRowActions row={row} now={now} refreshNonce={refreshNonce} />}
-    </div>
+    </Card>
   );
 }

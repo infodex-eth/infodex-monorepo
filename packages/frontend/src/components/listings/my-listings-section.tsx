@@ -56,6 +56,8 @@ import {
   type UploadPhase,
 } from "@/lib/publish";
 import { useWeiPerCent } from "@/lib/eth-price";
+import { errMessage } from "@/lib/fmt";
+import { Card, uploadPhaseLabel } from "@/components/ui";
 import {
   ESCROW_STATUS,
   findListingEscrows,
@@ -340,7 +342,7 @@ function OwnedListingRow({
       setTopUpEth("");
       onActionDone();
     } catch (err: any) {
-      setActionError(err?.shortMessage || err?.message || String(err));
+      setActionError(errMessage(err));
     } finally {
       setPending(null);
     }
@@ -360,15 +362,15 @@ function OwnedListingRow({
       await delistListing({ listingIdx, burnerBalanceWei, maxFeePerGas }, deps);
       onActionDone();
     } catch (err: any) {
-      setActionError(err?.shortMessage || err?.message || String(err));
+      setActionError(errMessage(err));
     } finally {
       setPending(null);
     }
   }
 
   return (
-    <div
-      class="border border-base-content/25 rounded-box p-3 flex flex-col gap-2"
+    <Card
+      class="p-3 flex flex-col gap-2"
       data-testid={`listing-row-${listingIdx.toString()}`}
     >
       <div class="flex items-start justify-between gap-2">
@@ -516,7 +518,7 @@ function OwnedListingRow({
       {listing.liveEscrowCount > 0 && (
         <ListingDisputes listingIdx={listingIdx} listing={listing} refreshNonce={refreshNonce} />
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -774,7 +776,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
       );
       onDone();
     } catch (err: any) {
-      setError(err?.shortMessage || err?.message || String(err));
+      setError(errMessage(err));
     } finally {
       setBusy(false);
       setPending(null);
@@ -1181,30 +1183,10 @@ function recoverPhaseLabel(phase: RecoverPrivatePhase | null): string {
 /** Re-list upload progress (post-commit). Mirrors the publish status panel's
  *  phase copy so the modal can stay open through Turbo crediting + the four
  *  data-item uploads instead of a bare spinner. */
-function uploadPhaseLabel(phase: UploadPhase): string {
-  switch (phase.kind) {
-    case "checkingBalance":
-      return "Checking Turbo balance…";
-    case "submittingFundTx":
-    case "rebroadcastingTopUp":
-    case "buildingFreshTopUp":
-      return "Funding upload…";
-    case "creditingWait":
-      return "Waiting for Turbo credit…";
-    case "uploading":
-      return `Uploading ${phase.which}/4…`;
-    default:
-      return "Uploading…";
-  }
-}
-
 /** Map a recovery failure to user-facing copy. Recovery is always optional —
  *  every branch leaves the manual upload path available. */
 function friendlyRecoverError(err: unknown): string {
-  const msg =
-    (err as { shortMessage?: string; message?: string })?.shortMessage ||
-    (err as { message?: string })?.message ||
-    String(err);
+  const msg = errMessage(err);
   if (/user rejected|user denied|rejected the request|\b4001\b/i.test(msg)) {
     return "Signature declined — recover again or upload the file manually.";
   }

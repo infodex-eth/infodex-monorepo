@@ -13,6 +13,7 @@ import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } fro
 import type { CoverageInfo, ListingRating } from "@/lib/purchase";
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 import { fmtEth, trimEth } from "@/lib/format-eth";
+import { Card } from "@/components/ui";
 import MarkdownViewer from "../markdown-viewer";
 import { RatingBadge } from "./rating-badge";
 
@@ -384,7 +385,7 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
   }
 
   return (
-    <section class="flex flex-col gap-3 p-4 border border-base-content/25 rounded-box">
+    <Card tag="section" class="flex flex-col gap-3 p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h5 class="m-0">Purchase</h5>
         <RatingBadge rating={listingRating} class="text-sm" />
@@ -408,6 +409,6 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
         </p>
       )}
       <SecurityLimitations />
-    </section>
+    </Card>
   );
 }

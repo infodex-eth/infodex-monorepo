@@ -9,6 +9,8 @@ import BuyPanel from "../listings/buy-panel";
 import { RatingBadge } from "../listings/rating-badge";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
 import { fmtEth, trimEth } from "@/lib/format-eth";
+import { formatPriceUSD } from "@/lib/fmt";
+import { Card, OverCommitWarning } from "@/components/ui";
 
 type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
 
@@ -33,14 +35,6 @@ const COPIES_LABEL: Record<number, string> = {
   1: "Limited copies",
   2: "Unlimited copies",
 };
-
-function formatPriceUSD(priceCentsUSD: bigint): string {
-  if (priceCentsUSD === 0n) return "Free";
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-  }).format(Number(priceCentsUSD) / 100);
-}
 
 function parseListingIdx(raw: string): bigint | null {
   try {
@@ -266,7 +260,7 @@ export default function ListingDetailPage({ params }: Props) {
         </div>
       </header>
 
-      <section class="flex flex-wrap items-center gap-4 p-4 border border-base-content/25 rounded-box">
+      <Card tag="section" class="flex flex-wrap items-center gap-4 p-4">
         <div class="text-3xl font-bold text-success">{formattedPrice}</div>
         <div class="text-sm text-base-content/70">
           {listing.numCopies.toString()} {listing.copies === 0 ? "copy" : "copies"} available
@@ -275,10 +269,11 @@ export default function ListingDetailPage({ params }: Props) {
           {listing.liveEscrowCount.toString()} active escrow
           {listing.liveEscrowCount === 1 ? "" : "s"}
         </div>
-      </section>
+      </Card>
 
-      <section
-        class="flex flex-col gap-2 p-4 border border-base-content/25 rounded-box"
+      <Card
+        tag="section"
+        class="flex flex-col gap-2 p-4"
         title={`Stake ${stakeEth} ETH covers court ${courtEth} + deterrence ${deterrenceEth}`}
       >
         <div class="flex items-center gap-2">
@@ -344,15 +339,8 @@ export default function ListingDetailPage({ params }: Props) {
           </div>
         )}
 
-        {overCommitted && (
-          <div class="alert alert-warning text-sm">
-            <span>
-              Stake is over-committed across {listing.liveEscrowCount.toString()} outstanding buyers
-              — a later dispute may slash less than the headline trust value suggests.
-            </span>
-          </div>
-        )}
-      </section>
+        {overCommitted && <OverCommitWarning liveEscrowCount={listing.liveEscrowCount} />}
+      </Card>
 
       {listingIdx !== null && (
         <BuyPanel
