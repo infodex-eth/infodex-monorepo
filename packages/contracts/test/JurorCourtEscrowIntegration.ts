@@ -380,7 +380,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
 
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
@@ -430,7 +430,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
 
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
@@ -472,7 +472,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
       // Demand it as coverage so the seller-wins settlement credits R_n = cc.
       await contract.connect(signers.bob).buyListing(0n, courtCostWei, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0: admin + ai1 cast seller ballots; window closes; anyone finalizes.
       await ruleViaCourt(
@@ -550,7 +550,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
         .connect(signers.bob)
         .buyListing(10n, courtCostWei + deterrenceWei, { value: localCostWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(10, CourtTier.Small, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(10, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       // Escrow/listing index is 10 but this is the first dispute → disputeId 0.

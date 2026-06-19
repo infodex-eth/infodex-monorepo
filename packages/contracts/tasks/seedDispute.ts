@@ -144,7 +144,7 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
       `Raising Small dispute on escrow ${escrowId} (value ${ethers.formatEther(disputeValue)} ETH)...`,
     );
     const disputeReceipt = await (
-      await gate.connect(deployer).raiseDispute(escrowId, 0, { value: disputeValue })
+      await gate.connect(deployer).raiseDispute(escrowId, 0, "ar://evidence", { value: disputeValue })
     ).wait();
     const disputeId = parseEventArg(gate, disputeReceipt!.logs, gateAddr, "Dispute", "_disputeID");
     console.log(

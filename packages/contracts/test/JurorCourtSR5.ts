@@ -214,7 +214,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       value: stake,
     });
     await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-    await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+    await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
     return 0n;
   }
 
@@ -557,6 +557,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       const raiseData = contract.interface.encodeFunctionData("raiseDispute", [
         0n,
         CourtTier.Small,
+        "ar://evidence",
       ]);
       await bobProxy
         .connect(signers.bobBurner)
@@ -1114,7 +1115,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         value: stake,
       });
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
       return 0n;
     }
 
@@ -1323,7 +1324,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(await contract.publisherLockedStakeWei(signers.alice.address)).to.eq(cc);
 
       await contract.connect(signers.bob).buyListing(0n, cc, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
 
       // reservedCoverageWei still snapshots the (under-staked) cap = cc at buy —
       // but M7 means it is never credited on the abandonment path below.
@@ -1396,7 +1397,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       });
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       await contract.connect(signers.ai1).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
       await ruleNoMajority(0);
       await time.increase(24 * 60 * 60 + 10);
 

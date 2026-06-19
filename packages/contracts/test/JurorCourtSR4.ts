@@ -261,7 +261,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
 
     const costWei = priceCents * WEI_PER_CENT;
     await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-    await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: stake });
+    await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
     return { priceCents, cc, dt, stake, costWei };
   }
 
@@ -301,7 +301,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       const costWei = priceCents * WEI_PER_CENT;
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       await expect(
-        contract.connect(signers.bob).raiseDispute(0, CourtTier.Medium, { value: stake }),
+        contract.connect(signers.bob).raiseDispute(0, CourtTier.Medium, "ar://evidence", { value: stake }),
       ).to.be.revertedWithCustomError(courtContract, "UnsupportedTierInV1");
     });
 
@@ -329,7 +329,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       const costWei = priceCents * WEI_PER_CENT;
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       await expect(
-        contract.connect(signers.bob).raiseDispute(0, CourtTier.Large, { value: stake }),
+        contract.connect(signers.bob).raiseDispute(0, CourtTier.Large, "ar://evidence", { value: stake }),
       ).to.be.revertedWithCustomError(courtContract, "UnsupportedTierInV1");
     });
   });

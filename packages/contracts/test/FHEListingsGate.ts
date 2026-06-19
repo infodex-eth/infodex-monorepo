@@ -404,7 +404,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       const costWei = priceCents * WEI_PER_CENT;
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
 
       const { keyCt } = await contract.listings(0);
 
@@ -776,7 +776,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       // Buyer raises dispute paying exactly the snapshot total. SR4: tier
       // = Small (v1 fast-lane) is the only accepted tier.
       const totalFee = cc + dt;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalFee });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalFee });
 
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
@@ -827,7 +827,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
           value: stakeAtCreate,
         });
         await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
         const feeBefore = await ethers.provider.getBalance(contractAddress);
         // M16.0: admin + ai1 cast buyer ballots (no gate-balance effect); window
         // closes; anyone finalizes.
@@ -940,8 +940,8 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(listing.status).to.eq(ListingStatus.Sold);
 
       // Raise both disputes BEFORE advancing time past the 24h window.
-      await contract.connect(b1).raiseDispute(0, CourtTier.Small, { value: cc + dt });
-      await contract.connect(b2).raiseDispute(1, CourtTier.Small, { value: cc + dt });
+      await contract.connect(b1).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+      await contract.connect(b2).raiseDispute(1, CourtTier.Small, "ar://evidence", { value: cc + dt });
 
       // M16.0: two concurrent disputes share one vote window, so we can't use
       // the single-dispute `ruleViaCourt` (it time-travels per call). Cast all
@@ -1435,7 +1435,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
 
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
@@ -1469,10 +1469,37 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(ai1Pending).to.eq(courtCostWei / 2n);
     });
 
+    // M23.2: a dispute must carry a stated claim (ERC-1497 evidence URI).
+    it("raiseDispute with empty evidenceURI reverts EmptyEvidence (checked first)", async () => {
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      // Empty evidence reverts EmptyEvidence even with zero value — the require
+      // is the very first statement, before the InsufficientFunds funds check
+      // (a 0-value raise would otherwise revert InsufficientFunds).
+      await expect(
+        contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "", { value: 0 }),
+      ).to.be.revertedWithCustomError(contract, "EmptyEvidence");
+    });
+
+    it("raiseDispute emits Evidence(court, escrowId, buyer, uri) atomically with Dispute", async () => {
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      const totalCost = courtCostWei + deterrenceWei;
+      const uri = "ar://claim-evidence";
+      const tx = contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, uri, { value: totalCost });
+      // The same tx emits both Dispute and the ERC-1497 Evidence; escrowId 0 is
+      // the indexed _evidenceGroupID (matching the Dispute group id), msg.sender
+      // (bob, the buyer) the _party, and `courtAddress` the gate's arbitrator.
+      await expect(tx)
+        .to.emit(contract, "Evidence")
+        .withArgs(courtAddress, 0n, signers.bob.address, uri);
+      await expect(tx).to.emit(contract, "Dispute");
+    });
+
     it("Finalization is permissionless: a non-admin drives the full finalize (M16.0)", async () => {
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0 replaced the admin-gated `executeRuling` with the permissionless
       // public-decryption `finalize`. admin + ai1 cast buyer ballots, then
@@ -1502,7 +1529,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const totalCost = courtCostWei + deterrenceWei;
       await contract
         .connect(signers.charlie)
-        .raiseDispute(1, CourtTier.Small, { value: totalCost });
+        .raiseDispute(1, CourtTier.Small, "ar://evidence", { value: totalCost });
       // M16.0: admin + ai1 cast seller ballots; window closes; anyone
       // finalizes. charlie's dispute on escrow 1 is the first dispute → id 0.
       await ruleViaCourt(
@@ -1558,7 +1585,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
-        contract.connect(signers.charlie).raiseDispute(0, CourtTier.Small, { value: totalCost }),
+        contract.connect(signers.charlie).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost }),
       ).to.be.revertedWithCustomError(
         EscrowLib__factory.connect(contractAddress, signers.deployer),
         "OnlyBuyer",
@@ -1581,7 +1608,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await time.increase(24 * 60 * 60 + 120);
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
-        contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost }),
+        contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost }),
       ).to.be.revertedWithCustomError(
         EscrowLib__factory.connect(contractAddress, signers.deployer),
         "DisputeWindowClosed",
@@ -1607,7 +1634,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     it("Seller cannot withdraw escrow that belongs to buyer", async () => {
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: totalCost });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
         courtContract,
@@ -1943,7 +1970,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         value: stake,
       });
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
       // M16.0: admin + ai1 cast ballots for the desired ruling (2 → buyer,
       // 1 → seller); window closes; anyone finalizes via public decryption.
       const votes = ruling === 2 ? { admin: 2n, ai1: 2n } : { admin: 1n, ai1: 1n };
@@ -2082,7 +2109,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         });
         await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
         expect(await contract.escrowDispute(0)).to.eq(0n);
-        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
         // dispute 0 -> stored 1.
         expect(await contract.escrowDispute(0)).to.eq(1n);
       });
@@ -2100,7 +2127,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
           value: cc + dt,
         });
         await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, { value: cc + dt });
+        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
         const votes = ruling === 2 ? { admin: 2n, ai1: 2n } : { admin: 1n, ai1: 1n };
         await ruleViaCourt(courtContract, courtAddress, voters, 0, votes, signers.deployer);
         await time.increase(24 * 60 * 60 + 10);
@@ -2219,7 +2246,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         const balBefore = await ethers.provider.getBalance(signers.bob.address);
         const tx = await contract
           .connect(signers.bob)
-          .raiseDispute(0, CourtTier.Small, { value: totalCost + excess });
+          .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost + excess });
         const receipt = await tx.wait();
         const gas = receipt!.gasUsed * receipt!.gasPrice;
         const balAfter = await ethers.provider.getBalance(signers.bob.address);

@@ -544,7 +544,7 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
   }
 
   async function raise(buyer: HardhatEthersSigner, escrowId: bigint): Promise<void> {
-    await contract.connect(buyer).raiseDispute(escrowId, CourtTier.Small, { value: stake });
+    await contract.connect(buyer).raiseDispute(escrowId, CourtTier.Small, "ar://evidence", { value: stake });
   }
 
   /// Drive a 3-0 majority verdict via the all-voted trigger (NO time advance) —

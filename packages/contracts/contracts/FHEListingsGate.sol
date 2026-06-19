@@ -375,6 +375,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         by a wallet that is not the buyer (publisher cannot tie-
     ///         appeal — game-theory.md §"Appeals" buyer-only tie rule).
     error OnlyBuyerCanAppealTie();
+    /// @notice Reverted by `raiseDispute` when `evidenceURI` is empty. A
+    ///         dispute must carry a stated claim (ERC-1497 evidence URI) so the
+    ///         court and the publisher have something concrete to rule on /
+    ///         rebut. Evidence stays emit-only (no on-chain storage); the
+    ///         in-app read is the bounded `Evidence`-log scan (M23.9).
+    error EmptyEvidence();
     /// @notice Reverted by `appeal` when `msg.value` does not equal the
     ///         round-specific stake returned by `appealCost`.
     error InvalidAppealStake();
@@ -882,8 +888,15 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     // refund — none re-enter a `nonReentrant` function on this gate.
     function raiseDispute(
         uint256 escrowId,
-        JurorCourt.CourtTier tier
+        JurorCourt.CourtTier tier,
+        string calldata evidenceURI
     ) external payable nonReentrant {
+        // M23.2: a dispute must carry a stated claim. Checked first (before any
+        // state read/effect) and additive, so every downstream revert
+        // (`InsufficientFunds`, `OnlyBuyer`, …) still fires exactly as before
+        // for a non-empty arg. Evidence is emit-only per ERC-1497 — no storage.
+        require(bytes(evidenceURI).length > 0, EmptyEvidence());
+
         EscrowLib.Escrow memory escrow = escrowState.escrows[escrowId];
         Listing storage listing = listings[escrow.itemIdx];
 
@@ -941,6 +954,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         FHE.allow(listing.keyCt, court.ai2());
 
         emit Dispute(arbitratorContract, disputeID, escrow.itemIdx, escrowId);
+
+        // M23.2: ERC-1497 evidence emitted atomically with the dispute. The
+        // indexed `_evidenceGroupID` is `escrowId` — matching the `Dispute`
+        // event's group id and the bounded-reads key (M23.9). Mirrors
+        // `submitEvidence`'s emit; not stored on chain (gas).
+        emit Evidence(arbitratorContract, escrowId, msg.sender, evidenceURI);
 
         uint256 excess = msg.value - totalCost;
         if (excess > 0) {
