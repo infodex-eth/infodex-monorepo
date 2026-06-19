@@ -14,6 +14,7 @@ import type { PublicClient, ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import { featuresFor } from "@/lib/chain-config";
 import { useWeiPerCent } from "@/lib/eth-price";
+import { errMessage } from "@/lib/fmt";
 import { recoverPrivateFile } from "@/lib/publish";
 import type { FheSignTypedDataFn, RecoverPrivatePhase } from "@/lib/publish";
 import { useChain } from "@/components/providers/chain-provider";
@@ -102,14 +103,6 @@ export interface UsePurchaseFlow {
   receive(): Promise<void>;
   approve(rating: number): Promise<void>;
   retry(): void;
-}
-
-function errMessage(err: unknown): string {
-  return (
-    (err as { shortMessage?: string; message?: string })?.shortMessage ||
-    (err as { message?: string })?.message ||
-    String(err)
-  );
 }
 
 /** `allowBuyerToAccess` reverts `AlreadyReleased` when the ACL is already

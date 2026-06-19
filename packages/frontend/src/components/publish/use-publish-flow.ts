@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { http, createPublicClient, type Address } from "viem";
 import { type Chain } from "viem/chains";
 import { rpcUrlsFor } from "@/lib/chain-config";
+import { errMessage } from "@/lib/fmt";
 import {
   commitListing,
   getBalance,
@@ -207,7 +208,7 @@ export function usePublishFlow(deps: UsePublishFlowDeps): UsePublishFlow {
       } catch (err: any) {
         console.error(err);
         if (cancelRef.current) return;
-        const message = err?.shortMessage || err?.message || String(err);
+        const message = errMessage(err);
         setPhase({ kind: "error", message });
       }
     },

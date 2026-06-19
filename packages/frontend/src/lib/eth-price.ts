@@ -18,6 +18,7 @@ import type { PublicClient } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
 import { weiPerCentFrom } from "@/lib/publish/stake";
+import { errMessage } from "@/lib/fmt";
 import { useChain } from "@/components/providers/chain-provider";
 import { useViem } from "@/components/providers/viem-provider";
 
@@ -84,10 +85,7 @@ export function useWeiPerCent(): WeiPerCentState {
           setState({
             weiPerCent: null,
             loading: false,
-            error:
-              (err as { shortMessage?: string; message?: string })?.shortMessage ??
-              (err as { message?: string })?.message ??
-              String(err),
+            error: errMessage(err),
           });
         }
       }

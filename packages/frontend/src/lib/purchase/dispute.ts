@@ -22,6 +22,7 @@ import { encodeFunctionData, parseAbiItem, parseEventLogs } from "viem";
 import type { Address, Hex } from "viem";
 
 import { FHEListingsGate, JurorCourt } from "@/contracts";
+import { errMessage } from "@/lib/fmt";
 import {
   createBurnerBroadcaster,
   type Burner,
@@ -763,14 +764,6 @@ export function disputeOutcomeLabel(
 // ---------------------------------------------------------------------------
 // Error mapping.
 // ---------------------------------------------------------------------------
-
-function errMessage(err: unknown): string {
-  return (
-    (err as { shortMessage?: string; message?: string })?.shortMessage ||
-    (err as { message?: string })?.message ||
-    String(err)
-  );
-}
 
 /** Map a dispute/appeal/evidence revert to buyer-facing copy. Covers the SR4/SR5
  *  custom errors plus the burner-onboarding ones the appeal path can surface. */
