@@ -2,9 +2,11 @@ import { useEffect, useState } from "preact/hooks";
 import { Link } from "wouter-preact";
 import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
+import type { ListingRating } from "@/lib/purchase";
 import { useViem } from "../providers/viem-provider";
 import MarkdownViewer from "../markdown-viewer";
 import BuyPanel from "../listings/buy-panel";
+import { RatingBadge } from "../listings/rating-badge";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
 import { fmtEth, trimEth } from "@/lib/format-eth";
 
@@ -62,6 +64,9 @@ export default function ListingDetailPage({ params }: Props) {
   // dependent follow-up read (publisher known only after `getListing`).
   const [reservedStakeWei, setReservedStakeWei] = useState<bigint | null>(null);
   const [publisherLockedStakeWei, setPublisherLockedStakeWei] = useState<bigint | null>(null);
+  // Average-rating aggregate (`getListingRating`). The idx is known up front, so
+  // it rides the initial multicall (unlike `publisherLockedStakeWei`).
+  const [listingRating, setListingRating] = useState<ListingRating | null>(null);
   const [chainState, setChainState] = useState<"loading" | "ok" | "not-found">("loading");
 
   const [publicMd, setPublicMd] = useState<string | null>(null);
@@ -76,7 +81,7 @@ export default function ListingDetailPage({ params }: Props) {
     let cancelled = false;
     async function readChain() {
       try {
-        const [listingRes, trustRes, reservedRes] = await client.multicall({
+        const [listingRes, trustRes, reservedRes, ratingRes] = await client.multicall({
           contracts: [
             {
               address: FHEListingsGate.address,
@@ -94,6 +99,12 @@ export default function ListingDetailPage({ params }: Props) {
               address: FHEListingsGate.address,
               abi: FHEListingsGate.abi,
               functionName: "reservedStakeWei" as const,
+              args: [listingIdx!],
+            },
+            {
+              address: FHEListingsGate.address,
+              abi: FHEListingsGate.abi,
+              functionName: "getListingRating" as const,
               args: [listingIdx!],
             },
           ],
@@ -114,6 +125,10 @@ export default function ListingDetailPage({ params }: Props) {
         }
         if (reservedRes.status === "success") {
           setReservedStakeWei(reservedRes.result as bigint);
+        }
+        if (ratingRes.status === "success") {
+          const [sum, count] = ratingRes.result as readonly [bigint, bigint];
+          setListingRating({ sum, count });
         }
         setChainState("ok");
       } catch (err) {
@@ -274,6 +289,10 @@ export default function ListingDetailPage({ params }: Props) {
             <span class="text-xl font-bold">{trustPct}%</span>
           )}
         </div>
+        {/* Soft, supplementary average-rating signal — distinct from the trust %. */}
+        <div class="text-sm">
+          <RatingBadge rating={listingRating ?? undefined} />
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
           <div>
             <div class="text-base-content/60">Staked</div>
@@ -335,7 +354,13 @@ export default function ListingDetailPage({ params }: Props) {
         )}
       </section>
 
-      {listingIdx !== null && <BuyPanel listing={listing} listingIdx={listingIdx} />}
+      {listingIdx !== null && (
+        <BuyPanel
+          listing={listing}
+          listingIdx={listingIdx}
+          listingRating={listingRating ?? undefined}
+        />
+      )}
 
       <section class="flex flex-col gap-2">
         <h2>Description</h2>

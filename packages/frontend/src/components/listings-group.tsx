@@ -1,4 +1,5 @@
 import type { FHEListingsGate } from "@/contracts";
+import type { ListingRating } from "@/lib/purchase";
 import { ListingCard } from "./listing-card";
 import type { ReadContractReturnType } from "viem";
 
@@ -7,6 +8,7 @@ export default function ListingsGroup({
   trustValuesBps,
   reservedStakeWei,
   publisherLockedStakeWei,
+  ratings,
 }: {
   listings: ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
   /** Per-listing trust value in basis points (0–10000) keyed by
@@ -18,6 +20,9 @@ export default function ListingsGroup({
   /** Publisher's currently-locked aggregate stake (the reputation cap),
    *  keyed by `listingIdx`. Batched alongside `trustValuesBps`. */
   publisherLockedStakeWei?: ReadonlyMap<bigint, bigint>;
+  /** Per-listing average-rating aggregate (`getListingRating`), keyed by
+   *  `listingIdx`. Batched alongside `trustValuesBps`. */
+  ratings?: ReadonlyMap<bigint, ListingRating>;
 }) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -32,6 +37,7 @@ export default function ListingsGroup({
             trustValueBps={trustValuesBps?.get(currentListingIdx)}
             reservedStakeWei={reservedStakeWei?.get(currentListingIdx)}
             publisherLockedStakeWei={publisherLockedStakeWei?.get(currentListingIdx)}
+            rating={ratings?.get(currentListingIdx)}
           />
         );
       })}

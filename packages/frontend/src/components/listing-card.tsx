@@ -1,7 +1,9 @@
 import { Link } from "wouter-preact";
 import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
+import type { ListingRating } from "@/lib/purchase";
 import { fmtEth, trimEth } from "@/lib/format-eth";
+import { RatingBadge } from "./listings/rating-badge";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
 
@@ -23,6 +25,9 @@ interface ListingCardProps {
    *  from `publisherLockedStakeWei(publisher)` — the reputation cap M-REP
    *  applies inside `getTrustValue`. `undefined` while in flight. */
   publisherLockedStakeWei?: bigint;
+  /** Average-rating aggregate (`getListingRating(idx)`). A soft signal rendered
+   *  distinct from the trust %. `undefined` while the batched read is in flight. */
+  rating?: ListingRating;
 }
 
 /**
@@ -53,6 +58,7 @@ export function ListingCard({
   trustValueBps,
   reservedStakeWei,
   publisherLockedStakeWei,
+  rating,
 }: ListingCardProps) {
   // Decode the hex title to a normal string (strips trailing null bytes usually found in padding)
   const decodedTitle = hexToString(listing.title).replace(/\0/g, "");
@@ -187,6 +193,7 @@ export function ListingCard({
                 no locked stake
               </span>
             )}
+            <RatingBadge rating={rating} class="text-xs whitespace-nowrap" />
           </div>
         </div>
       </div>

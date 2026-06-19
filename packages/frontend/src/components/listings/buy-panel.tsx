@@ -10,16 +10,21 @@ import { formatEther, parseEther, type ReadContractReturnType } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
 import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } from "@/lib/purchase";
-import type { CoverageInfo } from "@/lib/purchase";
+import type { CoverageInfo, ListingRating } from "@/lib/purchase";
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 import { fmtEth, trimEth } from "@/lib/format-eth";
 import MarkdownViewer from "../markdown-viewer";
+import { RatingBadge } from "./rating-badge";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
 
 interface Props {
   listing: ListingData;
   listingIdx: bigint;
+  /** Average-rating aggregate (`getListingRating`), fed from the detail page's
+   *  multicall. Shown in the panel header so the buyer sees the aggregate before
+   *  casting their own rating. `undefined` while the read is in flight. */
+  listingRating?: ListingRating;
 }
 
 /** Parse an ETH-decimal string to wei, or null if blank/malformed. */
@@ -162,7 +167,7 @@ function PurchasedContent({ content, listingIdx }: { content: Uint8Array; listin
   );
 }
 
-export default function BuyPanel({ listing, listingIdx }: Props) {
+export default function BuyPanel({ listing, listingIdx, listingRating }: Props) {
   const flow = usePurchaseFlow({ listing, listingIdx });
   const { phase, weiPerCent, coverage } = flow;
   const [rating, setRating] = useState<number | null>(null);
@@ -380,7 +385,10 @@ export default function BuyPanel({ listing, listingIdx }: Props) {
 
   return (
     <section class="flex flex-col gap-3 p-4 border border-base-content/25 rounded-box">
-      <h5>Purchase</h5>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h5 class="m-0">Purchase</h5>
+        <RatingBadge rating={listingRating} class="text-sm" />
+      </div>
       {flow.restoring && (
         <div class="inline-flex items-center gap-2 text-sm text-base-content/60">
           <span class="loading loading-spinner loading-xs" /> Checking your purchases…
