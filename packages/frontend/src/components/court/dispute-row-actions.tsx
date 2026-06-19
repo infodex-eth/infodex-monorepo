@@ -99,7 +99,7 @@ function EvidenceList({ escrowId }: { escrowId: bigint }) {
         <ul class="m-0 flex flex-col gap-2 list-none p-0">
           {state.entries.map((e, i) => (
             <li key={i} class="border-l-2 border-base-300 pl-2">
-              <div class="text-xs text-base-content/50 font-mono">{shortAddr(e.party)}</div>
+              <div class="text-sm text-base-content/50 font-mono">{shortAddr(e.party)}</div>
               {e.evidence ? (
                 <>
                   {e.evidence.name && <div class="font-medium">{e.evidence.name}</div>}
@@ -113,7 +113,7 @@ function EvidenceList({ escrowId }: { escrowId: bigint }) {
                       href={e.evidence.fileURI}
                       target="_blank"
                       rel="noreferrer"
-                      class="link link-info text-xs"
+                      class="link link-info text-sm"
                     >
                       View attached artifact
                     </a>
@@ -124,7 +124,7 @@ function EvidenceList({ escrowId }: { escrowId: bigint }) {
                   href={e.evidenceURI}
                   target="_blank"
                   rel="noreferrer"
-                  class="link link-info text-xs break-all"
+                  class="link link-info text-sm break-all"
                 >
                   {e.evidenceURI}
                 </a>
@@ -149,7 +149,7 @@ function CourtProgress({ court, now }: { court: CourtState; now: number }) {
       <div class="flex items-center justify-between">
         <span class="font-semibold">Court · round {court.appealRound + 1}</span>
         {court.disputeId !== null && (
-          <span class="text-xs text-base-content/50">dispute #{court.disputeId.toString()}</span>
+          <span class="text-sm text-base-content/50">dispute #{court.disputeId.toString()}</span>
         )}
       </div>
       {inVoting && (
@@ -204,7 +204,7 @@ export function DisputeRowActions({
   const phaseError = phase.kind === "error" ? phase.message : null;
 
   if (!court) {
-    return <p class="text-xs text-base-content/50 m-0">Loading dispute status…</p>;
+    return <p class="text-sm text-base-content/50 m-0">Loading dispute status…</p>;
   }
 
   const action = availableAction({
@@ -261,7 +261,7 @@ export function DisputeRowActions({
       {phaseError && (
         <div class="alert alert-error text-sm py-2">
           <span>{phaseError}</span>
-          <button type="button" class="btn btn-ghost btn-xs" onClick={flow.retry}>
+          <button type="button" class="btn btn-ghost btn-sm" onClick={flow.retry}>
             Dismiss
           </button>
         </div>
@@ -272,7 +272,7 @@ export function DisputeRowActions({
           {action === "raise" && row.listing && (
             <button
               type="button"
-              class="btn btn-error btn-outline btn-sm"
+              class="btn btn-error btn-sm"
               onClick={() => setModal("raise")}
               disabled={inFlight}
             >
@@ -292,7 +292,7 @@ export function DisputeRowActions({
           {action === "appealTieBuyer" && (
             <button
               type="button"
-              class="btn btn-warning btn-outline btn-sm"
+              class="btn btn-warning btn-sm"
               onClick={() => setModal("appeal")}
               disabled={inFlight}
             >
@@ -353,7 +353,7 @@ export function DisputeRowActions({
           {showEvidence && (
             <button
               type="button"
-              class="btn btn-outline btn-sm"
+              class="btn btn-neutral btn-sm"
               onClick={() => setModal("evidence")}
               disabled={inFlight}
             >
@@ -362,7 +362,7 @@ export function DisputeRowActions({
           )}
         </div>
       ) : (
-        flow.notReadyReason && <p class="text-xs text-base-content/60 m-0">{flow.notReadyReason}</p>
+        flow.notReadyReason && <p class="text-sm text-base-content/60 m-0">{flow.notReadyReason}</p>
       )}
 
       <SecurityLimitations />

@@ -276,7 +276,7 @@ function PurchasedRow({
             </Link>
           )}
           {settled && listing && (
-            <Link href={href} class="btn btn-outline btn-sm self-start no-underline">
+            <Link href={href} class="btn btn-neutral btn-sm self-start no-underline">
               Re-download
             </Link>
           )}

@@ -78,7 +78,7 @@ export function StakeInput({
           placeholder={recommendedEth ?? ""}
         />
         <span class="text-base-content/60">ETH</span>
-        <button type="button" class="btn btn-xs btn-ghost" onClick={onUseSuggestion}>
+        <button type="button" class="btn btn-sm btn-ghost" onClick={onUseSuggestion}>
           Use suggested
         </button>
       </label>

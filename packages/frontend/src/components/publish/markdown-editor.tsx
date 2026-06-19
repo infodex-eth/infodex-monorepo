@@ -195,7 +195,7 @@ export function MarkdownEditor({
           </label>
           <button
             type="button"
-            class="btn btn-xs btn-ghost"
+            class="btn btn-sm btn-ghost"
             onClick={() => fileInputRef.current?.click()}
           >
             Insert image

@@ -106,13 +106,13 @@ function CoverageSection({
             <span class="text-base-content/60">ETH</span>
             <button
               type="button"
-              class="btn btn-xs btn-ghost"
+              class="btn btn-sm btn-ghost"
               onClick={() => setFloorEth(trimEth(formatEther(coverage.grantableWei)))}
             >
               Max
             </button>
           </label>
-          <span class={`text-xs ${overGrantable ? "text-warning" : "text-base-content/60"}`}>
+          <span class={`text-sm ${overGrantable ? "text-warning" : "text-base-content/60"}`}>
             {overGrantable
               ? `Above the ${fmtEth(coverage.grantableWei)} free right now — the buy will revert unless coverage frees up.`
               : `Up to ${fmtEth(coverage.grantableWei)} can be reserved for your copy. You still pay only the listing price.`}
@@ -346,7 +346,7 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
               <PurchasedContent content={phase.content} listingIdx={listingIdx} />
             ) : (
               <button
-                class="btn btn-outline btn-sm self-start"
+                class="btn btn-neutral btn-sm self-start"
                 disabled={!flow.ready}
                 onClick={flow.receive}
               >
@@ -374,7 +374,7 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
             <div class="alert alert-error text-sm">
               <span>{phase.message}</span>
             </div>
-            <button class="btn btn-outline btn-sm self-start" onClick={flow.retry}>
+            <button class="btn btn-neutral btn-sm self-start" onClick={flow.retry}>
               Try again
             </button>
           </div>
@@ -402,7 +402,7 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
       )}
       {renderAction()}
       {flow.escrowReservedCoverageWei !== null && (
-        <p class="text-xs text-base-content/60" data-testid="escrow-coverage">
+        <p class="text-sm text-base-content/60" data-testid="escrow-coverage">
           {flow.escrowReservedCoverageWei > 0n
             ? `Your copy is backed by ${fmtEth(flow.escrowReservedCoverageWei)} of dedicated seller coverage.`
             : "Your copy draws on this listing's shared coverage pool."}

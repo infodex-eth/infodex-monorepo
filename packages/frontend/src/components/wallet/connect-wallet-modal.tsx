@@ -35,7 +35,7 @@ export function ConnectWallet() {
         <div className="modal-box max-w-lg">
           <form method="dialog" id="close-cross-btn">
             {/* if there is a button in form, it will close the modal */}
-            <button className="btn btn-sm btn-square btn-outline absolute right-2 top-2">
+            <button className="btn btn-sm btn-square btn-ghost absolute right-2 top-2">
               <span>X</span>
             </button>
           </form>
@@ -68,7 +68,7 @@ export function ConnectWallet() {
                   disconnect();
                   closeModal();
                 }}
-                className="btn btn-error btn-outline w-full"
+                className="btn btn-error w-full"
               >
                 <h6>Disconnect Wallet</h6>
               </button>

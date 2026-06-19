@@ -145,7 +145,7 @@ export function PendingUploadsBanner() {
           {many ? "s are" : " is"} committed on-chain but the Arweave bundle never completed —
           resume to make {many ? "them" : "it"} viewable.
         </span>
-        <button type="button" class="btn btn-ghost btn-xs" onClick={onDismiss} aria-label="Dismiss">
+        <button type="button" class="btn btn-ghost btn-sm" onClick={onDismiss} aria-label="Dismiss">
           ✕
         </button>
       </div>

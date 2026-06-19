@@ -402,7 +402,7 @@ function OwnedListingRow({
         </div>
         <button
           type="button"
-          class="btn btn-error btn-outline btn-sm"
+          class="btn btn-error btn-sm"
           disabled={!writesReady || !canDelist || pending !== null}
           onClick={onDelist}
         >
@@ -478,7 +478,7 @@ function OwnedListingRow({
       )}
       <button
         type="button"
-        class="btn btn-sm btn-outline self-start"
+        class="btn btn-sm btn-neutral self-start"
         disabled={!writesReady || !canDelist || pending !== null}
         onClick={() => setRelistOpen(true)}
         title={
@@ -571,14 +571,14 @@ function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesP
   if (!features.fheWritesEnabled) return null;
   if (escrows.length === 0) {
     return error ? (
-      <p class="text-xs text-error m-0">Couldn't load dispute status for this listing.</p>
+      <p class="text-sm text-error m-0">Couldn't load dispute status for this listing.</p>
     ) : null;
   }
 
   return (
     <div class="border-t border-base-content/15 pt-2 mt-1 flex flex-col gap-2">
       <h6 class="m-0 text-sm font-semibold">Disputes on this listing ({escrows.length})</h6>
-      <p class="text-xs text-base-content/60 m-0">
+      <p class="text-sm text-base-content/60 m-0">
         Submitting evidence is a direct wallet action; appealing a buyer-win verdict routes through
         your burner proxy — keep the burner funded.
       </p>
@@ -812,7 +812,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
           <div class="flex flex-col gap-1">
             <button
               type="button"
-              class="btn btn-sm btn-outline self-start"
+              class="btn btn-sm btn-neutral self-start"
               onClick={onRecoverPrivate}
               disabled={busy || recovering}
             >
@@ -1100,7 +1100,7 @@ function RecoverUploadModal({
           <div class="flex flex-col gap-1">
             <button
               type="button"
-              class="btn btn-sm btn-outline self-start"
+              class="btn btn-sm btn-neutral self-start"
               onClick={onRecoverKey}
               disabled={busy || recovering}
             >

@@ -180,7 +180,7 @@ export function ListingCard({
             </span>
             {reserved !== undefined && (
               <span
-                class="text-xs text-base-content/50 whitespace-nowrap"
+                class="text-sm text-base-content/50 whitespace-nowrap"
                 title="Free (unreserved) seller stake backs your copy unless a buyer reserves dedicated coverage. Reserved coverage legitimately lowers the liquid trust shown."
               >
                 {fmtEth(freeStakeWei)} free · {fmtEth(reserved)} reserved
@@ -188,13 +188,13 @@ export function ListingCard({
             )}
             {noLockedStake && trustPct !== null && (
               <span
-                class="text-xs text-warning whitespace-nowrap"
+                class="text-sm text-warning whitespace-nowrap"
                 title="This publisher locks no slashable stake, so past reputation doesn't count toward trust — only currently-backed capital does."
               >
                 no locked stake
               </span>
             )}
-            <RatingBadge rating={rating} class="text-xs whitespace-nowrap" />
+            <RatingBadge rating={rating} class="text-sm whitespace-nowrap" />
           </div>
         </div>
       </div>

@@ -74,7 +74,7 @@ export function DeriveBurnerButton({
         ) : (
           <button
             type="button"
-            className="btn btn-outline btn-primary w-full"
+            className="btn btn-primary w-full"
             onClick={onClick}
             disabled={!isSupportedChain || isDeriving}
             aria-busy={isDeriving}
