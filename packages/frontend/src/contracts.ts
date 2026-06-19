@@ -420,7 +420,7 @@ export const DoublyLinkedListingsLib = {
 } as const;
 
 export const EscrowLib = {
-  address: "0xFcda6b52bA1f0867932e4dFAee578CbA30e77168",
+  address: "0xA433d799D8c55D89812d2093F7c8d0fFf41069b6",
   abi: [
   {
     "inputs": [],
@@ -584,7 +584,7 @@ export const EscrowLib = {
 } as const;
 
 export const FHEListingsGate = {
-  address: "0x0Fa522B3E05d376d650BE4768857C33dD78ac02F",
+  address: "0x10664612fe2cc2Bc4feD74E493e7567857Ef3340",
   abi: [
   {
     "inputs": [
@@ -693,6 +693,11 @@ export const FHEListingsGate = {
   {
     "inputs": [],
     "name": "DefaultFinalizationOnlyIfNoDispute",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "EmptyEvidence",
     "type": "error"
   },
   {
@@ -1088,6 +1093,25 @@ export const FHEListingsGate = {
       }
     ],
     "name": "MetaEvidence",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "publisher",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "manifestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "PublisherProfileUpdated",
     "type": "event"
   },
   {
@@ -1884,6 +1908,30 @@ export const FHEListingsGate = {
     "inputs": [
       {
         "internalType": "uint64",
+        "name": "listingIdx",
+        "type": "uint64"
+      }
+    ],
+    "name": "getListingRating",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "sum",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint64",
         "name": "nodeIdxStart",
         "type": "uint64"
       },
@@ -2010,6 +2058,35 @@ export const FHEListingsGate = {
         "internalType": "uint256",
         "name": "",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "publisher",
+        "type": "address"
+      }
+    ],
+    "name": "getPublisherProfile",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "selfAddress",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "profileManifestId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "uint64[]",
+        "name": "listingsIdxs",
+        "type": "uint64[]"
       }
     ],
     "stateMutability": "view",
@@ -2253,6 +2330,11 @@ export const FHEListingsGate = {
         "internalType": "enum JurorCourt.CourtTier",
         "name": "tier",
         "type": "uint8"
+      },
+      {
+        "internalType": "string",
+        "name": "evidenceURI",
+        "type": "string"
       }
     ],
     "name": "raiseDispute",
@@ -2345,6 +2427,19 @@ export const FHEListingsGate = {
       }
     ],
     "name": "setEthPriceUsd",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "manifestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "setProfileManifest",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"

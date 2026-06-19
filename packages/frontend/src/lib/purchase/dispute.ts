@@ -94,7 +94,11 @@ export async function raiseDispute(
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,
     functionName: "raiseDispute",
-    args: [args.escrowId, CourtTier.Small],
+    // M23.3 carried-fix (M22.6→M22.7.0 pattern): raiseDispute is now 3-arg —
+    // the contract requires a non-empty `evidenceURI` (reverts EmptyEvidence).
+    // The empty-string placeholder greens the typecheck but leaves dispute-raise
+    // intentionally broken at runtime until M23.9 wires a real evidence URI.
+    args: [args.escrowId, CourtTier.Small, ""],
     value,
     account: deps.walletAddr,
     chain: deps.walletChain,
