@@ -132,7 +132,7 @@ export function ConnectWallet() {
               {WALLET_DEEP_LINKS.map((wallet) => (
                 <OpenInWalletButton key={wallet.name} wallet={wallet} />
               ))}
-              <p className="text-xs text-base-content/50">
+              <p className="text-sm text-base-content/50">
                 Using Brave? Its built-in wallet works here — just reload the page.
               </p>
             </div>
