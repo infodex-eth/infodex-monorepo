@@ -1,11 +1,10 @@
 // Single source of truth for per-chain config and feature flags.
 //
 // The chain selector in the UI exposes mainnet, sepolia, and the Hardhat
-// node (chainId 31337). Some features (Chainlink price feed, the demo Logger
-// contract for batched calls, Turbo bundler payments, FHE writes) are not
-// available on every chain. This module centralizes those decisions so the
-// rest of the app can call featuresFor(chainId) instead of branching on
-// chain identity.
+// node (chainId 31337). Some features (Chainlink price feed, Turbo bundler
+// payments, FHE writes) are not available on every chain. This module
+// centralizes those decisions so the rest of the app can call
+// featuresFor(chainId) instead of branching on chain identity.
 
 import { mainnet, sepolia, localhost } from "viem/chains";
 
@@ -17,8 +16,6 @@ export type SupportedChainId =
 export type ChainFeatures = {
   /** Chainlink AggregatorV3 ETH/USD feed. null => no on-chain price source. */
   ethUsdFeedAddress: `0x${string}` | null;
-  /** Demo Logger contract used by the home page batched-call demo. */
-  loggerAddress: `0x${string}` | null;
   /** Whether Turbo (Arweave bundler) is reachable / accepts payments here. */
   turboEnabled: boolean;
   /**
@@ -43,7 +40,6 @@ export type ChainFeatures = {
 const FEATURES: Record<SupportedChainId, ChainFeatures> = {
   [mainnet.id]: {
     ethUsdFeedAddress: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
-    loggerAddress: null,
     turboEnabled: true,
     turboPaymentBaseUrl: "https://payment.ardrive.io",
     fheWritesEnabled: false,
@@ -55,7 +51,6 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
   },
   [sepolia.id]: {
     ethUsdFeedAddress: "0x694AA1769357215DE4FAC081bf1f309aDC325306",
-    loggerAddress: "0xffE2F29b09Ca8e0F7089820afDc529E9343e48DF",
     turboEnabled: true,
     turboPaymentBaseUrl: "https://payment.ardrive.dev",
     fheWritesEnabled: true,
@@ -78,7 +73,6 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
   },
   [localhost.id]: {
     ethUsdFeedAddress: null,
-    loggerAddress: null,
     turboEnabled: false,
     turboPaymentBaseUrl: null,
     fheWritesEnabled: false,
@@ -89,7 +83,6 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
 
 const FALLBACK: ChainFeatures = {
   ethUsdFeedAddress: null,
-  loggerAddress: null,
   turboEnabled: false,
   turboPaymentBaseUrl: null,
   fheWritesEnabled: false,
