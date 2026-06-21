@@ -7,6 +7,7 @@ import TypographyPage from "./components/pages/typography";
 import NotePage from "./components/pages/note-page";
 import ListingsPage from "./components/pages/listings";
 import ListingDetailPage from "./components/pages/listing-detail";
+import UserPage from "./components/pages/user";
 import PublishPage from "./components/pages/publish";
 import { MyListingsSection } from "./components/listings/my-listings-section";
 import { PurchasedListingsSection } from "./components/listings/purchased-listings-section";
@@ -39,6 +40,11 @@ export function App() {
           <Route path="/publish" component={PublishPage} />
 
           <Route path="/notes/:slug" component={NotePage} />
+
+          {/* Publisher profile (M23.10) — the real target of every
+              `/user/${publisher}` link in listing-card / listing-detail; before
+              this it fell through to the 404 below. */}
+          <Route path="/user/:address" component={UserPage} />
 
           {/* Dev-only: the Turbo/Arweave gateway health probe, relocated off the
               landing page (M23.7). `import.meta.env.DEV` is statically `false` in

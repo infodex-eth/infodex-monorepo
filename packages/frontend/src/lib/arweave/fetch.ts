@@ -29,6 +29,7 @@ import {
   type Evidence,
   type MetaEvidence,
 } from "@/lib/publish/erc1497";
+import { parseProfileManifest, type ProfileManifest } from "@/lib/profile/manifest";
 import {
   ARWEAVE_GATEWAY_TIMEOUT_MS,
   PRIMARY_ARWEAVE_GATEWAY,
@@ -294,6 +295,33 @@ export async function fetchEvidence(uri: string): Promise<Evidence> {
       SERVE_BY_ID_GATEWAYS.map((gateway) => fetchByIdRaw(id, { gateway, signal: ctl.signal }))
     );
     return (await res.json()) as Evidence;
+  } finally {
+    ctl.abort();
+  }
+}
+
+/** Resolve a publisher's profile manifest (M23.10) from the on-chain
+ *  `bytes32 profileManifestId`. The pointer is the ANS-104 id of a SINGLE JSON
+ *  data item (built with `signSingleDataItem`, not a 4-item path manifest), so —
+ *  like `fetchEvidence` — this is pure serve-by-id: convert the `bytes32` to the
+ *  base64url id (`manifestIdToArweavePath`), then race `fetchByIdRaw` across
+ *  `SERVE_BY_ID_GATEWAYS` (turbo-gateway.com's optimistic cache resolves a fresh
+ *  upload in seconds; arweave.net is the always-on fallback once it settles).
+ *  First leg wins; the losers are aborted. Throws `AggregateError` if every
+ *  gateway fails — the caller renders a graceful "couldn't load profile" fallback.
+ *  The parsed JSON is sanitised through `parseProfileManifest` (untrusted network
+ *  content: caps lengths, http(s)-only URLs) so the returned object is safe to
+ *  render. Callers should skip this entirely when the pointer is `bytes32(0)`. */
+export async function fetchProfileManifest(
+  manifestIdHex: `0x${string}`
+): Promise<ProfileManifest> {
+  const id = manifestIdToArweavePath(manifestIdHex);
+  const ctl = new AbortController();
+  try {
+    const res = await Promise.any(
+      SERVE_BY_ID_GATEWAYS.map((gateway) => fetchByIdRaw(id, { gateway, signal: ctl.signal }))
+    );
+    return parseProfileManifest(await res.json());
   } finally {
     ctl.abort();
   }

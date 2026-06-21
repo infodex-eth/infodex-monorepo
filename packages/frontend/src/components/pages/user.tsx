@@ -1,0 +1,341 @@
+// Publisher profile page (M23.10) — the real `/user/:address` route the listing
+// card + detail already link to (until now they fell through to the 404).
+//
+// ONE on-chain read powers the page: `getPublisherProfile(address)` →
+// `(selfAddress, profileManifestId, listingsIdxs)` (M23.1/M23.3). No
+// `getSelfPublisher*` enumeration. Guarded branches:
+//   - malformed param → render not-found WITHOUT touching the contract;
+//   - `NotAPublisher` revert → caught → "not a publisher" empty state (never
+//     throws out of the route);
+//   - `profileManifestId === zeroHash` → "no profile yet", Arweave fetch skipped;
+//   - otherwise fetch the manifest via the gateway-race helper and render it.
+// The gallery resolves `listingsIdxs` through a bounded chunked multicall
+// (`usePublisherListings`, NOT a `getLogs` scan). The edit surface is gated on
+// owner + Sepolia; the read/view path needs neither burner nor Turbo.
+
+import { useEffect, useMemo, useState } from "preact/hooks";
+import { Link } from "wouter-preact";
+import { getAddress, zeroHash, type Address, type Hex } from "viem";
+
+import { FHEListingsGate } from "@/contracts";
+import { fetchProfileManifest } from "@/lib/arweave/fetch";
+import { featuresFor } from "@/lib/chain-config";
+import { errMessage } from "@/lib/fmt";
+import { listingRatingAverage } from "@/lib/purchase";
+import { isEmptyProfile, type ProfileManifest } from "@/lib/profile";
+import { usePublisherListings } from "@/lib/listings/use-publisher-listings";
+import { useChain } from "@/components/providers/chain-provider";
+import { useViem } from "@/components/providers/viem-provider";
+import { useWallet } from "@/components/providers/viem-wallet-provider";
+import { ProfileEditModal } from "@/components/profile/profile-edit-modal";
+import ListingsGroup from "@/components/listings-group";
+import { RatingBadge } from "@/components/listings/rating-badge";
+import { Card, EmptyState } from "@/components/ui";
+
+interface Props {
+  params: { address: string };
+}
+
+type ProfileState =
+  | { kind: "loading" }
+  | { kind: "not-found" }
+  | { kind: "error"; message: string }
+  | {
+      kind: "ok";
+      selfAddress: Address;
+      profileManifestId: Hex;
+      listingsIdxs: readonly bigint[];
+    };
+
+/** `getPublisherProfile` reverts `NotAPublisher` for any address that never
+ *  registered — classify it (regex on the message, the codebase's custom-error
+ *  convention) so the route renders an empty state instead of a read error. */
+function isNotAPublisher(err: unknown): boolean {
+  return /NotAPublisher/i.test(errMessage(err));
+}
+
+/** `getAddress` accepts lower/upper/checksummed hex and throws otherwise — the
+ *  one validation between a malformed `/user/:address` param and a contract call. */
+function normalizeAddress(raw: string): Address | null {
+  try {
+    return getAddress(raw);
+  } catch {
+    return null;
+  }
+}
+
+const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+
+/** Hide a dead image rather than showing a broken icon — the URL is already
+ *  http(s)-sanitised, so the only failure mode is an unreachable link. */
+function hideOnError(e: Event) {
+  (e.currentTarget as HTMLImageElement).style.display = "none";
+}
+
+export default function UserPage({ params }: Props) {
+  const client = useViem();
+  const { address: connected } = useWallet();
+  const { chain } = useChain();
+
+  const normalized = useMemo(() => normalizeAddress(params.address), [params.address]);
+
+  const [state, setState] = useState<ProfileState>({ kind: "loading" });
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Single on-chain read. A malformed param short-circuits to not-found with no
+  // contract call (Deliverable 1).
+  useEffect(() => {
+    if (!normalized) {
+      setState({ kind: "not-found" });
+      return;
+    }
+    let cancelled = false;
+    setState({ kind: "loading" });
+    (async () => {
+      try {
+        const [selfAddress, profileManifestId, listingsIdxs] = await client.readContract({
+          address: FHEListingsGate.address,
+          abi: FHEListingsGate.abi,
+          functionName: "getPublisherProfile",
+          args: [normalized],
+        });
+        if (cancelled) return;
+        setState({ kind: "ok", selfAddress, profileManifestId, listingsIdxs });
+      } catch (err) {
+        if (cancelled) return;
+        setState(
+          isNotAPublisher(err)
+            ? { kind: "not-found" }
+            : { kind: "error", message: errMessage(err) }
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, normalized, reloadNonce]);
+
+  // Manifest fetch — only when a real (non-zero) pointer exists. `zeroHash`
+  // skips the fetch entirely ("no profile yet"); a fetch failure degrades
+  // gracefully (gallery still renders).
+  const pointer = state.kind === "ok" ? state.profileManifestId : null;
+  const [manifest, setManifest] = useState<ProfileManifest | null>(null);
+  const [manifestState, setManifestState] = useState<"idle" | "loading" | "ok" | "error">("idle");
+
+  useEffect(() => {
+    if (!pointer || pointer === zeroHash) {
+      setManifest(null);
+      setManifestState("idle");
+      return;
+    }
+    let cancelled = false;
+    setManifestState("loading");
+    fetchProfileManifest(pointer)
+      .then((m) => {
+        if (cancelled) return;
+        setManifest(m);
+        setManifestState("ok");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("profile manifest fetch failed:", err);
+        setManifest(null);
+        setManifestState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pointer]);
+
+  // Gallery feed (bounded multicall seeded from listingsIdxs).
+  const galleryIdxs = state.kind === "ok" ? state.listingsIdxs : [];
+  const galleryPublisher = state.kind === "ok" ? state.selfAddress : null;
+  const feed = usePublisherListings(galleryIdxs, galleryPublisher);
+
+  const [editing, setEditing] = useState(false);
+
+  const isOwner =
+    !!connected && !!normalized && connected.toLowerCase() === normalized.toLowerCase();
+  const canEdit = isOwner && featuresFor(chain.id).fheWritesEnabled;
+
+  if (state.kind === "loading") {
+    return <div class="loading loading-spinner" aria-label="loading profile" />;
+  }
+
+  if (state.kind === "not-found") {
+    return (
+      <Card class="p-6">
+        <EmptyState
+          title="Not a publisher"
+          hint={
+            normalized
+              ? `${shortAddr(normalized)} hasn't published any listings, so it has no profile.`
+              : "That doesn't look like a valid wallet address."
+          }
+        >
+          <Link href="/listings" class="btn btn-primary btn-sm">
+            Browse listings
+          </Link>
+        </EmptyState>
+      </Card>
+    );
+  }
+
+  if (state.kind === "error") {
+    return (
+      <Card class="p-6 flex flex-col gap-3">
+        <div class="alert alert-warning text-sm">
+          <span>Couldn't load this profile from the chain. {state.message}</span>
+        </div>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm self-start"
+          onClick={() => setReloadNonce((n) => n + 1)}
+        >
+          Retry
+        </button>
+      </Card>
+    );
+  }
+
+  // state.kind === "ok"
+  const profileAddr = normalized ?? state.selfAddress;
+  const explorerUrl = chain.blockExplorers?.default?.url;
+  const hasPointer = state.profileManifestId !== zeroHash;
+  const showProfile = manifest !== null && !isEmptyProfile(manifest);
+
+  // Client-derived overall rating across the gallery (Σsum / Σcount) — a
+  // convenience aggregate, NO new on-chain read (there is no per-publisher
+  // rating getter on the ABI).
+  let sum = 0n;
+  let count = 0n;
+  for (const r of feed.ratings.values()) {
+    sum += r.sum;
+    count += r.count;
+  }
+  const overall = listingRatingAverage({ sum, count });
+
+  return (
+    <div class="flex flex-col gap-6">
+      {showProfile && manifest?.backdropUrl && (
+        <img
+          src={manifest.backdropUrl}
+          alt=""
+          class="w-full h-40 sm:h-48 object-cover rounded-box"
+          onError={hideOnError}
+        />
+      )}
+
+      <header class="flex flex-col sm:flex-row sm:items-start gap-4">
+        {showProfile && manifest?.avatarUrl && (
+          <img
+            src={manifest.avatarUrl}
+            alt=""
+            class="w-20 h-20 rounded-full object-cover border border-base-content/25"
+            onError={hideOnError}
+          />
+        )}
+        <div class="flex flex-col gap-1 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="m-0">{showProfile && manifest?.displayName ? manifest.displayName : "Publisher"}</h3>
+            {overall !== null && (
+              <RatingBadge rating={{ sum, count }} class="text-sm" />
+            )}
+          </div>
+          {explorerUrl ? (
+            <a
+              href={`${explorerUrl}/address/${profileAddr}`}
+              target="_blank"
+              rel="noreferrer"
+              class="font-mono text-sm text-base-content/70 hover:text-primary"
+              title={profileAddr}
+            >
+              {shortAddr(profileAddr)}
+            </a>
+          ) : (
+            <span class="font-mono text-sm text-base-content/70" title={profileAddr}>
+              {shortAddr(profileAddr)}
+            </span>
+          )}
+          {showProfile && manifest?.bio && (
+            <p class="text-base-content/80 whitespace-pre-wrap m-0 mt-1">{manifest.bio}</p>
+          )}
+        </div>
+        {canEdit && (
+          <button type="button" class="btn btn-primary btn-sm" onClick={() => setEditing(true)}>
+            Edit profile
+          </button>
+        )}
+      </header>
+
+      {!hasPointer && (
+        <p class="text-sm text-base-content/60 m-0">
+          This publisher hasn't set up a profile yet.
+        </p>
+      )}
+
+      {hasPointer && manifestState === "loading" && (
+        <p class="text-sm text-base-content/60 m-0">Loading profile…</p>
+      )}
+
+      {manifestState === "error" && (
+        <div class="alert alert-info text-sm">
+          <span>
+            Couldn't load this publisher's profile content from Arweave right now — the listings
+            below are unaffected.
+          </span>
+        </div>
+      )}
+
+      {showProfile && manifest?.links && manifest.links.length > 0 && (
+        <div class="flex flex-wrap gap-2">
+          {manifest.links.map((l) => (
+            <a
+              key={l.url}
+              href={l.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              class="btn btn-ghost btn-sm"
+            >
+              {l.label}
+            </a>
+          ))}
+        </div>
+      )}
+
+      <section class="flex flex-col gap-2">
+        <h4 class="m-0">Listings ({galleryIdxs.length})</h4>
+        {galleryIdxs.length === 0 ? (
+          <EmptyState title="No listings yet" hint="This publisher hasn't posted any listings." />
+        ) : feed.loading ? (
+          <div class="loading loading-spinner" aria-label="loading listings" />
+        ) : feed.listings[0].length === 0 ? (
+          <EmptyState
+            title="Listings unavailable"
+            hint="This publisher's listings couldn't be loaded or are no longer active."
+          />
+        ) : (
+          <ListingsGroup
+            listings={feed.listings}
+            trustValuesBps={feed.trustValuesBps}
+            reservedStakeWei={feed.reservedStakeWei}
+            publisherLockedStakeWei={feed.publisherLockedStakeWei}
+            ratings={feed.ratings}
+          />
+        )}
+      </section>
+
+      {editing && (
+        <ProfileEditModal
+          current={manifest}
+          hasPointer={hasPointer}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            setReloadNonce((n) => n + 1);
+          }}
+        />
+      )}
+    </div>
+  );
+}
