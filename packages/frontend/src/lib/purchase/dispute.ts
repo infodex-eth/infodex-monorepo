@@ -389,8 +389,8 @@ export async function uploadEvidenceArtifact(
   }
 
   onPhase("uploading");
-  await uploadDataItem({ signedBytes: artifact.signedBytes, burnerPrivateKeyHex, chainId: deps.chainId });
-  await uploadDataItem({ signedBytes: evidenceItem.signedBytes, burnerPrivateKeyHex, chainId: deps.chainId });
+  await uploadDataItem({ signedBytes: artifact.signedBytes });
+  await uploadDataItem({ signedBytes: evidenceItem.signedBytes });
 
   return { evidenceURI, fileURI };
 }

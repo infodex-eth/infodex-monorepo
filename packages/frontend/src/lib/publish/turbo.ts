@@ -254,39 +254,74 @@ export async function submitFundTransaction({
   await client.submitFundTransaction({ txId });
 }
 
-/** Upload a pre-signed ANS-104 data item. Authenticated with the burner's
- *  default Turbo balance — no `paidBy`, no `x-paid-by` header, no credit-share
- *  consumption. M14 calls this four times per listing in the spec order. */
+/** Turbo upload service base. Both chains use the default (prod) service —
+ *  `getAuthenticated` leaves `uploadServiceConfig` empty (see UPLOAD_INFO_URL,
+ *  same host). */
+const UPLOAD_SERVICE_URL = "https://upload.ardrive.io";
+
+/** Upload a pre-signed ANS-104 data item. M14 calls this four times per listing
+ *  in the spec order.
+ *
+ *  A pre-signed data item is self-authenticating: we POST the raw bytes and the
+ *  owner (the burner, recovered from the item's signature) is charged from its
+ *  Turbo balance server-side — no auth header, no SDK client, no `paidBy`.
+ *
+ *  Critically we send a BUFFERED `Blob` body, never a `ReadableStream`: WebKit
+ *  (Safari + every iOS in-app webview, e.g. MetaMask's dapp browser) rejects
+ *  streaming request bodies, which is exactly why the SDK's
+ *  `uploadSignedDataItem` — it streams unless a User-Agent sniff says Safari —
+ *  fails inside wallet in-app browsers. A buffered body works in every browser
+ *  and costs nothing here: the bytes are already fully in memory. Endpoint +
+ *  headers mirror @ardrive/turbo-sdk's TurboUnauthenticatedUploadService. */
 export async function uploadDataItem({
   signedBytes,
-  burnerPrivateKeyHex,
-  chainId,
 }: {
   signedBytes: Uint8Array;
-  burnerPrivateKeyHex: `0x${string}`;
-  chainId: number;
 }): Promise<{ id: string; winc: string; dataCaches: string[]; fastFinalityIndexes: string[] }> {
-  const client = await getAuthenticated({ burnerPrivateKeyHex, chainId });
-  const size = signedBytes.byteLength;
-  const resp = await client.uploadSignedDataItem({
-    dataItemStreamFactory: () =>
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(signedBytes);
-          controller.close();
-        },
-      }),
-    dataItemSizeFactory: () => size,
-  });
-  // `dataCaches` / `fastFinalityIndexes` name the gateways that already hold
-  // this item for fast finality (serve-by-id) — the read side uses them to
-  // resolve a fresh upload before arweave.net has propagated it.
-  return {
-    id: resp.id,
-    winc: resp.winc,
-    dataCaches: resp.dataCaches,
-    fastFinalityIndexes: resp.fastFinalityIndexes,
-  };
+  const endpoint = `${UPLOAD_SERVICE_URL}/v1/tx/${TURBO_TOKEN}`;
+  // `new Uint8Array(...)` re-wraps the bytes in a plain ArrayBuffer-backed view
+  // (a valid BlobPart/BufferSource), mirroring the Turbo SDK's own `toFetchBody`.
+  const body = new Blob([new Uint8Array(signedBytes)]);
+
+  let lastErr: unknown;
+  // Mirror the SDK's small retry on transient failures — Turbo's optimistic
+  // cache can 503 briefly during warm-up. A 4xx (e.g. insufficient balance)
+  // fails fast. A Blob body is re-readable, so retries reuse it safely.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 600 * attempt));
+    let resp: Response;
+    try {
+      resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body,
+      });
+    } catch (e) {
+      lastErr = e; // network blip — retry
+      continue;
+    }
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        id: string;
+        winc: string;
+        dataCaches: string[];
+        fastFinalityIndexes: string[];
+      };
+      // `dataCaches` / `fastFinalityIndexes` name the gateways that already hold
+      // this item for fast finality (serve-by-id) — the read side uses them to
+      // resolve a fresh upload before arweave.net has propagated it.
+      return {
+        id: data.id,
+        winc: data.winc,
+        dataCaches: data.dataCaches,
+        fastFinalityIndexes: data.fastFinalityIndexes,
+      };
+    }
+    const detail = await resp.text().catch(() => resp.statusText);
+    lastErr = new Error(`Turbo upload ${endpoint} -> HTTP ${resp.status}: ${detail}`);
+    if (resp.status >= 400 && resp.status < 500) break; // client error — don't retry
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
 /** Turbo's free-tier ceiling: data items whose raw size is below this upload

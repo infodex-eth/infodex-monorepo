@@ -187,7 +187,7 @@ export async function runUploads(
   { id }: { id: string },
   deps: RunUploadsDeps,
 ): Promise<UploadResult> {
-  const { burner, chainId, onPhase } = deps;
+  const { onPhase } = deps;
   const row = await getPendingUpload(id);
   if (!row) {
     throw new Error(`runUploads: no pending-upload row with id ${JSON.stringify(id)}`);
@@ -205,11 +205,7 @@ export async function runUploads(
   for (const item of items) {
     onPhase?.({ kind: "uploading", which: item.which });
     const signedBytes = await blobToBytes(item.blob);
-    const { id: uploadedId } = await uploadDataItem({
-      signedBytes,
-      burnerPrivateKeyHex: burner.privateKeyHex,
-      chainId,
-    });
+    const { id: uploadedId } = await uploadDataItem({ signedBytes });
     ids.push(uploadedId);
   }
 

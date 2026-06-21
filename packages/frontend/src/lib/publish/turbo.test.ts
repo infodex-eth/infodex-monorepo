@@ -349,32 +349,66 @@ describe("submitFundTransaction (idempotency)", () => {
 });
 
 describe("uploadDataItem", () => {
-  it("streams bytes through uploadSignedDataItem with the correct size factory", async () => {
-    const mocks = makeMockSdk();
-    installMockSdk(mocks);
-    const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7]);
-    const out = await uploadDataItem({
-      signedBytes: bytes,
-      burnerPrivateKeyHex: BURNER_PK,
-      chainId: sepolia.id,
+  it("POSTs a BUFFERED Blob body (not a stream) to the upload service and parses the response", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: "data-item-id",
+        winc: "42",
+        dataCaches: ["https://turbo-gateway.com"],
+        fastFinalityIndexes: ["https://arweave.net"],
+      }),
     });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7]);
+    const out = await uploadDataItem({ signedBytes: bytes });
+
     expect(out).toEqual({
       id: "data-item-id",
       winc: "42",
       dataCaches: ["https://turbo-gateway.com"],
       fastFinalityIndexes: ["https://arweave.net"],
     });
-    expect(mocks.uploadSignedDataItem).toHaveBeenCalledTimes(1);
-    const args = mocks.uploadSignedDataItem.mock.calls[0][0];
-    expect(args.dataItemSizeFactory()).toBe(7);
-    // Stream factory yields the exact bytes provided
-    const stream: ReadableStream<Uint8Array> = args.dataItemStreamFactory();
-    const reader = stream.getReader();
-    const { value, done } = await reader.read();
-    expect(done).toBe(false);
-    expect(value).toEqual(bytes);
-    const next = await reader.read();
-    expect(next.done).toBe(true);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://upload.ardrive.io/v1/tx/ethereum");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["content-type"]).toBe(
+      "application/octet-stream",
+    );
+    // The whole point of the fix: a buffered Blob body, NOT a ReadableStream
+    // (which WebKit / iOS in-app webviews reject). Size must match the bytes.
+    expect(init.body).toBeInstanceOf(Blob);
+    expect((init.body as Blob).size).toBe(7);
+  });
+
+  it("retries on a transient 5xx, then succeeds", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, text: async () => "warming up" })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: "id2", winc: "1", dataCaches: [], fastFinalityIndexes: [] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await uploadDataItem({ signedBytes: new Uint8Array([9]) });
+    expect(out.id).toBe("id2");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does NOT retry on a 4xx (e.g. insufficient balance) and throws with the status", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: false, status: 402, text: async () => "insufficient balance" });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(uploadDataItem({ signedBytes: new Uint8Array([9]) })).rejects.toThrow(/402/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
