@@ -10,6 +10,7 @@ import ListingDetailPage from "./components/pages/listing-detail";
 import PublishPage from "./components/pages/publish";
 import { MyListingsSection } from "./components/listings/my-listings-section";
 import { PurchasedListingsSection } from "./components/listings/purchased-listings-section";
+import { TurboUploadTester } from "./components/home/turbo-upload-tester";
 
 export function App() {
   return (
@@ -38,6 +39,15 @@ export function App() {
           <Route path="/publish" component={PublishPage} />
 
           <Route path="/notes/:slug" component={NotePage} />
+
+          {/* Dev-only: the Turbo/Arweave gateway health probe, relocated off the
+              landing page (M23.7). `import.meta.env.DEV` is statically `false` in
+              a production build, so Vite drops this branch and the route is
+              absent from the shipped bundle — reachable only at `/#/dev/turbo`
+              under `pnpm dev`. */}
+          {import.meta.env.DEV && (
+            <Route path="/dev/turbo" component={TurboUploadTester} />
+          )}
 
           <Route>404</Route>
         </Switch>
