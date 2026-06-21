@@ -117,7 +117,7 @@ export default defineConfig({
 
   build: {
     target: "esnext",
-    minify: true, // Let's turn minification on for production size testing
+    minify: true, // esbuild minify (see esbuild.pure below for the console strip)
     cssCodeSplit: false,
     // Disable modulepreload entirely. Vite's default emits
     // `<link rel="modulepreload">` for every dynamically-imported chunk so
@@ -148,17 +148,6 @@ export default defineConfig({
         },
       },
     },
-    terserOptions: {
-      compress: {
-        drop_console: true,
-        drop_debugger: true,
-        pure_funcs: ["console.log", "console.info"], // extra
-        passes: 2, // extra compression pass
-      },
-      format: {
-        comments: true, // strip ALL comments (including @license if you want)
-      },
-    },
   },
 
   // 3. OPTIONAL: Explicitly tell esbuild to use Preact's JSX factory
@@ -166,5 +155,13 @@ export default defineConfig({
   esbuild: {
     jsxFactory: "h",
     jsxFragment: "Fragment",
+    // Strip diagnostic console calls from the production bundle. esbuild's
+    // `pure` annotation lets the minifier drop these calls when their result is
+    // unused — `console.log`/`info`/`debug` go, while `console.warn` /
+    // `console.error` (operationally meaningful: SDK-cache + connect failures)
+    // are deliberately retained. Do NOT switch to `drop: ["console"]` — that
+    // nukes warn/error too. (Replaces the prior inert terserOptions.drop_console
+    // block, which never ran under esbuild minify.)
+    pure: ["console.log", "console.info", "console.debug"],
   },
 });

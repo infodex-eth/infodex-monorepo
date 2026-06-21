@@ -53,8 +53,6 @@ export function createCachedSdk<T extends object>(sdk: T, sdkName: string): Cach
               const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
 
               if (isOffline || now < expiry) {
-                console.log(`[${sdkName}] IDB Hit: ${cacheKey} =`, data);
-
                 // 2. RE-HYDRATION LOGIC
                 // Check if this looks like a stripped BigNumber object
                 if (data && data.c !== undefined && data.e !== undefined && data.s !== undefined) {

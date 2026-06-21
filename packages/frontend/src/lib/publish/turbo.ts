@@ -366,7 +366,6 @@ export async function uploadPublicFileFree({
       ? { tags: [{ name: "Content-Type", value: contentType }] }
       : undefined,
   });
-  console.log(resp);
   return {
     id: resp.id,
     dataCaches: resp.dataCaches,
