@@ -1,110 +1,72 @@
-import { useViem } from "@/components/providers/viem-provider";
-import { useEffect, useState } from "preact/hooks";
-import { useWallet } from "../providers/viem-wallet-provider";
-import { encodeFunctionData, parseAbi, parseEther } from "viem";
-import { useChain } from "../providers/chain-provider";
-import { featuresFor } from "@/lib/chain-config";
-import { TurboUploadTester } from "@/components/home/turbo-upload-tester";
-import { FundingSplit } from "@/components/wallet/funding-split";
+import { Link } from "wouter-preact";
+import { Card, EmptyState } from "@/components/ui";
+import ListingsGroup from "@/components/listings-group";
+import { useListings, type GetListingsReturn } from "@/lib/listings/use-listings";
 
-const loggerAbi = parseAbi(["function initialize() external payable", "function sayHi() external"]);
-
-const call1Data = encodeFunctionData({
-  abi: loggerAbi,
-  functionName: "initialize",
-});
-
-const call2Data = encodeFunctionData({
-  abi: loggerAbi,
-  functionName: "sayHi",
-});
+// Show only the first few listings on the landing; "View all" routes to the
+// full grid. The read itself is the same bounded `getListings(0n, 10, false)`
+// as `ListingsPage` (via `useListings`) — only the rendered slice differs.
+const PREVIEW_COUNT = 4;
 
 export default function HomePage() {
-  const client = useViem();
-  const { wallet, address } = useWallet();
-  const { chain } = useChain();
+  const { listings, trustValuesBps, reservedStakeWei, publisherLockedStakeWei, ratings } =
+    useListings();
 
-  const features = featuresFor(chain.id);
-  const loggerAvailable = features.loggerAddress !== null;
-
-  const [blockNum, setBlockNum] = useState(0n);
-
-  useEffect(() => {
-    const unwatch = client.watchBlockNumber({
-      onBlockNumber: (blockNumber) => setBlockNum(blockNumber),
-      pollingInterval: 5_000,
-    });
-
-    return unwatch;
-  }, [client]);
-
-  async function makeBatchedCall() {
-    const loggerAddress = features.loggerAddress;
-    if (!wallet || !address || !loggerAddress) {
-      console.error("Wallet, address or Logger contract not available on this chain");
-      return;
-    }
-
-    try {
-      const currentChainId = await wallet.getChainId();
-      if (currentChainId !== chain.id) {
-        console.log(`Switching from chain ${currentChainId} to ${chain.name}...`);
-        await wallet.switchChain({ id: chain.id });
-        await new Promise((r) => setTimeout(r, 200));
-      }
-
-      const result = await wallet.sendCalls({
-        account: address,
-        chain: chain,
-        calls: [
-          {
-            to: loggerAddress,
-            value: parseEther("0.001"),
-            data: call1Data,
-          },
-          { to: loggerAddress, value: 0n, data: call2Data },
-        ],
-        forceAtomic: true,
-      });
-
-      console.log("✅ Batch submitted! Batch ID:", result.id);
-    } catch (err: any) {
-      console.error("wallet_sendCalls failed:", err);
-
-      if (err.code === 4001) {
-        alert("User rejected the chain switch or transaction");
-      } else if (err.code === 4902) {
-        alert(
-          `${chain.name} is not added to your wallet yet. Please add it manually or use wallet_addEthereumChain.`
-        );
-      } else {
-        alert("Error: " + (err.details || err.message));
-      }
-    }
-  }
+  // Slice the `[objs, idxs]` tuple to a preview subset; the aggregate Maps stay
+  // full (keyed by `listingIdx`, so extra entries are harmless lookups).
+  const previewListings: GetListingsReturn = [
+    listings[0].slice(0, PREVIEW_COUNT),
+    listings[1].slice(0, PREVIEW_COUNT),
+  ];
+  const hasListings = previewListings[0].length > 0;
 
   return (
-    <div>
-      <h3>Current block number: {blockNum.toString()}</h3>
-      <h6>Address: {address}</h6>
-      <div className="my-4">
-        <FundingSplit />
-      </div>
-
-      {loggerAvailable ? (
-        <button onClick={makeBatchedCall} className="btn btn-primary">
-          <h6>Make Batched Call</h6>
-        </button>
-      ) : (
-        <div className="alert alert-info my-4">
-          <span>
-            The batched-call demo Logger contract is not deployed on {chain.name}. Switch to Sepolia
-            to test wallet_sendCalls.
-          </span>
+    <div class="flex flex-col gap-8">
+      <section>
+        <h1 class="pb-2">Buy and sell information, privately.</h1>
+        <p class="max-w-2xl">
+          InfoDEX is a decentralized marketplace for encrypted digital goods. Every listing is
+          encrypted end-to-end, every purchase settles through on-chain escrow, and an on-chain
+          court arbitrates disputes — no central platform holds your keys or your funds.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <Link href="/publish" class="btn btn-primary">
+            Publish a listing
+          </Link>
+          <Link href="/listings" class="btn btn-neutral">
+            Browse listings
+          </Link>
         </div>
-      )}
+      </section>
 
-      <TurboUploadTester />
+      <section class="flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2>Available listings</h2>
+          <Link href="/listings" class="link">
+            View all
+          </Link>
+        </div>
+        {hasListings ? (
+          <ListingsGroup
+            listings={previewListings}
+            trustValuesBps={trustValuesBps}
+            reservedStakeWei={reservedStakeWei}
+            publisherLockedStakeWei={publisherLockedStakeWei}
+            ratings={ratings}
+          />
+        ) : (
+          <Card class="p-4">
+            <EmptyState
+              title="No listings yet"
+              hint="Be the first to publish an encrypted listing."
+            >
+              <Link href="/publish" class="btn btn-primary btn-sm">
+                Publish a listing
+              </Link>
+            </EmptyState>
+          </Card>
+        )}
+      </section>
     </div>
   );
 }
