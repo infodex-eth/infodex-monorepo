@@ -273,6 +273,7 @@ function OwnedListingRow({
   const [actionError, setActionError] = useState<string | undefined>();
   const [relistOpen, setRelistOpen] = useState(false);
   const [recoverOpen, setRecoverOpen] = useState(false);
+  const [delistConfirmOpen, setDelistConfirmOpen] = useState(false);
   const [uploadUnfinished, setUploadUnfinished] = useState(false);
   const [uploadChecking, setUploadChecking] = useState(true);
 
@@ -348,14 +349,20 @@ function OwnedListingRow({
     }
   }
 
-  async function onDelist() {
+  // Open the in-app confirm modal (replaces a blocking window.confirm). The
+  // actual delist runs in confirmDelist once the user explicitly confirms.
+  function onDelist() {
     setActionError(undefined);
+    setDelistConfirmOpen(true);
+  }
+
+  async function confirmDelist() {
+    setDelistConfirmOpen(false);
     const deps = getDeps();
     if (!deps) {
       setActionError("Wallet/burner not ready");
       return;
     }
-    if (!confirm(`Delist "${title}"? Stake will be refunded to your burner proxy.`)) return;
     setPending("delist");
     try {
       const { burnerBalanceWei, maxFeePerGas } = await readBurnerSituation(deps);
@@ -512,6 +519,30 @@ function OwnedListingRow({
           }}
           setPending={(p) => setPending(p)}
         />
+      )}
+      {delistConfirmOpen && (
+        <div class="modal modal-open" role="dialog">
+          <div class="modal-box max-w-lg">
+            <h3 class="font-bold text-lg m-0 mb-2">Delist “{title}”?</h3>
+            <p class="text-sm text-base-content/70 m-0">
+              The listing will be removed from the marketplace and its {stakeEth} ETH stake refunded
+              to your burner proxy.
+            </p>
+            <div class="modal-action">
+              <button
+                type="button"
+                class="btn btn-ghost"
+                onClick={() => setDelistConfirmOpen(false)}
+              >
+                Cancel
+              </button>
+              <button type="button" class="btn btn-error" onClick={confirmDelist}>
+                Delist
+              </button>
+            </div>
+          </div>
+          <div class="modal-backdrop" onClick={() => setDelistConfirmOpen(false)} />
+        </div>
       )}
       {/* Only listings with a live (unsettled) escrow can carry an active
           dispute, so the bounded CopyPurchased scan is skipped otherwise. */}

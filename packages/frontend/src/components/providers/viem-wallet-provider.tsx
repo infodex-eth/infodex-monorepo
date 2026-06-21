@@ -47,6 +47,10 @@ export function WalletProvider({
   // auto-reconnect always re-bind to the SAME wallet the user selected.
   const [provider, setProvider] = useState<Eip1193Provider | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
+  // In-app notice shown when a connect attempt finds no injected wallet —
+  // replaces a blocking window.alert so the message renders inside the app shell
+  // (DaisyUI modal convention, same as the connect/dispute modals).
+  const [noWalletNotice, setNoWalletNotice] = useState(false);
 
   // Auto-reconnect on page reload. Resolves the previously-selected wallet by
   // its EIP-6963 `rdns` (falling back to `window.ethereum` for wallets that
@@ -186,9 +190,7 @@ export function WalletProvider({
     didAutoConnect.current = true;
     const target = detail?.provider ?? window.ethereum;
     if (!target) {
-      alert(
-        "No injected wallet found. Please install MetaMask, Brave Wallet, or Rabby."
-      );
+      setNoWalletNotice(true);
       return;
     }
 
@@ -289,6 +291,27 @@ export function WalletProvider({
   return (
     <WalletContext.Provider value={value}>
       {children}
+      {noWalletNotice && (
+        <div class="modal modal-open" role="dialog">
+          <div class="modal-box">
+            <h3 class="font-bold text-lg m-0 mb-2">No wallet found</h3>
+            <p class="text-sm text-base-content/70 m-0">
+              No injected wallet detected. Please install MetaMask, Brave Wallet, or Rabby, then try
+              connecting again.
+            </p>
+            <div class="modal-action">
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={() => setNoWalletNotice(false)}
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+          <div class="modal-backdrop" onClick={() => setNoWalletNotice(false)} />
+        </div>
+      )}
     </WalletContext.Provider>
   );
 }
