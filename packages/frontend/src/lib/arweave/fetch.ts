@@ -39,6 +39,11 @@ import {
   SERVE_BY_ID_MAX_ATTEMPTS,
 } from "./gateways";
 
+// `isPermawebUrl` moved to `gateways.ts` (so `lib/profile/manifest.ts` can use it
+// without the fetch.ts↔manifest.ts cycle). Re-exported here so existing importers
+// (`arweave-image.tsx`, `fetch.test.ts`) resolve it from `@/lib/arweave/fetch`.
+export { isPermawebUrl } from "./gateways";
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   let bin = "";
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
@@ -77,27 +82,6 @@ export function parseArweaveId(uri: string): string {
   }
   // Keep only the first path segment (drop `/<path>` suffixes + any query/hash).
   return s.split(/[/?#]/)[0];
-}
-
-/** Hosts the serve-by-id gateways live on, derived from `SERVE_BY_ID_GATEWAYS`
- *  so the permaweb host list is single-sourced off that constant. */
-const PERMAWEB_HOSTS = SERVE_BY_ID_GATEWAYS.map((g) => new URL(g).host);
-
-/** True if `url` points at Arweave permaweb content this app should resolve via
- *  the gateway race (e.g. `<ArweaveImage>`), rather than load as a plain
- *  third-party `<img src>`. Matches the serve-by-id gateway hosts + their
- *  sandbox subdomains (`*.arweave.net`) and the `ar://` scheme; anything else (a
- *  pasted IPFS/CDN/host URL) is treated as a direct link. Never throws. */
-export function isPermawebUrl(url: string): boolean {
-  const s = url.trim();
-  if (/^ar:\/\//i.test(s)) return true;
-  let host: string;
-  try {
-    host = new URL(s).host.toLowerCase();
-  } catch {
-    return false;
-  }
-  return PERMAWEB_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 }
 
 // --- low-level fetch primitives ---------------------------------------------

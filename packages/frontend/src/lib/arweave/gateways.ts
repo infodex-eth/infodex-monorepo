@@ -73,3 +73,26 @@ export const SERVE_BY_ID_BACKOFF_BASE_MS = 300;
 
 /** Upper bound (ms) on a single serve-by-id retry back-off. */
 export const SERVE_BY_ID_BACKOFF_MAX_MS = 2500;
+
+/** Hosts the serve-by-id gateways live on, derived from `SERVE_BY_ID_GATEWAYS`
+ *  so the permaweb host list is single-sourced off that constant. */
+const PERMAWEB_HOSTS = SERVE_BY_ID_GATEWAYS.map((g) => new URL(g).host);
+
+/** True if `url` points at Arweave permaweb content this app should resolve via
+ *  the gateway race (e.g. `<ArweaveImage>`) and accept as a profile image,
+ *  rather than load as a plain third-party `<img src>`. Matches the serve-by-id
+ *  gateway hosts + their sandbox subdomains (`*.arweave.net`) and the `ar://`
+ *  scheme; anything else (a pasted IPFS/CDN/host URL) is treated as a direct
+ *  link. Never throws. Lives here (not `fetch.ts`) so `lib/profile/manifest.ts`
+ *  can import it without the fetch.ts↔manifest.ts cycle. */
+export function isPermawebUrl(url: string): boolean {
+  const s = url.trim();
+  if (/^ar:\/\//i.test(s)) return true;
+  let host: string;
+  try {
+    host = new URL(s).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  return PERMAWEB_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}

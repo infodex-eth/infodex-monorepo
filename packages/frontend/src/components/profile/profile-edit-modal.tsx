@@ -5,11 +5,13 @@
 // on save, and hands it to `useSetProfile` (burner-signed upload → wallet-direct
 // `setProfileManifest`). Clearing writes `zeroHash`.
 //
-// Avatar/backdrop can be a pasted URL OR uploaded to Arweave via the burner +
-// Turbo (free-tier, client-compressed) through `useProfileImageUpload`. Those
-// uploads are crash-durable: each is recorded in `pending-profile-images` the
-// instant it lands, recovered (prefilled) on the next editor open, and cleared
-// once the profile is saved/cleared.
+// Avatar/backdrop are uploaded to Arweave via the burner + Turbo (free-tier,
+// client-compressed) through `useProfileImageUpload` — there is no pasted-URL
+// path, since the manifest sanitiser restricts those fields to permaweb URLs
+// (`safePermawebUrl`). Each upload sets the field; a "Remove" button clears it.
+// The uploads are crash-durable: each is recorded in `pending-profile-images`
+// the instant it lands, recovered (prefilled) on the next editor open, and
+// cleared once the profile is saved/cleared.
 
 import { useEffect, useState } from "preact/hooks";
 
@@ -18,6 +20,7 @@ import * as pendingProfileImages from "@/lib/profile/pending-profile-images";
 import type { ProfileImageKind } from "@/lib/profile/pending-profile-images";
 import { useChain } from "@/components/providers/chain-provider";
 import { useWallet } from "@/components/providers/viem-wallet-provider";
+import { ArweaveImage } from "@/components/profile/arweave-image";
 import { ProfileImagePicker } from "@/components/profile/profile-image-picker";
 import { BusyButton } from "@/components/ui";
 
@@ -139,9 +142,9 @@ export function ProfileEditModal({ current, hasPointer, onSaved, onClose }: Prop
       <div class="modal-box max-w-2xl">
         <h3 class="font-bold text-lg m-0 mb-1">Edit your profile</h3>
         <p class="text-sm text-base-content/70 m-0 mb-4">
-          Your profile is public and stored on Arweave. Links and image URLs must be{" "}
-          <code class="font-mono">http(s)</code> URLs, or upload an image for a permanent,
-          gateway-resilient link.
+          Your profile is public and stored on Arweave. Avatar and backdrop images are uploaded to
+          Arweave (free, gateway-resilient); links must be{" "}
+          <code class="font-mono">http(s)</code> URLs.
         </p>
 
         <div class="flex flex-col gap-3">
@@ -182,17 +185,23 @@ export function ProfileEditModal({ current, hasPointer, onSaved, onClose }: Prop
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="flex flex-col gap-2">
-              <label class="form-control">
-                <span class="label-text mb-1">Avatar URL</span>
-                <input
-                  type="url"
-                  class="input input-bordered w-full"
-                  value={avatarUrl}
-                  disabled={formBusy}
-                  placeholder="https://…"
-                  onInput={(e) => setAvatarUrl((e.target as HTMLInputElement).value)}
-                />
-              </label>
+              {avatarUrl && (
+                <div class="flex items-center gap-3">
+                  <ArweaveImage
+                    src={avatarUrl}
+                    alt="Current avatar"
+                    class="w-16 h-16 rounded-full object-cover bg-base-200"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    disabled={formBusy}
+                    onClick={() => setAvatarUrl("")}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
               <ProfileImagePicker
                 label="Avatar"
                 kind="avatar"
@@ -207,17 +216,23 @@ export function ProfileEditModal({ current, hasPointer, onSaved, onClose }: Prop
               />
             </div>
             <div class="flex flex-col gap-2">
-              <label class="form-control">
-                <span class="label-text mb-1">Backdrop URL</span>
-                <input
-                  type="url"
-                  class="input input-bordered w-full"
-                  value={backdropUrl}
-                  disabled={formBusy}
-                  placeholder="https://…"
-                  onInput={(e) => setBackdropUrl((e.target as HTMLInputElement).value)}
-                />
-              </label>
+              {backdropUrl && (
+                <div class="flex items-center gap-3">
+                  <ArweaveImage
+                    src={backdropUrl}
+                    alt="Current backdrop"
+                    class="h-16 w-28 rounded object-cover bg-base-200"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    disabled={formBusy}
+                    onClick={() => setBackdropUrl("")}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
               <ProfileImagePicker
                 label="Backdrop"
                 kind="backdrop"

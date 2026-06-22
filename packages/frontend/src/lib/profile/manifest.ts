@@ -12,11 +12,15 @@
 // The bytes are UNTRUSTED network JSON that any viewer fetches, and a malicious
 // publisher could embed `javascript:`/`data:` URLs to attack viewers — so
 // `parseProfileManifest` is the single sanitiser: it caps lengths and passes
-// every URL through `safeHttpUrl` (http/https only). Both the read path (after
-// `res.json()`) and the write path (`buildProfileManifest` from the owner's own
-// form) funnel through it, so the rendered object is always safe and the
-// serialised bytes are deterministic (fixed field order, `undefined` omitted).
+// every URL through `safeHttpUrl` (http/https only), and additionally restricts
+// avatar/backdrop to Arweave permaweb URLs via `safePermawebUrl` (images are
+// uploaded in-app, so they never trigger a third-party request / IP leak). Both
+// the read path (after `res.json()`) and the write path (`buildProfileManifest`
+// from the owner's own form) funnel through it, so the rendered object is always
+// safe and the serialised bytes are deterministic (fixed field order,
+// `undefined` omitted).
 
+import { isPermawebUrl } from "@/lib/arweave/gateways";
 import { safeHttpUrl } from "@/lib/url";
 
 // `safeHttpUrl` is a generic http(s) guard reused by the court (evidence links),
@@ -78,6 +82,18 @@ function parseLinks(v: unknown): readonly ProfileLink[] | undefined {
   return out.length ? out : undefined;
 }
 
+/** Accept a URL for an avatar/backdrop only if it is a safe http(s) URL AND an
+ *  Arweave permaweb URL. Profile images are uploaded in-app to Arweave (the UI
+ *  offers upload only), so `<ArweaveImage>` resolves them by id via the gateway
+ *  race — never a third-party request. Restricting the field here (on both read
+ *  and write) drops a hand-crafted manifest that points avatar/backdrop at an
+ *  arbitrary remote host, closing the viewer-IP-leak / tracking-pixel vector
+ *  that an unrestricted `<img src>` would open. */
+function safePermawebUrl(u: unknown): string | undefined {
+  const s = safeHttpUrl(u);
+  return s && isPermawebUrl(s) ? s : undefined;
+}
+
 /** Sanitise an untrusted object (network JSON or the owner's form) into a safe,
  *  deterministically-serialisable `ProfileManifest`. Unknown fields are dropped;
  *  unsafe URLs become `undefined`; over-long strings are capped. Total fault
@@ -88,8 +104,11 @@ export function parseProfileManifest(raw: unknown): ProfileManifest {
     v: PROFILE_MANIFEST_VERSION,
     displayName: cappedString(o.displayName, MAX.displayName),
     bio: cappedString(o.bio, MAX.bio),
-    avatarUrl: safeHttpUrl(o.avatarUrl),
-    backdropUrl: safeHttpUrl(o.backdropUrl),
+    // Avatar/backdrop are restricted to Arweave permaweb URLs (uploaded in-app);
+    // links[].url stays any http(s) (external profile links are intentional and
+    // render as <a>, not <img>).
+    avatarUrl: safePermawebUrl(o.avatarUrl),
+    backdropUrl: safePermawebUrl(o.backdropUrl),
     links: parseLinks(o.links),
   };
 }
