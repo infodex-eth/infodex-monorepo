@@ -2,8 +2,9 @@
 
 This document discloses, honestly and up front, the security limitations that ship with **v1** of the
 InfoDEX marketplace. It is the public-facing companion to the internal
-`SECURITY_REMEDIATION_SPEC.md` (internal); the three limitations below are
-**known, accepted, and scheduled for removal** in later versions.
+`SECURITY_REMEDIATION_SPEC.md` (internal); the limitations below are
+**known and accepted** — the contract-level limitations (§1–§4) are scheduled for removal, and the
+rating soft-signal (§5) for hardening, in later versions.
 
 The remediation track (M22) hardened the contract's _money_ paths — per-escrow coverage reservation,
 reputation honesty, locked-fund fixes, and a global solvency invariant. What follows is what v1 does
@@ -85,6 +86,30 @@ gaps only once jurors are independent and staked.
 jurors; non-participant slashing (**M17**) and minority slashing (**M18**) then have real stake to
 act on.
 
+## 5. Average rating is a gameable soft signal
+
+The per-listing **average buyer rating** (★ x/10 · N ratings) shown on the listing card, the
+listing-detail trust block, and the buy panel — and summed (Σsum / Σcount) into the publisher-wide
+badge on the profile page (`/user/:address`) — is a **soft** signal, and a weaker one than §3's
+reputation / Trust %. Unlike the §3 reputation residual, which v1 binds to currently-locked,
+slashable capital (M-REP), the average rating has **no stake behind it** and is **gameable via
+self-purchase**: a publisher can buy their own listing through a sock-puppet buyer and rate it
+10/10, inflating the average at the near-costless price of one self-dealt sale.
+
+The rating is therefore shown as **supplementary** to the hard coverage / Trust metrics, never as a
+substitute, and the **visible rating count is the buyer's guard**: the badge always shows N, so a
+self-dealt "★ 10/10 · 1 rating" reads as the weak signal it is, while a high average over many
+independent ratings is harder to manufacture. The score is computed on-chain over **completed, rated
+purchases only** — auto-settled and disputed sales are excluded — mirroring the in-app `RatingBadge`
+copy ("a soft signal separate from the staking-based Trust %"). The profile-page publisher-aggregate
+badge is the same signal summed across the publisher's listings, carrying no separate trust claim.
+
+**Mitigation / roadmap.** Self-purchase rating inflation is curtailed by the v2 independent juror
+pool (M19) that removes the ~free sock-puppet self-deal (§2), and by weighting ratings toward
+stake-backed, dispute-free purchases. Until then, treat the average as one weak input alongside the
+hard, un-dilutable per-escrow coverage a buyer reserves at buy (§3) — and read the rating **count**,
+not just the score.
+
 ## What v1 _does_ guarantee
 
 For balance, the properties the remediation track **does** lock down (see
@@ -102,3 +127,6 @@ For balance, the properties the remediation track **does** lock down (see
   no-majority refunds the buyer's deterrence and lets the platform keep only the court cost (M7).
 - **Global solvency invariant** — the contract's ETH ledger is conserved across every settlement path
   (the M22.1 harness).
+- **Honest rating provenance** — the average rating is tallied on-chain over completed, rated
+  purchases only and always displayed with its rating count; it is a soft, supplementary signal (§5),
+  never folded into the hard coverage / Trust % guarantees above.
