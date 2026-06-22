@@ -17,6 +17,13 @@
 // form) funnel through it, so the rendered object is always safe and the
 // serialised bytes are deterministic (fixed field order, `undefined` omitted).
 
+import { safeHttpUrl } from "@/lib/url";
+
+// `safeHttpUrl` is a generic http(s) guard reused by the court (evidence links),
+// so it now lives in `@/lib/url`. Re-export it here so the `@/lib/profile` barrel
+// and existing importers keep resolving it from this module unchanged.
+export { safeHttpUrl };
+
 export const PROFILE_MANIFEST_VERSION = 1 as const;
 
 /** A single labelled external link on the profile. */
@@ -51,22 +58,6 @@ const MAX = {
   linkLabel: 80,
   links: 20,
 } as const;
-
-/** Accept a string only if it parses as an `http:`/`https:` URL, returning the
- *  normalised form; otherwise `undefined`. Rejects `javascript:`, `data:`,
- *  `ar://`, relative paths, and anything non-string — the one defence between an
- *  attacker-controlled manifest and a viewer's `<img src>` / `<a href>`. */
-export function safeHttpUrl(u: unknown): string | undefined {
-  if (typeof u !== "string") return undefined;
-  const s = u.trim();
-  if (!s) return undefined;
-  try {
-    const url = new URL(s);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function cappedString(v: unknown, max: number): string | undefined {
   if (typeof v !== "string") return undefined;

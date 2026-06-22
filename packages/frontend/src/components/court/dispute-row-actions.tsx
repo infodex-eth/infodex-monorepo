@@ -23,6 +23,8 @@ import {
   type MyPurchaseRow,
 } from "@/lib/purchase";
 
+import { safeHttpUrl } from "@/lib/url";
+
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 import { useViem } from "@/components/providers/viem-provider";
 import { useChain } from "@/components/providers/chain-provider";
@@ -44,6 +46,29 @@ function formatWindow(secondsLeft: number): string {
 
 function shortAddr(addr: string): string {
   return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
+}
+
+/** Render an evidence URI as a clickable link ONLY when it is a safe http(s)
+ *  URL; otherwise show the raw URI as inert, escaped text. Evidence URIs are
+ *  attacker-controlled (a disputant pastes `evidenceURI`, or `fileURI` comes
+ *  from raw-cast Arweave JSON), so a `javascript:`/`data:` URI must never become
+ *  a live `<a href>` a juror or counterparty can click. Preact escapes the JSX
+ *  text child, so showing the raw URI is safe. */
+function EvidenceLink({ uri, label }: { uri: string; label?: string }) {
+  const href = safeHttpUrl(uri);
+  if (href) {
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer noopener"
+        class="link link-info text-sm break-all"
+      >
+        {label ?? uri}
+      </a>
+    );
+  }
+  return <span class="text-sm text-base-content/60 break-all">{uri}</span>;
 }
 
 /** The escrow's ERC-1497 evidence trail (the at-raise claim + any later
@@ -109,25 +134,11 @@ function EvidenceList({ escrowId }: { escrowId: bigint }) {
                     </p>
                   )}
                   {e.evidence.fileURI && (
-                    <a
-                      href={e.evidence.fileURI}
-                      target="_blank"
-                      rel="noreferrer"
-                      class="link link-info text-sm"
-                    >
-                      View attached artifact
-                    </a>
+                    <EvidenceLink uri={e.evidence.fileURI} label="View attached artifact" />
                   )}
                 </>
               ) : (
-                <a
-                  href={e.evidenceURI}
-                  target="_blank"
-                  rel="noreferrer"
-                  class="link link-info text-sm break-all"
-                >
-                  {e.evidenceURI}
-                </a>
+                <EvidenceLink uri={e.evidenceURI} />
               )}
             </li>
           ))}

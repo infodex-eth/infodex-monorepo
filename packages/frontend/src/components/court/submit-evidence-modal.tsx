@@ -7,6 +7,7 @@
 
 import { useState } from "preact/hooks";
 
+import { safeHttpUrl } from "@/lib/url";
 import type { SubmitEvidenceInput } from "@/lib/purchase";
 
 export interface SubmitEvidenceModalProps {
@@ -31,12 +32,17 @@ export function SubmitEvidenceModal({
   const [reading, setReading] = useState(false);
 
   const working = busy || reading;
-  const canSubmit = uriMode ? uri.trim().length > 0 : statement.trim().length > 0 && file !== null;
+  // Pasted evidence URIs are written verbatim on-chain and later rendered as a
+  // link, so only an http(s) URL may be submitted (blocks `javascript:`/`data:`
+  // at the write boundary; the render side gates again as defence-in-depth).
+  const safeUri = safeHttpUrl(uri);
+  const canSubmit = uriMode ? safeUri !== undefined : statement.trim().length > 0 && file !== null;
 
   async function submit() {
     if (working || !canSubmit) return;
     if (uriMode) {
-      onSubmit({ kind: "uri", evidenceURI: uri.trim() });
+      if (!safeUri) return;
+      onSubmit({ kind: "uri", evidenceURI: safeUri });
       return;
     }
     if (!file) return;
@@ -113,6 +119,9 @@ export function SubmitEvidenceModal({
                 placeholder="https://arweave.net/…"
               />
             </label>
+            {uri.trim().length > 0 && !safeUri && (
+              <p class="text-error text-sm mt-1 m-0">Enter an http(s) link.</p>
+            )}
             <button
               type="button"
               class="btn btn-link text-info px-0 mt-1"
