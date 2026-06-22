@@ -1,8 +1,9 @@
 import path from "path";
+import { createHash } from "node:crypto";
 import tailwindcss from "@tailwindcss/vite";
 import preact from "@preact/preset-vite";
 import ViteMinifyPlugin from "vite-plugin-html-minifier-terser";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import { visualizer } from "rollup-plugin-visualizer";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
@@ -15,6 +16,86 @@ import { nodePolyfills } from "vite-plugin-node-polyfills";
 // keeps asset paths manifest-friendly. Static assets that ship with every
 // page (CSS, the main app JS) remain inlined into index.html so the home /
 // listing pages still resolve from a single fetch.
+
+// Build-only Content-Security-Policy backstop (H2). The app ships as a static
+// Arweave bundle with no header-capable origin, so the portable channel is a
+// `<meta http-equiv>` — which CANNOT be hardcoded in index.html because a fixed
+// CSP breaks `vite dev` (HMR needs inline scripts, eval, and ws:). This plugin
+// therefore injects it ONLY into the production `dist/index.html`.
+//
+// It runs in `generateBundle` with `enforce:"post"` AFTER
+// vite-plugin-html-minifier-terser (which also minifies in a post
+// `generateBundle`), so it hashes the inline theme-init script in its FINAL,
+// minified form. That sha256 lets `script-src` omit `'unsafe-inline'`/`'eval'`,
+// so an injected `javascript:`/inline `<script>` cannot execute — an
+// independent backstop for the dispute-evidence (H1) and image vectors.
+// `'wasm-unsafe-eval'` is required for the Zama FHE WASM. NOTE: the FHE
+// wasm-bindgen glue (fhe-sdk/web/workerHelpers chunks) contains `new Function`
+// host shims, which `'wasm-unsafe-eval'` does NOT permit. If the live Sepolia
+// FHE test reports a CSP `new Function`/eval violation (encrypt or userDecrypt),
+// add `'unsafe-eval'` to `scriptSrc` below — it does NOT re-open H1 (the
+// `javascript:`/inline vectors stay blocked by the absence of `'unsafe-inline'`),
+// and the app has no attacker-reachable `eval()` sink. `img-src` is
+// `'self' data: blob:` (no remote: markdown defangs untrusted remote images,
+// profile images are permaweb→blob:, ArweaveImage renders blob:). `connect-src`
+// stays permissive (`https: wss:`) for the dynamic RPC/relayer/Turbo/gateway/
+// EIP-6963 origins. Header-only directives (frame-ancestors, X-Content-Type-
+// Options: nosniff, Referrer-Policy) can't be set via <meta> — a header-capable
+// host/CDN should add `frame-ancestors 'none'` + nosniff + a Referrer-Policy.
+function injectCspMeta(): Plugin {
+  const policy = (scriptSrc: string) =>
+    [
+      "default-src 'self'",
+      `script-src ${scriptSrc}`,
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "font-src 'self' data:",
+      "connect-src 'self' https: wss:",
+      "worker-src 'self' blob:",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "frame-src 'none'",
+    ].join("; ");
+
+  return {
+    name: "inject-csp-meta",
+    apply: "build",
+    enforce: "post",
+    generateBundle(_options, bundle) {
+      for (const asset of Object.values(bundle)) {
+        if (asset.type !== "asset" || !/\.html$/i.test(asset.fileName)) continue;
+        const html =
+          typeof asset.source === "string"
+            ? asset.source
+            : Buffer.from(asset.source).toString("utf8");
+
+        // Hash every inline (src-less, non-empty) <script> so a strict
+        // script-src admits them without 'unsafe-inline'. Only the theme-init
+        // script is inline today; hashing all of them is future-proof.
+        const hashes: string[] = [];
+        const re = /<script(?![^>]*\bsrc[=\s>])[^>]*>([\s\S]+?)<\/script>/gi;
+        for (let m = re.exec(html); m; m = re.exec(html)) {
+          const body = m[1];
+          if (!body.trim()) continue;
+          hashes.push(`'sha256-${createHash("sha256").update(body, "utf8").digest("base64")}'`);
+        }
+        const scriptSrc = ["'self'", "'wasm-unsafe-eval'", ...hashes].join(" ");
+        const meta =
+          `<meta http-equiv="Content-Security-Policy" content="${policy(scriptSrc)}">` +
+          `<meta name="referrer" content="strict-origin-when-cross-origin">`;
+
+        // Inject as the FIRST <head> children so the policy governs every
+        // element after it (including the inline theme script we just hashed).
+        if (!/<head[^>]*>/i.test(html)) {
+          this.warn(`inject-csp-meta: no <head> in ${asset.fileName}; CSP not injected`);
+          continue;
+        }
+        asset.source = html.replace(/<head[^>]*>/i, (head) => `${head}${meta}`);
+      }
+    },
+  };
+}
 
 export default defineConfig({
   // ARWEAVE REQUIREMENT: Relative paths for assets
@@ -60,6 +141,10 @@ export default defineConfig({
       minifyCSS: true,
       minifyJS: true,
     }),
+
+    // Inject the production CSP (+ referrer) <meta> AFTER the minifier above, so
+    // the inline theme script is hashed in its final minified form. Build-only.
+    injectCspMeta(),
 
     visualizer({
       filename: "bundle-analysis.html",
