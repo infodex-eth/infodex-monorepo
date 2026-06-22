@@ -122,6 +122,7 @@ export {
   type CommitListingInput,
   type CommitListingOutput,
   type CommitPhase,
+  type FundingPlan,
   type PublishFormInputs,
   type PreflightDeps,
   type PreflightOutput,

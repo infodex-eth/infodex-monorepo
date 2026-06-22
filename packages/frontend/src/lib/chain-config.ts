@@ -44,9 +44,14 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
     turboPaymentBaseUrl: "https://payment.ardrive.io",
     fheWritesEnabled: false,
     label: "Ethereum (Mainnet)",
+    // Multiple browser-CORS-friendly public nodes so the viem fallback() in
+    // useViem (and every other rpcUrlsFor consumer) can fail over when node 0
+    // is down — no single-RPC pin on the money path.
     rpcUrls: [
       "https://ethereum-rpc.publicnode.com",
       "https://eth.llamarpc.com",
+      "https://eth.drpc.org",
+      "https://rpc.ankr.com/eth",
     ],
   },
   [sepolia.id]: {
@@ -64,11 +69,14 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
       // should set VITE_SEPOLIA_RPC_URL to a keyed endpoint to dodge the public
       // 429s — the e2e harness already does this via E2E_SEPOLIA_RPC_URL.
       ...(import.meta.env.VITE_SEPOLIA_RPC_URL ? [import.meta.env.VITE_SEPOLIA_RPC_URL] : []),
-      // Both are browser-CORS-friendly. (Dropped rpc.sepolia.org — CORS-blocked
-      // in browsers; sepolia.drpc.org replaces it, already trusted in the e2e
-      // fallback list.)
+      // All browser-CORS-friendly, tried in order via viem fallback() so a down
+      // node 0 fails over instead of breaking the money path. (Dropped
+      // rpc.sepolia.org — CORS-blocked in browsers; sepolia.drpc.org replaces
+      // it, already trusted in the e2e fallback list.)
       "https://ethereum-sepolia-rpc.publicnode.com",
       "https://sepolia.drpc.org",
+      "https://rpc.ankr.com/eth_sepolia",
+      "https://1rpc.io/sepolia",
     ],
   },
   [localhost.id]: {

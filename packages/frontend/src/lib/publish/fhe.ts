@@ -42,6 +42,16 @@ export type FheNetwork =
   | string
   | { request: (args: { method: string; params?: unknown[] | object }) => Promise<unknown> };
 
+// NOTE (M23.11 A5): an injected-wallet `network` leg was considered for the FHE
+// SDK sites but is INFEASIBLE — `encryptAesKey`, `userDecrypt`, and
+// `warmFheInstance` all dispatch `network` across the FHE Web Worker's
+// `postMessage` boundary (see `fhe-worker-client.ts`), and an EIP-1193 provider
+// carries a `request` function that cannot be structured-cloned (DataCloneError).
+// The worker is always present in production, so these sites keep reading the
+// worker-safe `rpcUrlsFor(chainId)[0]` string (A5 widens that list for the
+// non-worker consumers — `useViem` / `makeFallbackPublicClient` — which DO
+// fail over via viem `fallback()`).
+
 let _instancePromise: Promise<FhevmInstance> | null = null;
 let _instanceChainId: number | null = null;
 let _sdkLoader: () => Promise<SdkModule> = () => import("@zama-fhe/relayer-sdk/web");

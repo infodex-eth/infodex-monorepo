@@ -7,7 +7,7 @@
 // phase after `committed`; nothing here commits to that shape yet.
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { http, createPublicClient, type Address } from "viem";
+import { fallback, http, createPublicClient, type Address } from "viem";
 import { type Chain } from "viem/chains";
 import { rpcUrlsFor } from "@/lib/chain-config";
 import { errMessage } from "@/lib/fmt";
@@ -220,9 +220,14 @@ export function usePublishFlow(deps: UsePublishFlowDeps): UsePublishFlow {
 
 /** Stateless viem public client for chains that don't expose one through
  *  the existing provider — only used as a fallback when callers don't
- *  pass `publicClient`. */
+ *  pass `publicClient`. Routes through viem `fallback()` over the full
+ *  `rpcUrlsFor` list (mirrors `viem-provider.tsx`'s `useViem`) so a down
+ *  node 0 fails over instead of pinning the money path to one RPC. */
 export function makeFallbackPublicClient(chainId: number): PublicClient {
-  const rpcUrl = rpcUrlsFor(chainId)[0];
-  if (!rpcUrl) throw new Error(`usePublishFlow: no RPC URL configured for chain ${chainId}`);
-  return createPublicClient({ transport: http(rpcUrl) }) as unknown as PublicClient;
+  const urls = rpcUrlsFor(chainId);
+  if (urls.length === 0)
+    throw new Error(`usePublishFlow: no RPC URL configured for chain ${chainId}`);
+  return createPublicClient({
+    transport: fallback(urls.map((u) => http(u))),
+  }) as unknown as PublicClient;
 }

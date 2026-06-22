@@ -39,6 +39,7 @@ import {
   bytesToHex,
   createPublicClient,
   encodeFunctionData,
+  fallback,
   http,
   stringToHex,
 } from "viem";
@@ -220,11 +221,16 @@ export function makeRegistryStateReader({
 }
 
 function defaultRegistryReader(chainId: number): RegistryStateReader {
-  const rpcUrl = rpcUrlsFor(chainId)[0];
-  if (!rpcUrl) {
+  const urls = rpcUrlsFor(chainId);
+  if (urls.length === 0) {
     throw new Error(`runPreflight: no RPC URL configured for chain ${chainId}`);
   }
-  const publicClient = createPublicClient({ transport: http(rpcUrl) });
+  // A5: fail over across the full node list — this registry-state read runs in
+  // the live preflight, so a down node 0 must not block the publish. Mirrors
+  // `viem-provider.tsx`'s `useViem`; no bare single-RPC pin on the money path.
+  const publicClient = createPublicClient({
+    transport: fallback(urls.map((u) => http(u))),
+  });
   return makeRegistryStateReader({
     publicClient,
     registryAddress: BurnerRegistry.address as Address,
@@ -501,9 +507,41 @@ export interface CommitListingDeps {
   readonly chainId: number;
 }
 
+/** Itemised funding breakdown surfaced on the `awaitingWallet` phase so the
+ *  status panel can show the user exactly what the single pay-from-wallet popup
+ *  covers. Display-only — every field is already a term in the `walletTxValue`
+ *  formula below, and `walletTxValue` is their (branch-gated) sum. The gas
+ *  ceilings are `maxFeePerGas * BURNER_*_GAS_LIMIT` at the commit-time
+ *  `estimateFeesPerGas()` (unused gas refunds to the burner across sessions),
+ *  so they are only known here — not at preflight. */
+export interface FundingPlan {
+  /** SR1 per-listing stake forwarded as the inner `createListing` msg.value. */
+  readonly stakedWei: bigint;
+  /** Proxy-deploy gas ceiling — contributes to `walletTxValue` only on the
+   *  first listing (`isFirstListing`). */
+  readonly deployGasCeilingWei: bigint;
+  /** executeBatch (createListing) gas ceiling — always contributes. */
+  readonly listingGasCeilingWei: bigint;
+  /** Turbo top-up gas ceiling — contributes only when a top-up is needed
+   *  (`turboTopUpWei > 0`). */
+  readonly topUpGasCeilingWei: bigint;
+  /** Turbo credit deficit forwarded to the burner; `0n` when the burner
+   *  already holds enough credit (preflight folds existing credit in as the
+   *  netted-out deficit). */
+  readonly turboTopUpWei: bigint;
+  /** Safety buffer beyond the computed total; residual stays on the burner. */
+  readonly gasBufferWei: bigint;
+  /** The exact value the wallet popup forwards — the sum of the contributing
+   *  terms above (deploy gas only on the first listing; top-up gas + Turbo
+   *  top-up only when a top-up is needed). Equals the on-chain `value`. */
+  readonly walletTxValue: bigint;
+  /** First-listing branch flag — gates the proxy-deploy gas row in the UI. */
+  readonly isFirstListing: boolean;
+}
+
 /** Coarse-grained commit progress reported to M13's status panel. */
 export type CommitPhase =
-  | { kind: "awaitingWallet" }
+  | { kind: "awaitingWallet"; plan: FundingPlan }
   | { kind: "broadcasting"; sub: "topup" | "deploy" | "executeBatch"; walletTxHash: Hex; topUpTxHash?: Hex; deployProxyTxHash?: Hex };
 
 export interface CommitListingInput {
@@ -614,7 +652,23 @@ export async function commitListing(
     walletTxData = undefined;
   }
 
-  onPhase({ kind: "awaitingWallet" });
+  // Surface the itemised funding plan (display-only — no value is recomputed;
+  // these are the exact terms of the `walletTxValue` formula above, gated the
+  // same way it is). The status panel renders them so the single popup is no
+  // longer one opaque prose sentence.
+  onPhase({
+    kind: "awaitingWallet",
+    plan: {
+      stakedWei,
+      deployGasCeilingWei,
+      listingGasCeilingWei,
+      topUpGasCeilingWei,
+      turboTopUpWei,
+      gasBufferWei,
+      walletTxValue,
+      isFirstListing,
+    },
+  });
   const walletTxHash = await walletClient.sendTransaction({
     account: walletAddr,
     chain: walletChain,

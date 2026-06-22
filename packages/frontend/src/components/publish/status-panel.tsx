@@ -7,10 +7,14 @@
 
 import type { Hex } from "viem";
 
+import { fmtEth } from "@/lib/fmt";
+import type { FundingPlan } from "@/lib/publish";
+import { FundingSplit } from "@/components/wallet/funding-split";
+
 export type PublishPhase =
   | { kind: "idle" }
   | { kind: "preflighting"; substep?: string }
-  | { kind: "awaitingWallet" }
+  | { kind: "awaitingWallet"; plan: FundingPlan }
   | {
       kind: "broadcasting";
       sub: "topup" | "deploy" | "executeBatch";
@@ -89,6 +93,57 @@ function ShortHash({ hash }: { hash: Hex }) {
   );
 }
 
+/** One label/amount line in the funding breakdown. */
+function PlanRow({ label, wei, hint }: { label: string; wei: bigint; hint?: string }) {
+  return (
+    <li class="flex items-baseline justify-between gap-3">
+      <span>
+        {label}
+        {hint && <span class="text-base-content/50"> · {hint}</span>}
+      </span>
+      <span class="font-mono whitespace-nowrap">{fmtEth(wei)}</span>
+    </li>
+  );
+}
+
+/** Itemised funding plan for the single pay-from-wallet popup. Display-only:
+ *  every amount is read straight from the `FundingPlan` payload (no value is
+ *  recomputed here), and the visible rows sum to `plan.walletTxValue` — the
+ *  proxy-deploy row shows only on the first listing, and the two Turbo rows
+ *  only when a top-up is needed (`turboTopUpWei > 0`), matching how
+ *  `commitListing` gates each term. */
+function FundingPlanBreakdown({ plan }: { plan: FundingPlan }) {
+  const topUpNeeded = plan.turboTopUpWei > 0n;
+  return (
+    <div class="flex flex-col gap-1">
+      <ul class="flex flex-col gap-1 m-0 p-0 list-none">
+        <PlanRow label="Listing stake" wei={plan.stakedWei} />
+        {plan.isFirstListing && (
+          <PlanRow label="Proxy-deploy gas" wei={plan.deployGasCeilingWei} hint="first listing" />
+        )}
+        <PlanRow label="Listing gas ceiling" wei={plan.listingGasCeilingWei} />
+        {topUpNeeded && (
+          <>
+            <PlanRow label="Turbo top-up gas" wei={plan.topUpGasCeilingWei} />
+            <PlanRow label="Turbo top-up" wei={plan.turboTopUpWei} hint="credit deficit" />
+          </>
+        )}
+        <PlanRow label="Safety buffer" wei={plan.gasBufferWei} />
+        <li class="flex items-baseline justify-between gap-3 border-t border-base-300 pt-1 mt-1 font-semibold">
+          <span>Your wallet pays</span>
+          <span class="font-mono whitespace-nowrap">{fmtEth(plan.walletTxValue)}</span>
+        </li>
+      </ul>
+      <p class="m-0 text-base-content/60 text-sm">
+        Unused gas refunds to your burner.{" "}
+        {topUpNeeded
+          ? "The Turbo top-up is only the deficit after the credit already in your burner."
+          : "Your burner already holds enough Turbo credit, so no top-up is needed."}
+      </p>
+    </div>
+  );
+}
+
 export function StatusPanel({ phase }: Props) {
   if (phase.kind === "idle") return null;
 
@@ -131,10 +186,14 @@ export function StatusPanel({ phase }: Props) {
       )}
 
       {phase.kind === "awaitingWallet" && (
-        <p class="text-sm m-0">
-          Approve the single pay-from-wallet transaction in your wallet. This funds the burner's
-          gas, the Turbo top-up (if needed), and the listing stake in one go.
-        </p>
+        <div class="text-sm flex flex-col gap-3">
+          <p class="m-0">
+            Approve the single pay-from-wallet transaction in your wallet. It funds the burner's
+            gas, the Turbo top-up (if needed), and the listing stake in one go — no further prompts.
+          </p>
+          <FundingPlanBreakdown plan={phase.plan} />
+          <FundingSplit />
+        </div>
       )}
 
       {phase.kind === "broadcasting" && (

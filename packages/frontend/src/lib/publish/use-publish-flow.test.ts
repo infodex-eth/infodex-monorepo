@@ -44,6 +44,8 @@ import {
   commitListing,
   runPreflight,
   type CommitListingDeps,
+  type CommitPhase,
+  type FundingPlan,
   type PublishFormInputs,
   type PreflightDeps,
   type PreflightOutput,
@@ -674,6 +676,159 @@ describe("commitListing", () => {
         },
       ),
     ).rejects.toThrow(/registerSig is missing/);
+  });
+});
+
+// -----------------------------------------------------------------------------
+// M23.11 A1 — awaitingWallet itemised funding plan (display-only)
+// -----------------------------------------------------------------------------
+//
+// The status panel renders the plan emitted on the `awaitingWallet` phase. These
+// tests pin that payload: the gas ceilings / Turbo top-up / stake / buffer line
+// items, and the load-bearing acceptance criterion that the plan's
+// `walletTxValue` is EXACTLY the value the single wallet popup forwards — and
+// that the displayed line items reconstruct that total in every branch.
+
+describe("commitListing awaitingWallet funding plan (A1)", () => {
+  const MAX_FEE = 30n * 10n ** 9n; // makeMockPublicClient default maxFeePerGas
+
+  function awaitingPlan(onPhase: ReturnType<typeof vi.fn>): FundingPlan {
+    const call = onPhase.mock.calls.find(
+      ([p]) => (p as CommitPhase).kind === "awaitingWallet",
+    );
+    if (!call) throw new Error("no awaitingWallet phase was emitted");
+    return (call[0] as Extract<CommitPhase, { kind: "awaitingWallet" }>).plan;
+  }
+
+  /** Reconstruct the wallet value from the plan's own line items using the same
+   *  branch gating commitListing applies (deploy gas first-listing only; top-up
+   *  gas only when a top-up is needed). This mirrors the status panel's render. */
+  function sumPlan(plan: FundingPlan): bigint {
+    const topUpNeeded = plan.turboTopUpWei > 0n;
+    return (
+      plan.stakedWei +
+      plan.listingGasCeilingWei +
+      plan.gasBufferWei +
+      plan.turboTopUpWei +
+      (plan.isFirstListing ? plan.deployGasCeilingWei : 0n) +
+      (topUpNeeded ? plan.topUpGasCeilingWei : 0n)
+    );
+  }
+
+  it("first-listing: itemises stake + all gas ceilings + Turbo top-up, summing to walletTxValue", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({ burner });
+    expect(preflight.isFirstListing).toBe(true);
+    expect(preflight.turboTopUpWei).toBeGreaterThan(0n);
+
+    const { client: publicClient } = makeMockPublicClient();
+    const { client: walletClient, calls: walletCalls } = makeMockWalletClient();
+    const onPhase = vi.fn();
+
+    await commitListing(
+      { preflight, stakedWei: 42_000n, onPhase },
+      {
+        burner,
+        walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+        walletAddr: WALLET_ADDR,
+        walletChain: sepolia,
+        publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+        chainId: sepolia.id,
+      },
+    );
+
+    const plan = awaitingPlan(onPhase);
+    expect(plan.isFirstListing).toBe(true);
+    expect(plan.stakedWei).toBe(42_000n);
+    expect(plan.deployGasCeilingWei).toBe(MAX_FEE * BURNER_DEPLOY_PROXY_GAS_LIMIT);
+    expect(plan.listingGasCeilingWei).toBe(MAX_FEE * BURNER_EXECUTE_BATCH_GAS_LIMIT);
+    expect(plan.topUpGasCeilingWei).toBe(MAX_FEE * BURNER_TOPUP_GAS_LIMIT);
+    expect(plan.turboTopUpWei).toBe(preflight.turboTopUpWei);
+    expect(plan.gasBufferWei).toBe(DEFAULT_COMMIT_GAS_BUFFER_WEI);
+    // Y is EXACTLY the value the wallet popup forwards — display-only, no drift.
+    expect(plan.walletTxValue).toBe(walletCalls[0].value);
+    // …and the rendered line items reconstruct that exact total.
+    expect(sumPlan(plan)).toBe(plan.walletTxValue);
+  });
+
+  it("subsequent-listing: reports the deploy ceiling but omits it from the wallet total", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({
+      burner,
+      registry: makeRegistry({
+        burnerOwner: async () => WALLET_ADDR,
+        proxyCodeSize: async () => 100n,
+      }),
+    });
+    expect(preflight.isFirstListing).toBe(false);
+
+    const { client: publicClient } = makeMockPublicClient();
+    const { client: walletClient, calls: walletCalls } = makeMockWalletClient();
+    const onPhase = vi.fn();
+
+    await commitListing(
+      { preflight, stakedWei: 7n, onPhase },
+      {
+        burner,
+        walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+        walletAddr: WALLET_ADDR,
+        walletChain: sepolia,
+        publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+        chainId: sepolia.id,
+      },
+    );
+
+    const plan = awaitingPlan(onPhase);
+    expect(plan.isFirstListing).toBe(false);
+    expect(plan.walletTxValue).toBe(walletCalls[0].value);
+    expect(sumPlan(plan)).toBe(plan.walletTxValue);
+    // Total excludes proxy-deploy gas on the subsequent path (the UI hides the row).
+    expect(plan.walletTxValue).toBe(
+      plan.stakedWei +
+        plan.listingGasCeilingWei +
+        plan.topUpGasCeilingWei +
+        plan.turboTopUpWei +
+        plan.gasBufferWei,
+    );
+  });
+
+  it("no-topup: zeroes turboTopUpWei and omits the Turbo top-up + its gas from the total", async () => {
+    const burner = deriveBurner(BURNER_PRIVATE_KEY);
+    const preflight = await preflightFor({
+      burner,
+      costWincPerByte: 1n,
+      balanceWinc: "10000000000000000000",
+    });
+    expect(preflight.turboTopUpWei).toBe(0n);
+
+    const { client: publicClient } = makeMockPublicClient();
+    const { client: walletClient, calls: walletCalls } = makeMockWalletClient();
+    const onPhase = vi.fn();
+
+    await commitListing(
+      { preflight, stakedWei: 1n, onPhase },
+      {
+        burner,
+        walletClient: walletClient as unknown as CommitListingDeps["walletClient"],
+        walletAddr: WALLET_ADDR,
+        walletChain: sepolia,
+        publicClient: publicClient as unknown as CommitListingDeps["publicClient"],
+        chainId: sepolia.id,
+      },
+    );
+
+    const plan = awaitingPlan(onPhase);
+    expect(plan.turboTopUpWei).toBe(0n);
+    expect(plan.isFirstListing).toBe(true);
+    expect(plan.walletTxValue).toBe(walletCalls[0].value);
+    expect(sumPlan(plan)).toBe(plan.walletTxValue);
+    // First-listing, no top-up → total = stake + deploy + listing + buffer only.
+    expect(plan.walletTxValue).toBe(
+      plan.stakedWei +
+        plan.deployGasCeilingWei +
+        plan.listingGasCeilingWei +
+        plan.gasBufferWei,
+    );
   });
 });
 
