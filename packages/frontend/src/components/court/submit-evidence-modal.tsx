@@ -7,6 +7,7 @@
 
 import { useState } from "preact/hooks";
 
+import { BusyButton } from "@/components/ui";
 import { safeHttpUrl } from "@/lib/url";
 import type { SubmitEvidenceInput } from "@/lib/purchase";
 
@@ -149,21 +150,9 @@ export function SubmitEvidenceModal({
           <button type="button" class="btn btn-ghost" onClick={onClose} disabled={working}>
             Cancel
           </button>
-          <button
-            type="button"
-            class="btn btn-primary"
-            onClick={submit}
-            disabled={working || !canSubmit}
-          >
-            {working ? (
-              <>
-                <span class="loading loading-spinner loading-xs" />
-                Submitting…
-              </>
-            ) : (
-              "Submit evidence"
-            )}
-          </button>
+          <BusyButton busy={working} disabled={!canSubmit} class="btn-primary" onClick={submit}>
+            {working ? "Submitting…" : "Submit evidence"}
+          </BusyButton>
         </div>
       </div>
       <div class="modal-backdrop" onClick={working ? undefined : onClose} />

@@ -11,6 +11,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { PublicClient } from "viem";
 
+import { BusyButton } from "@/components/ui";
 import {
   availableAction,
   canSubmitEvidence,
@@ -311,55 +312,34 @@ export function DisputeRowActions({
             </button>
           )}
           {action === "finalize" && (
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              onClick={() => void flow.finalizeTerminator("finalize")}
+            <BusyButton
+              busy={finalizing}
               disabled={inFlight}
+              class="btn-primary btn-sm"
+              onClick={() => void flow.finalizeTerminator("finalize")}
             >
-              {finalizing ? (
-                <>
-                  <span class="loading loading-spinner loading-xs" />
-                  Finalizing…
-                </>
-              ) : (
-                "Finalize"
-              )}
-            </button>
+              {finalizing ? "Finalizing…" : "Finalize"}
+            </BusyButton>
           )}
           {action === "fallback" && (
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              onClick={() => void flow.finalizeTerminator("fallback")}
+            <BusyButton
+              busy={finalizing}
               disabled={inFlight}
+              class="btn-primary btn-sm"
+              onClick={() => void flow.finalizeTerminator("fallback")}
             >
-              {finalizing ? (
-                <>
-                  <span class="loading loading-spinner loading-xs" />
-                  Settling…
-                </>
-              ) : (
-                "Settle 50/50"
-              )}
-            </button>
+              {finalizing ? "Settling…" : "Settle 50/50"}
+            </BusyButton>
           )}
           {action === "triggerDefault" && (
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              onClick={() => void flow.finalizeTerminator("triggerDefault")}
+            <BusyButton
+              busy={finalizing}
               disabled={inFlight}
+              class="btn-primary btn-sm"
+              onClick={() => void flow.finalizeTerminator("triggerDefault")}
             >
-              {finalizing ? (
-                <>
-                  <span class="loading loading-spinner loading-xs" />
-                  Finalizing…
-                </>
-              ) : (
-                "Finalize (default)"
-              )}
-            </button>
+              {finalizing ? "Finalizing…" : "Finalize (default)"}
+            </BusyButton>
           )}
           {showEvidence && (
             <button

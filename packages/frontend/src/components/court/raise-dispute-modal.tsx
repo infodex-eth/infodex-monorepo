@@ -7,6 +7,7 @@
 import { useState } from "preact/hooks";
 import { formatEther } from "viem";
 
+import { BusyButton } from "@/components/ui";
 import type { SubmitEvidenceInput } from "@/lib/purchase";
 
 export interface RaiseDisputeModalProps {
@@ -188,21 +189,9 @@ export function RaiseDisputeModal({
           <button type="button" class="btn btn-ghost" onClick={onClose} disabled={working}>
             Cancel
           </button>
-          <button
-            type="button"
-            class="btn btn-error"
-            onClick={confirm}
-            disabled={working || !canSubmit}
-          >
-            {working ? (
-              <>
-                <span class="loading loading-spinner loading-xs" />
-                Raising…
-              </>
-            ) : (
-              "Raise dispute"
-            )}
-          </button>
+          <BusyButton busy={working} disabled={!canSubmit} class="btn-error" onClick={confirm}>
+            {working ? "Raising…" : "Raise dispute"}
+          </BusyButton>
         </div>
       </div>
       <div class="modal-backdrop" onClick={working ? undefined : onClose} />

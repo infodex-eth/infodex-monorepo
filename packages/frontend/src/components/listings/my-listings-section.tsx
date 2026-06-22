@@ -57,7 +57,7 @@ import {
 } from "@/lib/publish";
 import { useWeiPerCent } from "@/lib/eth-price";
 import { errMessage } from "@/lib/fmt";
-import { Card, uploadPhaseLabel } from "@/components/ui";
+import { BusyButton, Card, uploadPhaseLabel } from "@/components/ui";
 import {
   ESCROW_STATUS,
   findListingEscrows,
@@ -187,14 +187,9 @@ export function MyListingsSection() {
     <section>
       <div class="flex items-center justify-between gap-2 mb-2">
         <h4 class="m-0">Your listings</h4>
-        <button
-          type="button"
-          class="btn btn-sm"
-          onClick={() => setRefreshNonce((n) => n + 1)}
-          disabled={loading}
-        >
-          {loading ? <span class="loading loading-spinner loading-xs" /> : "Refresh"}
-        </button>
+        <BusyButton busy={loading} class="btn-sm" onClick={() => setRefreshNonce((n) => n + 1)}>
+          Refresh
+        </BusyButton>
       </div>
       {!features.fheWritesEnabled && (
         <div class="alert alert-warning text-sm mb-2">
@@ -407,21 +402,14 @@ function OwnedListingRow({
             )}
           </div>
         </div>
-        <button
-          type="button"
-          class="btn btn-error btn-sm"
+        <BusyButton
+          busy={pending === "delist"}
           disabled={!writesReady || !canDelist || pending !== null}
+          class="btn-error btn-sm"
           onClick={onDelist}
         >
-          {pending === "delist" ? (
-            <>
-              <span class="loading loading-spinner loading-xs" />
-              Delisting…
-            </>
-          ) : (
-            "Delist"
-          )}
-        </button>
+          {pending === "delist" ? "Delisting…" : "Delist"}
+        </BusyButton>
       </div>
       {uploadUnfinished && (
         <div class="alert alert-warning flex flex-col sm:flex-row sm:items-center gap-2">
@@ -462,20 +450,14 @@ function OwnedListingRow({
           />
           <span class="text-base-content/60">ETH</span>
         </label>
-        <button
+        <BusyButton
           type="submit"
-          class="btn btn-primary btn-sm"
+          busy={pending === "top-up"}
           disabled={!writesReady || pending !== null}
+          class="btn-primary btn-sm"
         >
-          {pending === "top-up" ? (
-            <>
-              <span class="loading loading-spinner loading-xs" />
-              Topping up…
-            </>
-          ) : (
-            "Top up stake"
-          )}
-        </button>
+          {pending === "top-up" ? "Topping up…" : "Top up stake"}
+        </BusyButton>
       </form>
       {topUpError && <p class="text-sm text-error m-0">{topUpError}</p>}
       {actionError && (
@@ -841,23 +823,18 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
             />
           </label>
           <div class="flex flex-col gap-1">
-            <button
-              type="button"
-              class="btn btn-sm btn-neutral self-start"
-              onClick={onRecoverPrivate}
+            <BusyButton
+              busy={recovering}
               disabled={busy || recovering}
+              class="btn-sm btn-neutral self-start"
+              onClick={onRecoverPrivate}
             >
-              {recovering ? (
-                <>
-                  <span class="loading loading-spinner loading-xs" />
-                  {recoverPhaseLabel(recoverPhase)}
-                </>
-              ) : recovered ? (
-                "Re-load file from previous listing"
-              ) : (
-                "Recover & pre-fill from previous listing"
-              )}
-            </button>
+              {recovering
+                ? recoverPhaseLabel(recoverPhase)
+                : recovered
+                  ? "Re-load file from previous listing"
+                  : "Recover & pre-fill from previous listing"}
+            </BusyButton>
             <p class="text-sm text-base-content/60 m-0">
               Downloads &amp; decrypts your original file (one wallet signature) — or upload it
               manually below.
@@ -907,16 +884,9 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
             <button type="button" class="btn btn-ghost" onClick={onClose} disabled={busy}>
               Cancel
             </button>
-            <button type="submit" class="btn btn-primary" disabled={busy}>
-              {busy ? (
-                <>
-                  <span class="loading loading-spinner loading-sm" />
-                  {uploadPhase ? uploadPhaseLabel(uploadPhase) : "Re-listing…"}
-                </>
-              ) : (
-                "Re-list"
-              )}
-            </button>
+            <BusyButton type="submit" busy={busy} class="btn-primary" spinnerClass="loading-sm">
+              {busy ? (uploadPhase ? uploadPhaseLabel(uploadPhase) : "Re-listing…") : "Re-list"}
+            </BusyButton>
           </div>
         </form>
       </div>
@@ -1129,23 +1099,18 @@ function RecoverUploadModal({
         </p>
         <form onSubmit={onSubmit} class="flex flex-col gap-3" novalidate>
           <div class="flex flex-col gap-1">
-            <button
-              type="button"
-              class="btn btn-sm btn-neutral self-start"
-              onClick={onRecoverKey}
+            <BusyButton
+              busy={recovering}
               disabled={busy || recovering}
+              class="btn-sm btn-neutral self-start"
+              onClick={onRecoverKey}
             >
-              {recovering ? (
-                <>
-                  <span class="loading loading-spinner loading-xs" />
-                  {recoverPhaseLabel(recoverPhase)}
-                </>
-              ) : keyRecovered ? (
-                "Re-recover key & file"
-              ) : (
-                "Recover key & pre-fill"
-              )}
-            </button>
+              {recovering
+                ? recoverPhaseLabel(recoverPhase)
+                : keyRecovered
+                  ? "Re-recover key & file"
+                  : "Recover key & pre-fill"}
+            </BusyButton>
             <p class="text-sm text-base-content/60 pt-2">
               One wallet signature. Pre-fills your original file if it reached Arweave — otherwise
               upload it manually below.
@@ -1180,16 +1145,15 @@ function RecoverUploadModal({
             <button type="button" class="btn btn-ghost" onClick={onClose} disabled={busy}>
               Cancel
             </button>
-            <button type="submit" class="btn btn-primary" disabled={busy || !keyRecovered}>
-              {busy ? (
-                <>
-                  <span class="loading loading-spinner loading-sm" />
-                  {uploadPhase ? uploadPhaseLabel(uploadPhase) : "Finishing…"}
-                </>
-              ) : (
-                "Finish upload"
-              )}
-            </button>
+            <BusyButton
+              type="submit"
+              busy={busy}
+              disabled={busy || !keyRecovered}
+              class="btn-primary"
+              spinnerClass="loading-sm"
+            >
+              {busy ? (uploadPhase ? uploadPhaseLabel(uploadPhase) : "Finishing…") : "Finish upload"}
+            </BusyButton>
           </div>
         </form>
       </div>

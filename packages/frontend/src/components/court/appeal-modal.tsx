@@ -6,6 +6,8 @@
 
 import { formatEther } from "viem";
 
+import { BusyButton } from "@/components/ui";
+
 import { AppealCtaPanel, type AppellantSide } from "./appeal-cta-panel";
 
 export interface AppealModalProps {
@@ -84,18 +86,9 @@ export function AppealModal({
           <button type="button" class="btn btn-ghost" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" class="btn btn-warning" onClick={onConfirm} disabled={busy}>
-            {busy ? (
-              <>
-                <span class="loading loading-spinner loading-xs" />
-                Filing…
-              </>
-            ) : isTie ? (
-              "Appeal (free)"
-            ) : (
-              "Appeal"
-            )}
-          </button>
+          <BusyButton busy={busy} class="btn-warning" onClick={onConfirm}>
+            {busy ? "Filing…" : isTie ? "Appeal (free)" : "Appeal"}
+          </BusyButton>
         </div>
       </div>
       <div class="modal-backdrop" onClick={busy ? undefined : onClose} />

@@ -13,7 +13,7 @@ import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } fro
 import type { CoverageInfo, ListingRating } from "@/lib/purchase";
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 import { fmtEth, trimEth } from "@/lib/format-eth";
-import { Card } from "@/components/ui";
+import { BusyButton, Card } from "@/components/ui";
 import MarkdownViewer from "../markdown-viewer";
 import { RatingBadge } from "./rating-badge";
 
@@ -232,9 +232,9 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
         );
       case "buying":
         return (
-          <button class="btn btn-primary" disabled>
-            <span class="loading loading-spinner loading-xs" /> Buying…
-          </button>
+          <BusyButton busy class="btn-primary">
+            Buying…
+          </BusyButton>
         );
       case "awaitingFinality":
         return (
@@ -266,9 +266,9 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
         );
       case "granting":
         return (
-          <button class="btn btn-primary self-start" disabled>
-            <span class="loading loading-spinner loading-xs" /> Unlocking…
-          </button>
+          <BusyButton busy class="btn-primary self-start">
+            Unlocking…
+          </BusyButton>
         );
       case "readyToReceive":
         return (
@@ -287,9 +287,9 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
         );
       case "receiving":
         return (
-          <button class="btn btn-primary self-start" disabled>
-            <span class="loading loading-spinner loading-xs" /> {receivePhaseLabel(phase.sub)}
-          </button>
+          <BusyButton busy class="btn-primary self-start">
+            {receivePhaseLabel(phase.sub)}
+          </BusyButton>
         );
       case "received":
         return (
@@ -328,9 +328,9 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
         return (
           <div class="flex flex-col gap-3">
             <PurchasedContent content={phase.content} listingIdx={listingIdx} />
-            <button class="btn btn-primary btn-sm self-start" disabled>
-              <span class="loading loading-spinner loading-xs" /> Approving…
-            </button>
+            <BusyButton busy class="btn-primary btn-sm self-start">
+              Approving…
+            </BusyButton>
           </div>
         );
       case "settled":

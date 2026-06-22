@@ -18,7 +18,7 @@ import { Link } from "wouter-preact";
 import { formatEther, hexToString } from "viem";
 
 import { featuresFor } from "@/lib/chain-config";
-import { Card } from "@/components/ui";
+import { BusyButton, Card } from "@/components/ui";
 import {
   ESCROW_STATUS,
   escrowStatusLabel,
@@ -157,9 +157,9 @@ export function PurchasedListingsSection() {
       <div class="flex items-center justify-between gap-2 mb-2">
         <h4 class="m-0">Purchased listings</h4>
         {features.fheWritesEnabled && (
-          <button type="button" class="btn btn-sm" onClick={refetch} disabled={loading}>
-            {loading ? <span class="loading loading-spinner loading-xs" /> : "Refresh"}
-          </button>
+          <BusyButton busy={loading} class="btn-sm" onClick={refetch}>
+            Refresh
+          </BusyButton>
         )}
       </div>
       {!features.fheWritesEnabled && (

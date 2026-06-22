@@ -20,6 +20,7 @@
 
 import { useState } from "preact/hooks";
 import { useWallet } from "../providers/viem-wallet-provider";
+import { BusyButton } from "@/components/ui";
 import { useBurner } from "@/lib/burner";
 
 interface DeriveBurnerButtonProps {
@@ -72,22 +73,16 @@ export function DeriveBurnerButton({
             <p className="p-0 font-mono break-all text-sm">{burner.address}</p>
           </div>
         ) : (
-          <button
-            type="button"
-            className="btn btn-primary w-full"
-            onClick={onClick}
+          <BusyButton
+            busy={isDeriving}
             disabled={!isSupportedChain || isDeriving}
+            class="btn-primary w-full"
+            spinnerClass="loading-sm"
+            onClick={onClick}
             aria-busy={isDeriving}
           >
-            {isDeriving ? (
-              <>
-                <span className="loading loading-spinner loading-sm" />
-                <h6>Waiting for wallet signature...</h6>
-              </>
-            ) : (
-              <h6>{ctaLabel}</h6>
-            )}
-          </button>
+            {isDeriving ? <h6>Waiting for wallet signature...</h6> : <h6>{ctaLabel}</h6>}
+          </BusyButton>
         )}
 
         {!isSupportedChain && (
@@ -116,22 +111,15 @@ export function DeriveBurnerButton({
             {burner.address}
           </div>
         ) : (
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={onClick}
+          <BusyButton
+            busy={isDeriving}
             disabled={!isSupportedChain || isDeriving}
+            class="btn-sm btn-primary"
+            onClick={onClick}
             aria-busy={isDeriving}
           >
-            {isDeriving ? (
-              <>
-                <span className="loading loading-spinner loading-xs" />
-                Waiting for signature...
-              </>
-            ) : (
-              ctaLabel
-            )}
-          </button>
+            {isDeriving ? "Waiting for signature..." : ctaLabel}
+          </BusyButton>
         )}
         {!isSupportedChain && (
           <small className="text-warning">

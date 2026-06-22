@@ -18,6 +18,7 @@ import { parseEther } from "viem";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
+import { BusyButton } from "@/components/ui";
 import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
 import { useBurner } from "@/lib/burner";
 import { suggestedStakeWei, warmFheInstance, warmTurboSdk } from "@/lib/publish";
@@ -242,11 +243,14 @@ export default function PublishPage() {
     flow.reset();
   }
 
-  const submitDisabled =
+  const publishing =
     flow.phase.kind === "preflighting" ||
     flow.phase.kind === "awaitingWallet" ||
     flow.phase.kind === "broadcasting" ||
-    flow.phase.kind === "crediting" ||
+    flow.phase.kind === "crediting";
+
+  const submitDisabled =
+    publishing ||
     flow.phase.kind === "uploading" ||
     Object.keys(errors).length > 0 ||
     !isConnected ||
@@ -426,31 +430,17 @@ export default function PublishPage() {
           />
 
           <div class="flex items-center gap-3">
-            <button type="submit" class="btn btn-primary" disabled={submitDisabled}>
-              {flow.phase.kind === "preflighting" ||
-              flow.phase.kind === "awaitingWallet" ||
-              flow.phase.kind === "broadcasting" ||
-              flow.phase.kind === "crediting" ? (
-                <>
-                  <span class="loading loading-spinner loading-sm" />
-                  Publishing…
-                </>
-              ) : (
-                "Publish"
-              )}
-            </button>
-
-            <button
-              type="button"
-              class="btn btn-ghost"
-              onClick={resetForm}
-              disabled={
-                flow.phase.kind === "preflighting" ||
-                flow.phase.kind === "awaitingWallet" ||
-                flow.phase.kind === "broadcasting" ||
-                flow.phase.kind === "crediting"
-              }
+            <BusyButton
+              type="submit"
+              busy={publishing}
+              disabled={submitDisabled}
+              class="btn-primary"
+              spinnerClass="loading-sm"
             >
+              {publishing ? "Publishing…" : "Publish"}
+            </BusyButton>
+
+            <button type="button" class="btn btn-ghost" onClick={resetForm} disabled={publishing}>
               Reset
             </button>
           </div>

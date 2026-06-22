@@ -19,6 +19,7 @@
 import { useCallback, useState } from "preact/hooks";
 import type { TargetedEvent } from "preact";
 
+import { BusyButton } from "@/components/ui";
 import { FREE_UPLOAD_MAX_BYTES, uploadPublicFileFree } from "@/lib/publish/turbo";
 import { fetchByIdRaw } from "@/lib/arweave/fetch";
 import { SERVE_BY_ID_GATEWAYS } from "@/lib/arweave/gateways";
@@ -190,14 +191,19 @@ export function TurboUploadTester() {
         )}
 
         <div class="card-actions">
-          <button class="btn btn-primary" disabled={!file || tooBig || busy} onClick={onUpload}>
-            {busy && <span class="loading loading-spinner loading-sm" />}
+          <BusyButton
+            busy={busy}
+            disabled={!file || tooBig || busy}
+            class="btn-primary"
+            spinnerClass="loading-sm"
+            onClick={onUpload}
+          >
             {state.kind === "uploading"
               ? "Uploading…"
               : probing
                 ? "Checking gateways…"
                 : "Upload to Turbo"}
-          </button>
+          </BusyButton>
         </div>
 
         {state.kind === "error" && (

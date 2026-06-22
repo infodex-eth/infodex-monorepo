@@ -28,7 +28,7 @@ import {
   type UploadPhase,
 } from "@/lib/publish";
 import { errMessage } from "@/lib/fmt";
-import { uploadPhaseLabel } from "@/components/ui";
+import { BusyButton, uploadPhaseLabel } from "@/components/ui";
 
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
@@ -164,17 +164,16 @@ export function PendingUploadsBanner() {
       )}
 
       {features.fheWritesEnabled && burner && (
-        <button type="button" class="btn btn-primary btn-sm" onClick={onResume} disabled={busy}>
+        <BusyButton busy={busy} class="btn-primary btn-sm" onClick={onResume}>
           {busy ? (
             <>
-              <span class="loading loading-spinner loading-xs" />
               {many ? `Resuming ${progressIdx}/${rows.length} — ` : ""}
               {uploadPhaseLabel(phase, "Resuming…")}
             </>
           ) : (
             `Resume upload${many ? "s" : ""}`
           )}
-        </button>
+        </BusyButton>
       )}
 
       {error && <span class="text-sm text-error wrap-break-words">{error}</span>}
