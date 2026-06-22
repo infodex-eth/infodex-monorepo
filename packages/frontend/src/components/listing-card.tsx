@@ -2,6 +2,7 @@ import { Link } from "wouter-preact";
 import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
+import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
 import { fmtEth, trimEth } from "@/lib/format-eth";
 import { Card, OverCommitWarning } from "@/components/ui";
 import { RatingBadge } from "./listings/rating-badge";
@@ -145,16 +146,20 @@ export function ListingCard({
             <span class="text-sm text-base-content/70">on {datePosted}</span>
           </div>
 
-          {/* Metadata Badges */}
+          {/* Metadata Badges — mirror the detail page's labelled badges so the
+              card never leaks raw enums (`Strategy: 0`, `Status: 0`). */}
           <div class="flex flex-wrap items-center gap-2 mt-1">
             {!listing.exists && (
               <span class="badge badge-error badge-sm relative z-10">Unavailable</span>
             )}
-            <span class="badge badge-ghost badge-sm relative z-10" title="Release Strategy">
-              Strategy: {listing.releaseStrategy}
-            </span>
             <span class="badge badge-ghost badge-sm relative z-10" title="Status">
-              Status: {listing.status}
+              Status: {listingStatusLabel(listing.status)}
+            </span>
+            <span class="badge badge-ghost badge-sm relative z-10" title="Release strategy">
+              {releaseStrategyLabel(listing.releaseStrategy)}
+            </span>
+            <span class="badge badge-ghost badge-sm relative z-10" title="Copies">
+              {copiesLabel(listing.copies)}
             </span>
           </div>
         </div>

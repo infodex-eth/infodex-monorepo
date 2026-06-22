@@ -23,6 +23,7 @@ import {
   fetchByIdRaw,
   fetchManifestContent,
   fetchPublicMd,
+  isPermawebUrl,
   manifestExists,
   parseArweaveId,
 } from "./fetch";
@@ -226,6 +227,32 @@ describe("parseArweaveId", () => {
   it("drops a query string / hash and trims surrounding whitespace", () => {
     expect(parseArweaveId(`  https://arweave.net/${ID}?x=1#frag  `)).toBe(ID);
     expect(parseArweaveId(`ar://${ID}/child?y=2`)).toBe(ID);
+  });
+});
+
+describe("isPermawebUrl", () => {
+  const ID = "k1QM4n_Tf3-xampleIdAbc123def456GHI789jkl0MN";
+
+  it("accepts the serve-by-id gateway hosts", () => {
+    for (const gateway of SERVE_BY_ID_GATEWAYS) {
+      expect(isPermawebUrl(`${gateway}/${ID}`)).toBe(true);
+    }
+  });
+
+  it("accepts arweave.net sandbox subdomains and ar:// URIs", () => {
+    expect(isPermawebUrl(`https://abc123.arweave.net/${ID}`)).toBe(true);
+    expect(isPermawebUrl(`ar://${ID}`)).toBe(true);
+  });
+
+  it("rejects third-party / non-permaweb URLs", () => {
+    expect(isPermawebUrl("https://example.com/avatar.png")).toBe(false);
+    expect(isPermawebUrl("https://cdn.imgur.com/x.jpg")).toBe(false);
+    expect(isPermawebUrl("https://notarweave.net.evil.com/x")).toBe(false);
+  });
+
+  it("returns false for malformed input instead of throwing", () => {
+    expect(isPermawebUrl("not a url")).toBe(false);
+    expect(isPermawebUrl("")).toBe(false);
   });
 });
 

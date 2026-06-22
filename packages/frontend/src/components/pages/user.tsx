@@ -27,6 +27,7 @@ import { usePublisherListings } from "@/lib/listings/use-publisher-listings";
 import { useChain } from "@/components/providers/chain-provider";
 import { useViem } from "@/components/providers/viem-provider";
 import { useWallet } from "@/components/providers/viem-wallet-provider";
+import { ArweaveImage } from "@/components/profile/arweave-image";
 import { ProfileEditModal } from "@/components/profile/profile-edit-modal";
 import ListingsGroup from "@/components/listings-group";
 import { RatingBadge } from "@/components/listings/rating-badge";
@@ -65,12 +66,6 @@ function normalizeAddress(raw: string): Address | null {
 }
 
 const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
-
-/** Hide a dead image rather than showing a broken icon — the URL is already
- *  http(s)-sanitised, so the only failure mode is an unreachable link. */
-function hideOnError(e: Event) {
-  (e.currentTarget as HTMLImageElement).style.display = "none";
-}
 
 export default function UserPage({ params }: Props) {
   const client = useViem();
@@ -218,51 +213,51 @@ export default function UserPage({ params }: Props) {
   return (
     <div class="flex flex-col gap-6">
       {showProfile && manifest?.backdropUrl && (
-        <img
+        <ArweaveImage
           src={manifest.backdropUrl}
-          alt=""
           class="w-full h-40 sm:h-48 object-cover rounded-box"
-          onError={hideOnError}
         />
       )}
 
       <header class="flex flex-col sm:flex-row sm:items-start gap-4">
         {showProfile && manifest?.avatarUrl && (
-          <img
+          <ArweaveImage
             src={manifest.avatarUrl}
-            alt=""
-            class="w-20 h-20 rounded-full object-cover border border-base-content/25"
-            onError={hideOnError}
+            class="w-20 h-20 rounded-full object-cover border border-base-content/25 shrink-0"
           />
         )}
-        <div class="flex flex-col gap-1 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <h3 class="m-0">{showProfile && manifest?.displayName ? manifest.displayName : "Publisher"}</h3>
-            {overall !== null && (
-              <RatingBadge rating={{ sum, count }} class="text-sm" />
-            )}
-          </div>
+        <div class="flex flex-col gap-1 flex-1 min-w-0">
+          <h3 class="m-0 break-words">
+            {showProfile && manifest?.displayName ? manifest.displayName : "Publisher"}
+          </h3>
+          {overall !== null && (
+            <RatingBadge rating={{ sum, count }} class="text-sm" />
+          )}
           {explorerUrl ? (
             <a
               href={`${explorerUrl}/address/${profileAddr}`}
               target="_blank"
               rel="noreferrer"
-              class="font-mono text-sm text-base-content/70 hover:text-primary"
+              class="font-mono text-sm text-base-content/70 hover:text-primary break-all"
               title={profileAddr}
             >
               {shortAddr(profileAddr)}
             </a>
           ) : (
-            <span class="font-mono text-sm text-base-content/70" title={profileAddr}>
+            <span class="font-mono text-sm text-base-content/70 break-all" title={profileAddr}>
               {shortAddr(profileAddr)}
             </span>
           )}
           {showProfile && manifest?.bio && (
-            <p class="text-base-content/80 whitespace-pre-wrap m-0 mt-1">{manifest.bio}</p>
+            <p class="text-base-content/80 whitespace-pre-wrap break-words m-0 mt-1">{manifest.bio}</p>
           )}
         </div>
         {canEdit && (
-          <button type="button" class="btn btn-primary btn-sm" onClick={() => setEditing(true)}>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm self-start sm:ml-auto shrink-0"
+            onClick={() => setEditing(true)}
+          >
             Edit profile
           </button>
         )}

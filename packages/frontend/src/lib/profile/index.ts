@@ -15,9 +15,16 @@ export {
 
 export {
   setProfileManifestWrite,
+  uploadProfileImage,
   uploadProfileManifest,
   type ProfileUploadDeps,
   type ProfileUploadPhase,
 } from "./profile-io";
 
 export { useSetProfile, type ProfileEditPhase, type UseSetProfile } from "./use-set-profile";
+
+export {
+  useProfileImageUpload,
+  type ProfileImageUploadPhase,
+  type UseProfileImageUpload,
+} from "./use-profile-image-upload";

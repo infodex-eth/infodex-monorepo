@@ -8,6 +8,7 @@ import MarkdownViewer from "../markdown-viewer";
 import BuyPanel from "../listings/buy-panel";
 import { RatingBadge } from "../listings/rating-badge";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
+import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
 import { fmtEth, trimEth } from "@/lib/format-eth";
 import { formatPriceUSD } from "@/lib/fmt";
 import { Card, OverCommitWarning } from "@/components/ui";
@@ -17,24 +18,6 @@ type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
 interface Props {
   params: { listingIdx: string };
 }
-
-const STATUS_LABEL: Record<number, string> = {
-  0: "Active",
-  1: "Sold",
-  2: "Delisted",
-};
-
-const RELEASE_STRATEGY_LABEL: Record<number, string> = {
-  0: "Soft finality",
-  1: "Safe finality",
-  2: "Hard finality",
-};
-
-const COPIES_LABEL: Record<number, string> = {
-  0: "Single copy",
-  1: "Limited copies",
-  2: "Unlimited copies",
-};
 
 function parseListingIdx(raw: string): bigint | null {
   try {
@@ -248,15 +231,11 @@ export default function ListingDetailPage({ params }: Props) {
           <span>on {datePosted}</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <span class="badge badge-ghost badge-sm">Status: {listingStatusLabel(listing.status)}</span>
           <span class="badge badge-ghost badge-sm">
-            Status: {STATUS_LABEL[listing.status] ?? listing.status}
+            {releaseStrategyLabel(listing.releaseStrategy)}
           </span>
-          <span class="badge badge-ghost badge-sm">
-            {RELEASE_STRATEGY_LABEL[listing.releaseStrategy] ?? listing.releaseStrategy}
-          </span>
-          <span class="badge badge-ghost badge-sm">
-            {COPIES_LABEL[listing.copies] ?? listing.copies}
-          </span>
+          <span class="badge badge-ghost badge-sm">{copiesLabel(listing.copies)}</span>
         </div>
       </header>
 

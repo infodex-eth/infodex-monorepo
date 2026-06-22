@@ -43,7 +43,7 @@ const KNOWN_WALLETS: {
 const KNOWN_RDNS = new Set(KNOWN_WALLETS.map((w) => w.rdns));
 
 export function ConnectWallet() {
-  const { address, connect, disconnect, isConnecting } = useWallet();
+  const { address, connect, switchAccount, disconnect, isConnecting } = useWallet();
   const providers = useInjectedProviders();
   const modalRef = useRef<HTMLDialogElement>(null);
 
@@ -111,6 +111,12 @@ export function ConnectWallet() {
               {/* Balances + funding split (M22.7.3): where funds sit and what
                   each identity needs to fund. */}
               <FundingSplit />
+
+              {/* Switch which account the dapp uses — re-prompts the wallet's
+                  account picker. Kept open so the updated address renders. */}
+              <button onClick={() => switchAccount()} className="btn btn-neutral w-full">
+                <h6>Switch account</h6>
+              </button>
 
               <button
                 onClick={() => {

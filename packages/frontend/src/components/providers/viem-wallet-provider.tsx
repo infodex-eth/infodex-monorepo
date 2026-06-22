@@ -1,5 +1,6 @@
 import { createContext, type ComponentChildren } from "preact";
 import {
+  useCallback,
   useContext,
   useState,
   useEffect,
@@ -26,6 +27,9 @@ const WalletContext = createContext<{
   isConnected: boolean;
   isConnecting: boolean;
   connect: (detail?: EIP6963ProviderDetail) => Promise<void>;
+  /** Re-prompt the wallet's account picker (`wallet_requestPermissions`) so the
+   *  user can switch which account the dApp uses, without disconnecting. */
+  switchAccount: () => Promise<void>;
   disconnect: () => void;
 } | null>(null);
 
@@ -107,13 +111,79 @@ export function WalletProvider({
     setWallet(createWalletClient({ chain, transport: custom(provider) }));
   }, [provider, chain]);
 
-  // M13: react to wallet-side account switches. The user can change the
-  // active account inside MetaMask without disconnecting from the dApp,
-  // and the cached burner is keyed by `{wallet, chainId}` — if we keep
-  // the old address state, every subsequent on-chain action would
-  // either go through the wrong burner or be authorized by the wrong
-  // wallet. Flush both caches and re-key on the SELECTED provider so the
-  // publish gate goes back to "Derive burner" until the user re-signs.
+  // Keep a ref to the live address so the provider-event listeners can read the
+  // current value WITHOUT re-subscribing on every account change. The old effect
+  // had `[address, provider]` deps, so it tore the listener down + re-attached it
+  // on each switch and the same-account guard read a closure-captured `address`.
+  // A coalesced/duplicate `accountsChanged` carrying the OLD account, or a second
+  // switch landing during the detach/re-attach window, could then short-circuit
+  // the update and strand the dApp on the previous account.
+  const addressRef = useRef(address);
+  useEffect(() => {
+    addressRef.current = address;
+  }, [address]);
+
+  // Same pattern for the provider, so `switchAccount` / `disconnect` can reach
+  // the live provider without closing over a stale `provider` (and without
+  // bloating the context `useMemo` deps).
+  const providerRef = useRef(provider);
+  useEffect(() => {
+    providerRef.current = provider;
+  }, [provider]);
+
+  // M13: apply a wallet-reported active account. The user can change the active
+  // account inside MetaMask without disconnecting from the dApp, and the cached
+  // burner is keyed by `{wallet, chainId}` — keeping the old address would route
+  // every subsequent on-chain action through the wrong burner / wrong wallet.
+  // So we flush ALL burner caches and re-key on the SELECTED provider (the
+  // publish gate falls back to "Derive burner" until the user re-signs).
+  //
+  // Stable (`useCallback`, no deps): it reads `addressRef.current`, not a closed-
+  // over `address`, and is shared by the `accountsChanged` listener and the
+  // focus/visibility reconcile below. Takes the first entry of `eth_accounts` /
+  // `accountsChanged` (or null/empty for a wallet-level disconnect or lock).
+  const applyAccount = useCallback((rawAccount: string | null | undefined) => {
+    // Canonicalize to EIP-55 so the stored address keeps one consistent casing
+    // app-wide — `connect()`/auto-reconnect store viem's checksummed
+    // `getAddresses()` value, and downstream SDKs (the relayer's bundled ethers)
+    // reject mis-checksummed mixed case. viem's `getAddress` repairs any
+    // valid-hex input to canonical EIP-55.
+    let next: Address | null = null;
+    if (rawAccount) {
+      try {
+        next = getAddress(rawAccount);
+      } catch {
+        next = null; // malformed → fall through to the disconnect branch
+      }
+    }
+    if (!next) {
+      // Wallet disconnected/locked at the provider level (or returned a
+      // malformed address — treat the same).
+      setProvider(null); // derive effect nulls the wallet client
+      setAddress(null);
+      localStorage.removeItem("connectedAddress");
+      localStorage.removeItem("connectedRdns");
+      clearBurnerCaches();
+      return;
+    }
+    // Same account — nothing to do; providers re-emit and the reconcile fires on
+    // every focus. Both sides are canonical EIP-55, so a direct compare works.
+    if (addressRef.current && next === addressRef.current) return;
+
+    // Different account: drop all derived material and re-key. The wallet client
+    // transport is bound to the provider (not the account — viem write paths
+    // pass `account` per-call), so only the address state and the burner caches
+    // need to change. We deliberately clear ALL burner entries (not just the
+    // previous `{wallet, chainId}` slot) because the previous wallet may have
+    // other per-chain caches from earlier sessions.
+    clearBurnerCaches();
+    setAddress(next);
+    localStorage.setItem("connectedAddress", next);
+  }, []);
+
+  // Subscribe to provider events. Deps are `[provider, applyAccount]` and
+  // `applyAccount` is stable, so the listener attaches ONCE per provider — no
+  // churn, no stale closure (contrast the old `[address, provider]`).
   useEffect(() => {
     const p = provider;
     const on = p?.on;
@@ -122,54 +192,16 @@ export function WalletProvider({
 
     const handleAccountsChanged = (accounts: unknown) => {
       const list = Array.isArray(accounts) ? (accounts as string[]) : [];
-      const raw = list[0] ?? null;
-      // Canonicalize to EIP-55 so the stored address keeps one consistent
-      // casing app-wide. Previously this stored `.toLowerCase()` while
-      // `connect()`/auto-reconnect store viem's checksummed `getAddresses()`
-      // value, leaving downstream SDKs (the relayer's bundled ethers rejects
-      // mis-checksummed mixed case) to see inconsistent casing. viem's
-      // `getAddress` repairs any valid-hex input to canonical EIP-55.
-      let next: Address | null = null;
-      if (raw) {
-        try {
-          next = getAddress(raw);
-        } catch {
-          next = null; // malformed → fall through to the disconnect branch
-        }
-      }
-      if (!next) {
-        // Wallet was disconnected at the provider level (or returned a
-        // malformed address — treat the same).
-        setProvider(null); // derive effect nulls the wallet client
-        setAddress(null);
-        localStorage.removeItem("connectedAddress");
-        localStorage.removeItem("connectedRdns");
-        clearBurnerCaches();
-        return;
-      }
-      // Same account — nothing to do; provider sometimes re-emits. Both
-      // sides are canonical EIP-55 now, so a direct compare is correct.
-      if (address && next === address) return;
-
-      // Different account: drop all derived material and re-key. The wallet
-      // client transport is bound to the provider (not the account — viem
-      // write paths pass `account` per-call), so only the address state and
-      // the burner caches need to change. We deliberately clear ALL burner
-      // entries (not just the previous `{wallet, chainId}` slot) because the
-      // previous wallet may have other per-chain caches from earlier sessions.
-      clearBurnerCaches();
-      setAddress(next);
-      localStorage.setItem("connectedAddress", next);
+      applyAccount(list[0] ?? null);
     };
 
     const handleChainChanged = () => {
-      // The provider has switched chains under us. The chain-config
-      // selector is the source of truth for the dApp's chain context;
-      // burner caches are keyed by chainId so a real chain mismatch
-      // surfaces via the existing `{wallet, chainId}` key change.
-      // We still clear here as a belt-and-suspenders measure for the
-      // case where the user accepts a wallet-side switch before the
-      // chain selector catches up.
+      // The provider has switched chains under us. The chain-config selector is
+      // the source of truth for the dApp's chain context; burner caches are
+      // keyed by chainId so a real chain mismatch surfaces via the existing
+      // `{wallet, chainId}` key change. We still clear here as a
+      // belt-and-suspenders measure for the case where the user accepts a
+      // wallet-side switch before the chain selector catches up.
       clearBurnerCaches();
     };
 
@@ -180,7 +212,34 @@ export function WalletProvider({
       removeListener.call(p, "accountsChanged", handleAccountsChanged);
       removeListener.call(p, "chainChanged", handleChainChanged);
     };
-  }, [address, provider]);
+  }, [provider, applyAccount]);
+
+  // Deterministic reconcile (safety net for the listener above). Some wallets
+  // coalesce or never fire `accountsChanged` for a switch made while the dApp tab
+  // is backgrounded — and opening the extension popup blurs the page, so re-
+  // reading `eth_accounts` on focus/visibility catches any missed emit regardless
+  // of the wallet's exact behaviour. `applyAccount` no-ops when nothing changed.
+  useEffect(() => {
+    const p = provider;
+    if (!p) return;
+
+    const reconcile = () => {
+      if (document.visibilityState === "hidden") return;
+      Promise.resolve(p.request({ method: "eth_accounts" }))
+        .then((accounts) => {
+          const list = Array.isArray(accounts) ? (accounts as string[]) : [];
+          applyAccount(list[0] ?? null);
+        })
+        .catch(() => undefined); // a transient provider error just retries next focus
+    };
+
+    window.addEventListener("focus", reconcile);
+    document.addEventListener("visibilitychange", reconcile);
+    return () => {
+      window.removeEventListener("focus", reconcile);
+      document.removeEventListener("visibilitychange", reconcile);
+    };
+  }, [provider, applyAccount]);
 
   // Connect through a SPECIFIC wallet (the clicked EIP-6963 provider). Without a
   // detail we fall back to `window.ethereum` for legacy wallets that don't
@@ -196,9 +255,22 @@ export function WalletProvider({
 
     setIsConnecting(true);
     try {
-      await target.request({
-        method: "eth_requestAccounts",
-      });
+      // Re-request the `eth_accounts` permission so the wallet shows its account
+      // picker on EVERY explicit connect. A bare `eth_requestAccounts` silently
+      // reuses the originally-granted permission and returns the first-permitted
+      // account regardless of the user's current MetaMask selection — so the
+      // dApp would stay pinned to the first account (and disconnect→reconnect
+      // couldn't switch it). Fall back to `eth_requestAccounts` for wallets that
+      // don't implement `wallet_requestPermissions`.
+      try {
+        await target.request({
+          method: "wallet_requestPermissions",
+          params: [{ eth_accounts: {} }],
+        });
+      } catch (permErr: any) {
+        if (permErr?.code === 4001) throw permErr; // user rejected → abort connect
+        await target.request({ method: "eth_requestAccounts" });
+      }
 
       // Try to switch network to the selected one. If the chain isn't yet
       // known to the wallet (code 4902), proactively add it. We currently
@@ -253,6 +325,14 @@ export function WalletProvider({
   };
 
   const disconnect = () => {
+    // Best-effort: tell the wallet to forget the dApp's account permission so a
+    // later reconnect re-prompts the account picker (instead of silently reusing
+    // the old grant) and the dApp drops out of the wallet's connected-sites list.
+    // MetaMask-only + recently added — ignore failures; `connect()`'s
+    // `wallet_requestPermissions` already covers wallets without revoke.
+    providerRef.current
+      ?.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] })
+      .catch(() => undefined);
     setProvider(null); // derive effect nulls the wallet client
     setAddress(null);
     localStorage.removeItem("connectedAddress");
@@ -273,8 +353,27 @@ export function WalletProvider({
     clearBurnerCaches();
   };
 
-  // Prevent unnecessary re-renders. `chain` is in the deps because `connect`
-  // closes over it (chain switch/add + client build).
+  // Switch which account the dApp uses WITHOUT disconnecting. Re-prompts the
+  // wallet's account picker (`wallet_requestPermissions`), then re-reads the now-
+  // selected account and re-keys through `applyAccount` (canonicalize →
+  // same-account guard → clear burner caches → setAddress → persist). The wallet
+  // client transport is bound to the provider, not the account (viem write paths
+  // pass `account` per-call), so the provider stays put — only the address +
+  // burner change. No-ops if the user picks the same account or cancels.
+  const switchAccount = async () => {
+    const p = providerRef.current;
+    if (!p) return;
+    try {
+      await p.request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
+      const [addr] = await createWalletClient({ chain, transport: custom(p) }).getAddresses();
+      applyAccount(addr ?? null);
+    } catch (err: any) {
+      if (err?.code !== 4001) console.error("Switch account failed:", err); // 4001 = cancelled
+    }
+  };
+
+  // Prevent unnecessary re-renders. `chain` is in the deps because `connect` /
+  // `switchAccount` close over it (chain switch/add + client build).
   const value = useMemo(
     () => ({
       initializing,
@@ -283,6 +382,7 @@ export function WalletProvider({
       isConnected: !!address,
       isConnecting,
       connect,
+      switchAccount,
       disconnect,
     }),
     [address, wallet, isConnecting, initializing, chain]
