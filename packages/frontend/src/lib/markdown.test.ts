@@ -1,9 +1,12 @@
-// Tests for processMarkdown — the safe-mode link defanging (untrusted
-// publisher content) and the `![alt|H]` image-height renderer.
+// Tests for processMarkdown — the safe-mode defanging of untrusted publisher
+// content (links AND remote images/resources), the strict safe-mode tag
+// allow-list, and the `![alt|H]` image-height renderer.
 //
 // Runs under happy-dom so DOMPurify has a real `window`. processMarkdown is the
 // single render pipeline behind MarkdownViewer (5 sites); safe mode is wired at
-// the 3 untrusted sites (listing detail, buy panel, editor preview).
+// the 3 untrusted sites (listing detail, buy panel, editor preview). In safe mode
+// the only loadable resource is an inline data: image — every remote URL is
+// defanged to text or stripped.
 
 import { describe, expect, it } from "vitest";
 
@@ -63,8 +66,8 @@ describe("processMarkdown — image height (`![alt|H]`, both modes)", () => {
     expect(html).not.toContain('alt="diagram|240"');
   });
 
-  it("applies in safe mode too", () => {
-    const html = processMarkdown("![diagram|240](https://img.example/a.png)", { safe: true });
+  it("applies in safe mode too (inline data: image)", () => {
+    const html = processMarkdown("![diagram|240](data:image/png;base64,AAAA)", { safe: true });
     expect(html).toContain('height="240"');
     expect(html).toContain('alt="diagram"');
   });
@@ -95,8 +98,8 @@ describe("processMarkdown — image height (`![alt|H]`, both modes)", () => {
     expect(html).toMatch(/style="[^"]*max-height:\s*240px/);
   });
 
-  it("applies the inline max-height in safe mode too", () => {
-    const html = processMarkdown("![diagram|240](https://img.example/a.png)", { safe: true });
+  it("applies the inline max-height in safe mode too (inline data: image)", () => {
+    const html = processMarkdown("![diagram|240](data:image/png;base64,AAAA)", { safe: true });
     expect(html).toMatch(/style="[^"]*max-height:\s*240px/);
   });
 
@@ -112,5 +115,58 @@ describe("processMarkdown — image height (`![alt|H]`, both modes)", () => {
     // stripped any author `style`.
     const html = processMarkdown('<img src="https://img.example/a.png" height="9px;position:fixed">');
     expect(html).not.toContain("style=");
+  });
+});
+
+describe("processMarkdown — safe mode (untrusted images & resources)", () => {
+  it("defangs a remote markdown image to non-clickable text, no <img>", () => {
+    const html = processMarkdown("![pixel](https://evil.example/p.png)", { safe: true });
+    expect(html).toContain("pixel (https://evil.example/p.png)");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("src=");
+  });
+
+  it("renders an inline data: image as an <img> (the supported inline path)", () => {
+    const html = processMarkdown("![shot](data:image/png;base64,iVBORw0KAAAA)", { safe: true });
+    expect(html).toContain("<img");
+    expect(html).toContain("data:image/png;base64,iVBORw0KAAAA");
+  });
+
+  it("strips the src from a raw-HTML remote <img> (renderer bypass)", () => {
+    const html = processMarkdown('<img src="https://evil.example/p.png">', { safe: true });
+    expect(html).not.toContain("evil.example");
+  });
+
+  it("drops raw-HTML media/embed tags and their remote URLs (allow-list)", () => {
+    // No <iframe> here: it is stripped too, but happy-dom eagerly tries to navigate
+    // an iframe src during parsing (a real browser sanitizes in an inert document),
+    // which floods the test log. These six cover the same resource-loading property.
+    const inputs = [
+      '<video src="https://evil.example/v.mp4"></video>',
+      '<audio src="https://evil.example/a.mp3"></audio>',
+      '<source src="https://evil.example/s.webm">',
+      '<picture><source srcset="https://evil.example/s.webp"></picture>',
+      '<svg><image href="https://evil.example/i.png"></image></svg>',
+      '<object data="https://evil.example/o.swf"></object>',
+    ];
+    for (const input of inputs) {
+      const html = processMarkdown(input, { safe: true });
+      expect(html).not.toContain("evil.example");
+    }
+  });
+
+  it("keeps benign formatting and GFM tables (allow-list does not over-strip)", () => {
+    const md = "# Title\n\n**bold** and `code`\n\n| a | b |\n| --- | --- |\n| 1 | 2 |";
+    const html = processMarkdown(md, { safe: true });
+    expect(html).toContain("<h1");
+    expect(html).toContain("<strong>");
+    expect(html).toContain("<code>");
+    expect(html).toContain("<table");
+  });
+
+  it("default (trusted) mode still renders a remote <img> unchanged", () => {
+    const html = processMarkdown("![ok](https://img.example/a.png)");
+    expect(html).toContain("<img");
+    expect(html).toContain('src="https://img.example/a.png"');
   });
 });

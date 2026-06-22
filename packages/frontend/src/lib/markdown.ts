@@ -2,8 +2,26 @@ import { Marked, type Tokens } from "marked";
 import DOMPurify from "dompurify";
 import { getLocalMarkdown } from "./content-registry";
 
+// True only while sanitizing UNTRUSTED (safe-mode) markdown. Set synchronously in
+// processMarkdown immediately before DOMPurify.sanitize (there is no await between,
+// and the hook runs synchronously inside sanitize), so it always reflects the
+// in-flight call. Used by the IMG hook below to block remote image auto-loading.
+let untrustedRender = false;
+
 // Security Hook: Prevent Tabnabbing & enforce secure external links
 DOMPurify.addHook("afterSanitizeAttributes", function (node) {
+  // Untrusted (safe-mode) content: strip every remote resource reference from any
+  // surviving element so only inline data: images can load. This backstops the tag
+  // allow-list at the ATTRIBUTE level — a tag that slips through (e.g. a <source>
+  // re-parented out of <picture>) still cannot auto-fetch a URL, and it closes
+  // raw-HTML <img>/<video>/… that bypass safeImageRenderer.
+  if (untrustedRender && node.nodeType === 1) {
+    for (const attr of ["src", "srcset", "poster", "data", "href", "xlink:href", "background"]) {
+      const v = node.getAttribute(attr);
+      if (v && !/^data:image\//i.test(v)) node.removeAttribute(attr);
+    }
+  }
+
   if (node.tagName === "A") {
     const href = node.getAttribute("href");
     if (!href) return;
@@ -87,24 +105,51 @@ function safeLinkRenderer({ href, text }: Tokens.Link): string {
   return `${escapeHtml(text ?? "")} (${escapeHtml(url)})`;
 }
 
+/** Safe-mode image renderer: an inline `data:image/...` image (the only kind the
+ *  publish editor produces — see markdown-images.ts) renders normally; any remote
+ *  or other-scheme image is defanged to NON-clickable `[img] alt (url)` text,
+ *  never an `<img>` that would auto-fetch the URL and leak the viewer's IP. Mirrors
+ *  safeLinkRenderer; the raw-HTML `<img>` bypass is closed by the IMG hook above. */
+function safeImageRenderer(token: Tokens.Image): string {
+  const href = token.href ?? "";
+  if (/^data:image\//i.test(href)) return imageRenderer(token); // inline screenshot — safe
+  const alt = (token.text ?? "").replace(/\|\d+$/, ""); // drop the trailing |H height suffix
+  const label = alt ? `${escapeHtml(alt)} ` : "";
+  return `[img] ${label}(${escapeHtml(href)})`;
+}
+
 const MARKED_OPTS = { breaks: true, gfm: true } as const;
 
-// Two parser instances sharing the image override. The default (trusted)
-// parser keeps clickable links; the safe parser defangs them to text. Built
-// once at module load.
+// Two parser instances. The default (trusted) parser keeps clickable links and
+// remote images; the safe parser defangs both links and remote images to plain
+// text (only inline data: images survive). Built once at module load.
 const markedDefault = new Marked(MARKED_OPTS);
 markedDefault.use({ renderer: { image: imageRenderer } });
 
 const markedSafe = new Marked(MARKED_OPTS);
-markedSafe.use({ renderer: { image: imageRenderer, link: safeLinkRenderer } });
+markedSafe.use({ renderer: { image: safeImageRenderer, link: safeLinkRenderer } });
+
+// Strict allow-list for UNTRUSTED (safe-mode) markdown: the only resource-bearing
+// tag permitted is <img> (and the IMG hook gates its src to inline data: only), so
+// no <a>/<svg>/<video>/<audio>/<source>/<picture>/<iframe>/<object>/<form>/<input>
+// can survive to auto-load a remote URL. Benign formatting + GFM tables are kept.
+const SAFE_TAGS = [
+  "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+  "strong", "em", "b", "i", "del", "s", "code", "pre", "blockquote",
+  "ul", "ol", "li", "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+  "img", "span",
+];
+const SAFE_ATTR = ["id", "alt", "title", "width", "height", "src", "colspan", "rowspan", "scope", "align"];
 
 /** Render markdown to sanitized HTML.
  *
  *  `opts.safe` (default false) is for UNTRUSTED publisher content: links are
  *  rendered as non-clickable `label (url)` text (both `[md](links)` and
- *  `[[wikilinks]]`), and a `FORBID_TAGS:["a"]` pass unwraps any stray anchor
- *  (raw HTML in the source) while keeping its text. Trusted local notes use
- *  the default permissive mode with live links. */
+ *  `[[wikilinks]]`), remote images are defanged to `[img] alt (url)` text, and a
+ *  strict tag allow-list (only formatting + `<img>`, with `<img src>` gated to
+ *  inline `data:` by the hook) drops any raw-HTML anchor, media, embed, or SVG so
+ *  nothing remote can auto-load. Trusted local notes use the default permissive
+ *  mode with live links and remote images. */
 export function processMarkdown(rawText: string, opts: { safe?: boolean } = {}): string {
   const safe = opts.safe ?? false;
   let text = rawText;
@@ -137,11 +182,29 @@ export function processMarkdown(rawText: string, opts: { safe?: boolean } = {}):
 
   const rawHtml = (safe ? markedSafe : markedDefault).parse(text) as string;
 
-  return DOMPurify.sanitize(rawHtml, {
-    ADD_ATTR: ["data-internal", "data-block", "id", "width", "height"],
-    FORBID_ATTR: ["style"], // Prevent CSS overlay injection (Phishing/UI Redressing)
-    ...(safe ? { FORBID_TAGS: ["a"] } : {}),
-  });
+  // Gate the IMG hook to data:-only images on untrusted renders. Set immediately
+  // before the synchronous sanitize — there is no await between, so the flag always
+  // matches the in-flight call.
+  untrustedRender = safe;
+
+  if (!safe) {
+    // Trusted (local notes) content keeps the permissive default. The IMG hook
+    // re-adds a validated max-height AFTER sanitization, so FORBID_ATTR:["style"]
+    // still lets the per-image size through.
+    return DOMPurify.sanitize(rawHtml, {
+      ADD_ATTR: ["data-internal", "data-block", "id", "width", "height"],
+      FORBID_ATTR: ["style"], // Prevent CSS overlay injection (Phishing/UI Redressing)
+    });
+  }
+
+  // Untrusted content: strict allow-list so the ONLY tag that can reference a
+  // resource is <img> (gated to data: by the hook). Sanitize TWICE — DOMPurify keeps
+  // the *content* of a removed wrapper (e.g. a <source> re-parented out of
+  // <picture>) without re-sanitizing it in the same pass; the second pass iterates
+  // the flattened tree so the hook's attribute strip runs on every surviving node
+  // and any disallowed tag is dropped.
+  const safeConfig = { ALLOWED_TAGS: SAFE_TAGS, ALLOWED_ATTR: SAFE_ATTR, FORBID_ATTR: ["style"] };
+  return DOMPurify.sanitize(DOMPurify.sanitize(rawHtml, safeConfig), safeConfig);
 }
 
 // Generates the preview snippet using our local registry
