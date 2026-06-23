@@ -9,8 +9,7 @@ import BuyPanel from "../listings/buy-panel";
 import { RatingBadge } from "../listings/rating-badge";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
 import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
-import { fmtEth, trimEth } from "@/lib/format-eth";
-import { formatPriceUSD } from "@/lib/fmt";
+import { fmtEth, formatPriceUSD, trimEth } from "@/lib/fmt";
 import { Card, OverCommitWarning } from "@/components/ui";
 
 type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;

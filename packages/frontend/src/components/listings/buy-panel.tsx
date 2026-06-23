@@ -12,7 +12,7 @@ import { FHEListingsGate } from "@/contracts";
 import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } from "@/lib/purchase";
 import type { CoverageInfo, ListingRating } from "@/lib/purchase";
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
-import { fmtEth, trimEth } from "@/lib/format-eth";
+import { fmtEth, trimEth } from "@/lib/fmt";
 import { BusyButton, Card } from "@/components/ui";
 import MarkdownViewer from "../markdown-viewer";
 import { RatingBadge } from "./rating-badge";

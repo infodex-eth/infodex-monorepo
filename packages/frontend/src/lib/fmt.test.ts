@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { errMessage, formatPriceUSD } from "./fmt";
 
 // M23.4: `formatPriceUSD` + `errMessage` were de-duplicated into `fmt.ts`.
-// `fmtEth`/`trimEth` are covered by the (still-green) `format-eth.test.ts`,
-// which now imports them through the `format-eth.ts` re-export shim.
+// `fmtEth`/`trimEth` are covered by `format-eth.test.ts`, which since M24.1
+// imports them from `./fmt` directly (the re-export shim was deleted).
 
 describe("formatPriceUSD", () => {
   it("renders whole-dollar and sub-dollar USD-cent amounts", () => {

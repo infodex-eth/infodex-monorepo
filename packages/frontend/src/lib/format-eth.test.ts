@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseEther } from "viem";
-import { fmtEth, trimEth } from "./format-eth";
+import { fmtEth, trimEth } from "./fmt";
 
 // M22.7.3 D1: `fmtEth`/`trimEth` were lifted out of three inline copies. These
 // vectors pin the byte-identical rendering the three pre-existing surfaces rely

@@ -16,14 +16,3 @@
 export function isMobile(ua: string = navigator.userAgent): boolean {
   return /(Android|iPhone|iPad|iPod|Mobile)/i.test(ua);
 }
-
-/** Heuristic: are we inside an embedded in-app browser (a wallet / social-app
- *  WebView) rather than a full browser? When true, an injected provider is
- *  normally already present, so the "open in wallet" deep links are unnecessary.
- *  Used only for messaging/affordance decisions, so erring toward detection is
- *  fine. */
-export function isInAppBrowser(ua: string = navigator.userAgent): boolean {
-  return /(MetaMask|Trust|CoinbaseWallet|Rainbow|Rabby|imToken|TokenPocket|Phantom|FBAN|FBAV|Instagram|Line\/)/i.test(
-    ua
-  );
-}

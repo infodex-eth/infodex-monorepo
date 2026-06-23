@@ -27,7 +27,7 @@ import { useViem } from "@/components/providers/viem-provider";
  *  `lib/purchase/escrow.ts` / `purchases.ts`. Reverts if the gate has no code
  *  on this chain (mainnet has no deploy); callers treat that as "price
  *  unknown" and gate their write UI accordingly. */
-export async function readWeiPerCent(publicClient: PublicClient): Promise<bigint> {
+async function readWeiPerCent(publicClient: PublicClient): Promise<bigint> {
   const ethPriceUsd8Dec = await publicClient.readContract({
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,

@@ -1,9 +1,9 @@
 // Shared formatting + error-extraction helpers (M23.4).
 //
 // The home for cross-surface display helpers. `fmtEth`/`trimEth` moved here from
-// `format-eth.ts` (M22.7.3), which is now a thin re-export shim so every existing
-// `@/lib/format-eth` import keeps resolving. `formatPriceUSD` and `errMessage`
-// were de-duplicated from their former inline copies across the
+// the former `format-eth.ts` (M22.7.3); the leftover re-export shim was deleted in
+// M24.1, so all importers now point at `@/lib/fmt` directly. `formatPriceUSD` and
+// `errMessage` were de-duplicated from their former inline copies across the
 // publish/purchase/listing surfaces.
 
 import { formatEther } from "viem";

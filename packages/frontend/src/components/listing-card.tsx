@@ -3,7 +3,7 @@ import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
 import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
-import { fmtEth, trimEth } from "@/lib/format-eth";
+import { fmtEth, trimEth } from "@/lib/fmt";
 import { Card, OverCommitWarning } from "@/components/ui";
 import { RatingBadge } from "./listings/rating-badge";
 
