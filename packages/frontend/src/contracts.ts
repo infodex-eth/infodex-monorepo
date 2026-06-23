@@ -394,7 +394,7 @@ export const BurnerRegistry = {
 } as const;
 
 export const DoublyLinkedListingsLib = {
-  address: "0x1A94D1677C4767d1ee908329D5dc369BA1a3c05A",
+  address: "0x612E9a7B71c9998bc5a2A4070ad538cd1FCD9c95",
   abi: [
   {
     "inputs": [],
@@ -414,6 +414,11 @@ export const DoublyLinkedListingsLib = {
   {
     "inputs": [],
     "name": "ListingNodeWrongList",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SentinelIdxOOB",
     "type": "error"
   }
 ] as const,
@@ -584,7 +589,7 @@ export const EscrowLib = {
 } as const;
 
 export const FHEListingsGate = {
-  address: "0x10664612fe2cc2Bc4feD74E493e7567857Ef3340",
+  address: "0xaa3d7C142AdF852D96948c636c0Ac5198f0b7D4B",
   abi: [
   {
     "inputs": [
@@ -850,6 +855,11 @@ export const FHEListingsGate = {
       }
     ],
     "name": "SenderNotAllowedToUseHandle",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SentinelIdxOOB",
     "type": "error"
   },
   {
@@ -1912,6 +1922,54 @@ export const FHEListingsGate = {
         "type": "uint64"
       }
     ],
+    "name": "getListingEscrowCount",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint64",
+        "name": "listingIdx",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint256",
+        "name": "start",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "name": "getListingEscrows",
+    "outputs": [
+      {
+        "internalType": "uint256[]",
+        "name": "out",
+        "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint64",
+        "name": "listingIdx",
+        "type": "uint64"
+      }
+    ],
     "name": "getListingRating",
     "outputs": [
       {
@@ -2395,6 +2453,25 @@ export const FHEListingsGate = {
   {
     "inputs": [
       {
+        "internalType": "uint8",
+        "name": "listId",
+        "type": "uint8"
+      }
+    ],
+    "name": "sentinelLength",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "address",
         "name": "_arbitrator",
         "type": "address"
@@ -2518,7 +2595,7 @@ export const FHEListingsGate = {
 } as const;
 
 export const JurorCourt = {
-  address: "0xB43c855DEAE30106A14A11A63939A2B480545D0d",
+  address: "0x0B4E14557d13FeF4D4438a94a5FeB25eEeB25d0e",
   abi: [
   {
     "inputs": [
