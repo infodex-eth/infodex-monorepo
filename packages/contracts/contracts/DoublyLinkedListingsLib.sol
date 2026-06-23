@@ -7,12 +7,20 @@ library DoublyLinkedListingsLib {
         uint64 next;     // Slot 0: 8
         uint64 prev;     // Slot 0: + 8
         bool isInserted; // Slot 0: + 1
-	/// (0: unsold, 1: sold, 2: delisted, 3: under-staked active)
+        /// (0: unsold, 1: sold, 2: delisted, 3: under-staked active)
         uint8 listId;    // Slot 0: + 1 = 18 bytes
     }
 
     struct List {
         mapping(uint64 => ListingNode) nodes;
+        // SR3/M24.6 (S3): O(1) live count of each sentinel's list, indexed by
+        // listId 0–3 (the SENTINEL_*_IDX constants). All four uint64 pack into
+        // one 32-byte slot (slot 1 of `List`) → one warm read-modify-write per
+        // mutation. Appended AFTER `nodes` so `nodes` stays struct member 0 and
+        // its mapping base slot is unchanged (the slot-0 storage probes in
+        // test/DoublyLinkedListingsLib.ts keep working). `initialize` leaves all
+        // four at 0 (empty lists).
+        uint64[4] sentinelLengths;
     }
 
     uint64 internal constant SENTINEL_UNSOLD_IDX = 0;
@@ -28,6 +36,8 @@ library DoublyLinkedListingsLib {
     error ListingNodeAlreadyExists();
     error ListingNodeHasntBeenInserted();
     error ListingNodeWrongList();
+    /// @notice M24.6 (S3): reverted by `sentinelLength` when `listId >= 4`.
+    error SentinelIdxOOB();
 
     function getListingIdxFromNodeIdx(uint64 nodeIdx) internal pure returns (uint64) {
         if (nodeIdx < 4) {
@@ -41,6 +51,17 @@ library DoublyLinkedListingsLib {
         uint64 listingIdx
     ) internal view returns (ListingNode memory) {
         return self.nodes[listingIdx + 4];
+    }
+
+    /// @notice M24.6 (S3): the live number of listings in a sentinel's list.
+    /// @param listId 0 unsold, 1 sold, 2 delisted, 3 under-staked active.
+    /// @return The O(1) tracked length of that sentinel's list. Equals a full
+    ///         cursor walk of the list (asserted by the invariant test).
+    function sentinelLength(List storage self, uint8 listId) internal view returns (uint64) {
+        if (listId >= 4) {
+            revert SentinelIdxOOB();
+        }
+        return self.sentinelLengths[listId];
     }
 
     /// @notice Initializes the linked list. Must be called before appending/removing.
@@ -105,6 +126,9 @@ library DoublyLinkedListingsLib {
         // Update sentinel and previous tail
         self.nodes[SENTINEL_UNSOLD_IDX].prev = nodeIdx;
         self.nodes[tailIdx].next = nodeIdx;
+
+        // M24.6 (S3): one more listing in the unsold sentinel.
+        self.sentinelLengths[0]++;
     }
 
     /// @notice Add a given listing node to the under-staked list (SR3,
@@ -132,6 +156,9 @@ library DoublyLinkedListingsLib {
 
         self.nodes[SENTINEL_UNDERSTAKED_IDX].prev = nodeIdx;
         self.nodes[tailIdx].next = nodeIdx;
+
+        // M24.6 (S3): one more listing in the under-staked sentinel.
+        self.sentinelLengths[3]++;
     }
 
     /// @notice Move a given listing to the sold list. Accepts source list 0
@@ -154,6 +181,11 @@ library DoublyLinkedListingsLib {
             revert ListingNodeWrongList();
         }
 
+        // M24.6 (S3): capture the source sentinel (0 unsold or 3 under-staked)
+        // BEFORE the in-memory `listId = 1` overwrite below, so the decrement
+        // hits the correct source counter.
+        uint8 srcListId = nodeToBeRemoved.listId;
+
         // Remove from current list (unsold or under-staked)
         self.nodes[nodeToBeRemoved.prev].next = nodeToBeRemoved.next;
         self.nodes[nodeToBeRemoved.next].prev = nodeToBeRemoved.prev;
@@ -171,6 +203,10 @@ library DoublyLinkedListingsLib {
         // Update sold list pointers
         self.nodes[soldTailIdx].next = nodeIdx;
         self.nodes[SENTINEL_SOLD_IDX].prev = nodeIdx;
+
+        // M24.6 (S3): one fewer in the source sentinel, one more sold.
+        self.sentinelLengths[srcListId]--;
+        self.sentinelLengths[1]++;
     }
 
     /// @notice Move a given listing to the delisted list. Accepts source list
@@ -193,6 +229,11 @@ library DoublyLinkedListingsLib {
             revert ListingNodeWrongList();
         }
 
+        // M24.6 (S3): capture the source sentinel (0 unsold or 3 under-staked)
+        // BEFORE the in-memory `listId = 2` overwrite below, so the decrement
+        // hits the correct source counter.
+        uint8 srcListId = nodeToBeRemoved.listId;
+
         // Remove from current list (unsold or under-staked)
         self.nodes[nodeToBeRemoved.prev].next = nodeToBeRemoved.next;
         self.nodes[nodeToBeRemoved.next].prev = nodeToBeRemoved.prev;
@@ -210,6 +251,10 @@ library DoublyLinkedListingsLib {
         // Update delisted list pointers
         self.nodes[delistedTailIdx].next = nodeIdx;
         self.nodes[SENTINEL_DELISTED_IDX].prev = nodeIdx;
+
+        // M24.6 (S3): one fewer in the source sentinel, one more delisted.
+        self.sentinelLengths[srcListId]--;
+        self.sentinelLengths[2]++;
     }
 
     /// @notice Promote an under-staked listing back to the main unsold feed
@@ -245,5 +290,9 @@ library DoublyLinkedListingsLib {
 
         self.nodes[unsoldTailIdx].next = nodeIdx;
         self.nodes[SENTINEL_UNSOLD_IDX].prev = nodeIdx;
+
+        // M24.6 (S3): promotion — one fewer under-staked, one more unsold.
+        self.sentinelLengths[3]--;
+        self.sentinelLengths[0]++;
     }
 }

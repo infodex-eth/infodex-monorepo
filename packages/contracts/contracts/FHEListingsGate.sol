@@ -119,6 +119,16 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     mapping(uint64 listingIdx => mapping(address buyer => uint256 escrowIdPlusOne))
         public buyerListingEscrowIdPlusOne;
 
+    /// @notice M24.6 (S2a): per-listing escrow index — the deterministic
+    ///         counterpart of `buyerEscrows`. Appended in `buyListing`; paged
+    ///         via `getListingEscrows` / `getListingEscrowCount`. Backs the
+    ///         publisher dispute surface so M24.7 can replace the flaky
+    ///         primary-path `findListingEscrows` `getLogs` scan with a getter
+    ///         read. (The adjacent `buyerListingEscrowIdPlusOne` is
+    ///         single-escrow-per-(listing,buyer), so it does NOT obviate this
+    ///         array — multi-copy listings hold many escrows.)
+    mapping(uint64 listingIdx => uint256[] escrowIds) private listingEscrows;
+
     /**
      * //////////////////////////////////////////
      *                 PUBLISHER
@@ -869,9 +879,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             minCoverageWei // M-COVER: escrow.reservedCoverageWei = granted floor
         );
         // M21.1: index the escrow for the per-buyer "my purchases" read and the
-        // (listing, buyer) -> escrowId reload-restore read. Two O(1) SSTOREs.
+        // (listing, buyer) -> escrowId reload-restore read. M24.6 (S2a) adds the
+        // per-listing index for the deterministic publisher dispute surface.
+        // Three O(1) SSTORE-pushes (the per-listing array push rides the
+        // accepted fresh redeploy).
         buyerEscrows[msg.sender].push(escrowId);
         buyerListingEscrowIdPlusOne[listingIdx][msg.sender] = escrowId + 1;
+        listingEscrows[listingIdx].push(escrowId);
         emit CopyPurchased(msg.sender, listingIdx, escrowId);
 
         uint256 excess = msg.value - costWei;
@@ -1687,6 +1701,17 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         }
     }
 
+    /// @notice M24.6 (S3): the live number of listings in a sentinel's list.
+    ///         Passthrough to the `internal` lib view (`linkedListings` is
+    ///         `private`). Powers the frontend "showing X of Y" total, the
+    ///         pagination terminal condition, the under-staked count, and the
+    ///         publisher-gallery total (all consumed in M24.7).
+    /// @param listId 0 unsold, 1 sold, 2 delisted, 3 under-staked active
+    ///        (reverts `SentinelIdxOOB` for `listId >= 4`).
+    function sentinelLength(uint8 listId) external view returns (uint64) {
+        return linkedListings.sentinelLength(listId);
+    }
+
     uint16 private constant MAX_BUYER_ESCROWS_IN_FETCH = 100;
 
     /// @notice M21.1: number of escrows (purchases) the buyer holds. Backs the
@@ -1714,6 +1739,45 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             revert CantFetchMoreEscrowsThan(MAX_BUYER_ESCROWS_IN_FETCH);
 
         uint256[] storage all = buyerEscrows[buyer];
+        uint256 len = all.length;
+        if (start >= len) return new uint256[](0);
+
+        uint256 end = start + count;
+        if (end > len) end = len;
+        out = new uint256[](end - start);
+        for (uint256 i = 0; i < out.length; ++i) {
+            out[i] = all[start + i];
+        }
+    }
+
+    uint16 private constant MAX_LISTING_ESCROWS_IN_FETCH = 100;
+
+    /// @notice M24.6 (S2a): number of escrows (purchases) recorded against a
+    ///         listing. Backs the publisher dispute surface's deterministic
+    ///         per-listing enumeration (M24.7's `findListingEscrows`).
+    /// @param listingIdx The listing's canonical index.
+    /// @return The length of the listing's escrow index.
+    function getListingEscrowCount(uint64 listingIdx) external view returns (uint256) {
+        return listingEscrows[listingIdx].length;
+    }
+
+    /// @notice M24.6 (S2a): a page of a listing's escrowIds, oldest-first
+    ///         (append order). Mirrors `getBuyerEscrows` exactly.
+    /// @param listingIdx The listing's canonical index.
+    /// @param start Index into the listing's escrow array to start from; `start
+    ///              >= length` returns an empty array (not a revert).
+    /// @param count Maximum number of escrowIds to return, capped at
+    ///              `MAX_LISTING_ESCROWS_IN_FETCH` (0 or above-cap reverts).
+    /// @return out The escrowIds in `[start, start + count)` clamped to length.
+    function getListingEscrows(
+        uint64 listingIdx,
+        uint256 start,
+        uint256 count
+    ) external view returns (uint256[] memory out) {
+        if (count == 0 || count > MAX_LISTING_ESCROWS_IN_FETCH)
+            revert CantFetchMoreEscrowsThan(MAX_LISTING_ESCROWS_IN_FETCH);
+
+        uint256[] storage all = listingEscrows[listingIdx];
         uint256 len = all.length;
         if (start >= len) return new uint256[](0);
 

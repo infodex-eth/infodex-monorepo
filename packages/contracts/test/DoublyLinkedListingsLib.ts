@@ -458,4 +458,82 @@ describe("DoublyLinkedListingsLib (via Mock)", () => {
       expect(underStakedSentinel.prev).to.equal(3n);
     });
   });
+
+  describe("M24.6 (S3) — sentinelLengths vs cursor-walk invariant", () => {
+    // Count a sentinel's list by walking `next` until we loop back to it.
+    async function walkLen(sentinel: number): Promise<bigint> {
+      let count = 0n;
+      let curr = (await getNode(sentinel)).next;
+      while (curr !== BigInt(sentinel)) {
+        count++;
+        curr = (await getNode(curr)).next;
+      }
+      return count;
+    }
+
+    // The O(1) counter must agree with a full cursor walk for every sentinel.
+    async function assertInvariant() {
+      for (let listId = 0; listId < 4; listId++) {
+        expect(await doublyLinkedListingsContract.sentinelLength(listId)).to.equal(
+          await walkLen(listId),
+        );
+      }
+    }
+
+    it("each counter equals a cursor walk after every mutation kind", async () => {
+      // Empty lists: all four counters are 0 and agree with the walk.
+      await assertInvariant();
+      for (let listId = 0; listId < 4; listId++) {
+        expect(await doublyLinkedListingsContract.sentinelLength(listId)).to.equal(0n);
+      }
+
+      // append-unsold ([0]++)
+      await doublyLinkedListingsContract.appendNode(10);
+      await doublyLinkedListingsContract.appendNode(20);
+      await assertInvariant();
+
+      // append-under-staked ([3]++)
+      await doublyLinkedListingsContract.appendUnderStakedNode(30);
+      await doublyLinkedListingsContract.appendUnderStakedNode(40);
+      await assertInvariant();
+
+      // move-to-sold from the unsold sentinel (src 0: [0]--, [1]++)
+      await doublyLinkedListingsContract.removeNode(10);
+      await assertInvariant();
+
+      // move-to-sold from the under-staked sentinel (src 3: [3]--, [1]++)
+      await doublyLinkedListingsContract.removeNode(30);
+      await assertInvariant();
+
+      // move-to-delisted from the unsold sentinel (src 0: [0]--, [2]++)
+      await doublyLinkedListingsContract.delistNode(20);
+      await assertInvariant();
+
+      // move-to-delisted from the under-staked sentinel (src 3: [3]--, [2]++)
+      await doublyLinkedListingsContract.delistNode(40);
+      await assertInvariant();
+
+      // promote-to-fully-staked ([3]--, [0]++)
+      await doublyLinkedListingsContract.appendUnderStakedNode(50);
+      await assertInvariant();
+      await doublyLinkedListingsContract.promoteNode(50);
+      await assertInvariant();
+
+      // Final tally: 1 unsold (the promoted 50), 2 sold, 2 delisted, 0 under-staked.
+      expect(await doublyLinkedListingsContract.sentinelLength(0)).to.equal(1n);
+      expect(await doublyLinkedListingsContract.sentinelLength(1)).to.equal(2n);
+      expect(await doublyLinkedListingsContract.sentinelLength(2)).to.equal(2n);
+      expect(await doublyLinkedListingsContract.sentinelLength(3)).to.equal(0n);
+    });
+
+    it("sentinelLength reverts SentinelIdxOOB for listId >= 4", async () => {
+      await expect(doublyLinkedListingsContract.sentinelLength(4)).to.be.revertedWithCustomError(
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
+        "SentinelIdxOOB",
+      );
+    });
+  });
 });

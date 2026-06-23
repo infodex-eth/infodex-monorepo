@@ -1682,6 +1682,15 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
   describe("Release Strategies & FHE key gating", () => {
     let listingIdx: bigint;
 
+    // The index the next `createListing` will receive (= current `listings.length`).
+    // M24.6: `listings.length` lives at gate storage slot 2 — it was slot 1 until
+    // S3 appended `uint64[4] sentinelLengths` to DoublyLinkedListingsLib.List,
+    // growing the slot-0 `linkedListings` member from one slot to two. Probed
+    // before creating so the value is the new listing's idx.
+    async function nextListingIdx(): Promise<bigint> {
+      return BigInt(await ethers.provider.getStorage(contractAddress, 2));
+    }
+
     beforeEach(async () => {
       const args = await makeArgs({
         title: ethers.encodeBytes32String("Safe"),
@@ -1706,12 +1715,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         clearKey,
       });
 
-      const lengthHex = await ethers.provider.getStorage(contractAddress, 1);
-      const currentLength = BigInt(lengthHex);
+      const newListingIdx = await nextListingIdx();
 
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
-
-      const newListingIdx = currentLength;
 
       await contract
         .connect(signers.bob)
@@ -1745,8 +1751,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         clearKey,
       });
 
-      const lengthHex = await ethers.provider.getStorage(contractAddress, 1);
-      const currentLength = BigInt(lengthHex);
+      const currentLength = await nextListingIdx();
 
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args);
 
@@ -2143,6 +2148,79 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         await disputeAndFinalize(1);
         expect(await contract.wasFallback(0)).to.eq(false);
       });
+    });
+  });
+
+  // ============ M24.6 — per-listing escrow index (S2a) ============
+  // Mirrors the M21.1 buyer-side getter tests, but keyed by listing: an
+  // Infinite-copy listing lets multiple distinct buyers each buy one copy, so
+  // several escrows accumulate against the same listingIdx. `escrowId` is the
+  // global EscrowLib counter → the n-th buy on a fresh deploy is escrow `n - 1`.
+  describe("M24.6 — per-listing escrow index (getListingEscrowCount / getListingEscrows)", () => {
+    const price = 100_00n;
+    const cc = courtCostWeiFor(price);
+    const dt = deterrenceWeiFor(price);
+    const costWei = price * WEI_PER_CENT;
+
+    // Publish one Infinite-copy listing (idx 0) so it never sells out and
+    // distinct buyers can each record an escrow against it.
+    async function publishInfinite() {
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("L0"),
+        priceCentsUSD: price,
+        copies: NumCopiesCategory.Infinite,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+    }
+
+    async function threeBuyers() {
+      const ethSigners = await ethers.getSigners();
+      // bob(2), charlie(3), and signer 4 — three distinct buyer EOAs.
+      return [signers.bob, signers.charlie, ethSigners[4]];
+    }
+
+    it("count + ordering: tracks a listing's escrows in append order", async () => {
+      await publishInfinite();
+      expect(await contract.getListingEscrowCount(0n)).to.eq(0n);
+      for (const b of await threeBuyers()) {
+        await contract.connect(b).buyListing(0n, 0n, { value: costWei });
+      }
+      expect(await contract.getListingEscrowCount(0n)).to.eq(3n);
+      expect(Array.from(await contract.getListingEscrows(0n, 0, 10))).to.deep.equal([0n, 1n, 2n]);
+      // A listing nobody bought is independent / empty.
+      expect(await contract.getListingEscrowCount(1n)).to.eq(0n);
+    });
+
+    it("pages via (start, count)", async () => {
+      await publishInfinite();
+      for (const b of await threeBuyers()) {
+        await contract.connect(b).buyListing(0n, 0n, { value: costWei });
+      }
+      expect(Array.from(await contract.getListingEscrows(0n, 0, 2))).to.deep.equal([0n, 1n]);
+      expect(Array.from(await contract.getListingEscrows(0n, 2, 2))).to.deep.equal([2n]);
+      expect(Array.from(await contract.getListingEscrows(0n, 1, 1))).to.deep.equal([1n]);
+    });
+
+    it("start >= length returns an empty array (no revert)", async () => {
+      await publishInfinite();
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      expect(Array.from(await contract.getListingEscrows(0n, 1, 5))).to.deep.equal([]);
+      expect(Array.from(await contract.getListingEscrows(0n, 99, 5))).to.deep.equal([]);
+      // A listing nobody bought.
+      expect(Array.from(await contract.getListingEscrows(1n, 0, 5))).to.deep.equal([]);
+    });
+
+    it("count == 0 or count > MAX reverts CantFetchMoreEscrowsThan", async () => {
+      await expect(contract.getListingEscrows(0n, 0, 0)).to.be.revertedWithCustomError(
+        contract,
+        "CantFetchMoreEscrowsThan",
+      );
+      await expect(contract.getListingEscrows(0n, 0, 101)).to.be.revertedWithCustomError(
+        contract,
+        "CantFetchMoreEscrowsThan",
+      );
     });
   });
 

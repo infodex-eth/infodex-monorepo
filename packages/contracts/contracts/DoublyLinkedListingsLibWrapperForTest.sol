@@ -32,4 +32,10 @@ contract MockDoublyLinkedListings {
     function promoteNode(uint64 listingIdx) external {
         list.moveToFullyStaked(listingIdx);
     }
+
+    // M24.6 (S3): expose the lib's `internal` per-sentinel length view so the
+    // sentinelLengths-vs-cursor-walk invariant test can read it.
+    function sentinelLength(uint8 listId) external view returns (uint64) {
+        return list.sentinelLength(listId);
+    }
 }
