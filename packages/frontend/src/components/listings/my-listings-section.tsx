@@ -25,7 +25,7 @@
 // `DisputeRowActions` for each active dispute, so a publisher can submit
 // evidence (wallet-direct) and appeal a BuyerWins majority (burner-routed).
 
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   formatEther,
   hexToString,
@@ -137,13 +137,36 @@ export function MyListingsSection() {
   const [profile, setProfile] = useState<ProfileRead>({ kind: "loading" });
   const [refreshNonce, setRefreshNonce] = useState(0);
 
+  // D7 raised-dispute signal: each mounted `ListingDisputes` reports its ACTIVE
+  // (live) dispute count up here, keyed by listingIdx. The aggregate drives a
+  // section-header badge so the publisher sees disputes need attention without
+  // scrolling. Keys are stable (append-only index) and values overwrite, so a
+  // re-read can only lower a count (a resolved dispute reports 0 before its row
+  // unmounts) — no stale-positive. Pure lifted state; no toast/notification infra.
+  const [activeByListing, setActiveByListing] = useState<Record<string, number>>({});
+  const reportActiveDisputes = useCallback((listingIdx: bigint, count: number) => {
+    setActiveByListing((prev) => {
+      const key = listingIdx.toString();
+      if (prev[key] === count) return prev;
+      return { ...prev, [key]: count };
+    });
+  }, []);
+  const totalActiveDisputes = useMemo(
+    () => Object.values(activeByListing).reduce((sum, n) => sum + n, 0),
+    [activeByListing]
+  );
+
   useEffect(() => {
     if (!address) {
       setProfile({ kind: "ready", idxs: [] });
+      setActiveByListing({});
       return;
     }
     let cancelled = false;
     setProfile({ kind: "loading" });
+    // Drop a prior wallet's dispute counts so the badge can't carry across a
+    // wallet switch (idxs differ per publisher, so stale keys would linger).
+    setActiveByListing({});
     (async () => {
       try {
         const [, , listingsIdxs] = await publicClient.readContract({
@@ -212,7 +235,14 @@ export function MyListingsSection() {
   return (
     <section>
       <div class="flex items-center justify-between gap-2 mb-2">
-        <h4 class="m-0">Your listings</h4>
+        <div class="flex items-center gap-2">
+          <h4 class="m-0">Your listings</h4>
+          {totalActiveDisputes > 0 && (
+            <span class="badge badge-error badge-sm" data-testid="active-disputes-badge">
+              {totalActiveDisputes} active dispute{totalActiveDisputes === 1 ? "" : "s"}
+            </span>
+          )}
+        </div>
         <BusyButton busy={loading} class="btn-sm" onClick={() => setRefreshNonce((n) => n + 1)}>
           Refresh
         </BusyButton>
@@ -250,6 +280,7 @@ export function MyListingsSection() {
             row={row}
             writesReady={writesReady}
             refreshNonce={refreshNonce}
+            onActiveDisputes={reportActiveDisputes}
             getDeps={() =>
               burner && wallet && address && proxyAddr
                 ? {
@@ -277,6 +308,9 @@ interface OwnedListingRowProps {
   /** Bumped by the section Refresh / a completed stake action — re-scans this
    *  listing's disputes and re-reads each mounted court row in place. */
   readonly refreshNonce: number;
+  /** D7: report this listing's live (active) dispute count up to the section so
+   *  it can render the aggregate header badge. */
+  readonly onActiveDisputes: (listingIdx: bigint, count: number) => void;
   readonly getDeps: () => StakeOpDeps | null;
   readonly onActionDone: () => void;
 }
@@ -285,6 +319,7 @@ function OwnedListingRow({
   row,
   writesReady,
   refreshNonce,
+  onActiveDisputes,
   getDeps,
   onActionDone,
 }: OwnedListingRowProps) {
@@ -564,7 +599,12 @@ function OwnedListingRow({
           outcome + history (M24.4). Other statuses (Active with no live escrow,
           Delisted) have nothing to surface, so the scan stays skipped. */}
       {(listing.liveEscrowCount > 0 || Number(listing.status) === 1) && (
-        <ListingDisputes listingIdx={listingIdx} listing={listing} refreshNonce={refreshNonce} />
+        <ListingDisputes
+          listingIdx={listingIdx}
+          listing={listing}
+          refreshNonce={refreshNonce}
+          onActiveDisputes={onActiveDisputes}
+        />
       )}
     </Card>
   );
@@ -574,6 +614,8 @@ interface ListingDisputesProps {
   readonly listingIdx: ListingIdx;
   readonly listing: ListingData;
   readonly refreshNonce: number;
+  /** D7: lift this listing's live (active) dispute count to the section header. */
+  readonly onActiveDisputes: (listingIdx: bigint, count: number) => void;
 }
 
 /** The publisher dispute surface for one listing (M22.7.4; partitioned in M24.4).
@@ -588,7 +630,7 @@ interface ListingDisputesProps {
  *  has neither. The `DisputeRowActions` each derive `isSeller` and offer only the
  *  seller-permitted actions (evidence wallet-direct; appeal on a BuyerWins
  *  majority). */
-function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesProps) {
+function ListingDisputes({ listingIdx, listing, refreshNonce, onActiveDisputes }: ListingDisputesProps) {
   const { chain } = useChain();
   const publicClient = useViem();
   const features = featuresFor(chain.id);
@@ -600,9 +642,17 @@ function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesP
   }>({ active: [], resolved: [] });
   const [error, setError] = useState(false);
 
+  // Withdraw this listing's contribution to the section's active-dispute badge
+  // when the row unmounts (e.g. an infinite-copy listing whose last escrow
+  // settled drops below the mount gate) — so a resolved dispute can't leave a
+  // stale count behind (D7). `onActiveDisputes`/`listingIdx` are stable, so the
+  // cleanup only fires on true unmount.
+  useEffect(() => () => onActiveDisputes(listingIdx, 0), [listingIdx, onActiveDisputes]);
+
   useEffect(() => {
     if (!features.fheWritesEnabled) {
       setGroups({ active: [], resolved: [] });
+      onActiveDisputes(listingIdx, 0);
       return;
     }
     let cancelled = false;
@@ -631,16 +681,21 @@ function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesP
           });
           const resolved = found.filter((e) => isResolvedDispute(Number(e.escrow.status)));
           setGroups({ active, resolved });
+          onActiveDisputes(listingIdx, active.length);
         }
       } catch (err) {
         console.error("ListingDisputes: read failed", err);
-        if (!cancelled) setError(true);
+        if (!cancelled) {
+          setError(true);
+          // Couldn't determine — don't assert a dispute exists (avoid a false badge).
+          onActiveDisputes(listingIdx, 0);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [listingIdx, publicClient, chain.id, features.fheWritesEnabled, refreshNonce]);
+  }, [listingIdx, publicClient, chain.id, features.fheWritesEnabled, refreshNonce, onActiveDisputes]);
 
   if (!features.fheWritesEnabled) return null;
   if (groups.active.length === 0 && groups.resolved.length === 0) {
