@@ -7,7 +7,8 @@ library DoublyLinkedListingsLib {
         uint64 next;     // Slot 0: 8
         uint64 prev;     // Slot 0: + 8
         bool isInserted; // Slot 0: + 1
-        uint8 listId;    // Slot 0: + 1 = 18 bytes (0: unsold, 1: sold, 2: delisted, 3: under-staked active)
+	/// (0: unsold, 1: sold, 2: delisted, 3: under-staked active)
+        uint8 listId;    // Slot 0: + 1 = 18 bytes
     }
 
     struct List {
