@@ -41,6 +41,8 @@ function input(overrides: Partial<AvailableActionInput>): AvailableActionInput {
     nowSec: NOW,
     disputeDeadline: OPEN,
     retrialDeadline: OPEN,
+    voteDeadline: OPEN, // vote window open by default (voting still live)
+    votedThisRound: 0,
     isBuyer: true,
     isSeller: false,
     ...overrides,
@@ -58,8 +60,28 @@ describe("availableAction — the UI never offers a reverting action", () => {
     ).toBe("none");
   });
 
-  it("InDispute: no primary action (evidence is the only — secondary — option)", () => {
-    expect(availableAction(input({ status: ESCROW_STATUS.InDispute }))).toBe("none");
+  describe("InDispute (M2 party-driven finalize)", () => {
+    const base = { status: ESCROW_STATUS.InDispute };
+
+    it("voting still live (window open, < 3 votes) → none (evidence is the only — secondary — option)", () => {
+      expect(availableAction(input({ ...base }))).toBe("none");
+    });
+
+    it("all three jurors voted → finalizeRuling (round already decryptable)", () => {
+      expect(availableAction(input({ ...base, votedThisRound: 3 }))).toBe("finalizeRuling");
+    });
+
+    it("vote window closed (< 3 votes) → finalizeRuling (requestFinalize then finalize)", () => {
+      expect(availableAction(input({ ...base, voteDeadline: CLOSED, votedThisRound: 1 }))).toBe(
+        "finalizeRuling"
+      );
+    });
+
+    it("is role-agnostic — finalize is permissionless (offered to the seller too)", () => {
+      expect(
+        availableAction(input({ ...base, votedThisRound: 3, isBuyer: false, isSeller: true }))
+      ).toBe("finalizeRuling");
+    });
   });
 
   describe("AwaitingFinalization (majority verdict)", () => {
@@ -157,10 +179,17 @@ describe("availableAction — seller (publisher) role", () => {
     });
   });
 
-  it("AwaitingBuyerDecision → none (raises are buyer-only — the seller never raises)", () => {
-    expect(availableAction(input({ status: ESCROW_STATUS.AwaitingBuyerDecision, ...asSeller }))).toBe(
-      "none"
-    );
+  describe("AwaitingBuyerDecision — M1 seller claim", () => {
+    const base = { status: ESCROW_STATUS.AwaitingBuyerDecision, ...asSeller };
+
+    it("open window → none (raises are buyer-only; the claim isn't offered before the deadline)", () => {
+      // disputeDeadline = OPEN (default): the window hasn't lapsed yet.
+      expect(availableAction(input({ ...base }))).toBe("none");
+    });
+
+    it("window lapsed → claimPassedDeadline (seller claims the un-disputed payment)", () => {
+      expect(availableAction(input({ ...base, disputeDeadline: CLOSED }))).toBe("claimPassedDeadline");
+    });
   });
 
   it("AwaitingRetrial open window → none (tie / no-majority appeals are buyer-only)", () => {

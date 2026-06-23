@@ -226,6 +226,8 @@ export function DisputeRowActions({
     nowSec: now,
     disputeDeadline: court.disputeDeadline,
     retrialDeadline: court.retrialDeadline,
+    voteDeadline: court.voteDeadline,
+    votedThisRound: court.votedThisRound,
     isBuyer,
     isSeller,
   });
@@ -339,6 +341,31 @@ export function DisputeRowActions({
               onClick={() => void flow.finalizeTerminator("triggerDefault")}
             >
               {finalizing ? "Finalizing…" : "Finalize (default)"}
+            </BusyButton>
+          )}
+          {/* M1 — seller claims a lapsed-window sale. The shipped FundingSplit →
+              withdrawFromEscrow leg then drains the proceeds (no payout work). */}
+          {action === "claimPassedDeadline" && (
+            <BusyButton
+              busy={finalizing}
+              disabled={inFlight}
+              class="btn-primary btn-sm"
+              onClick={() => void flow.finalizeTerminator("claimPassedDeadline")}
+            >
+              {finalizing ? "Claiming…" : "Claim payment"}
+            </BusyButton>
+          )}
+          {/* M2 — either party realizes the court verdict (requestFinalize →
+              publicDecrypt → finalize). FHE/relayer-gated to Sepolia via
+              `flow.ready` (= `featuresFor(chainId).fheWritesEnabled`). */}
+          {action === "finalizeRuling" && (
+            <BusyButton
+              busy={finalizing}
+              disabled={inFlight}
+              class="btn-primary btn-sm"
+              onClick={() => void flow.finalizeTerminator("finalizeRuling")}
+            >
+              {finalizing ? "Finalizing…" : "Finalize ruling"}
             </BusyButton>
           )}
           {showEvidence && (

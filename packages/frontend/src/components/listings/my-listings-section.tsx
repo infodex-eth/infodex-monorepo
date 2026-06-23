@@ -569,7 +569,23 @@ function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesP
       try {
         const found = await findListingEscrows(listingIdx, { publicClient, chainId: chain.id });
         if (!cancelled) {
-          setEscrows(found.filter((e) => DISPUTE_ACTIVE_STATUSES.has(Number(e.escrow.status))));
+          // Keep escrows the publisher can act on: a LIVE dispute, plus (M24.2/M1)
+          // a lapsed buyer-decision window with no dispute raised — the publisher
+          // can then claim the escrowed payment (`claimPassedDeadline`). Computed
+          // at fetch time (not the ticking `now`) so the filter doesn't re-run
+          // every second; a freshly-lapsed escrow enters the set on the next
+          // Refresh, matching the existing manual-refresh model.
+          const nowSec = Math.floor(Date.now() / 1000);
+          setEscrows(
+            found.filter((e) => {
+              const status = Number(e.escrow.status);
+              if (DISPUTE_ACTIVE_STATUSES.has(status)) return true;
+              return (
+                status === ESCROW_STATUS.AwaitingBuyerDecision &&
+                Number(e.escrow.disputeDeadline) <= nowSec
+              );
+            })
+          );
         }
       } catch (err) {
         console.error("ListingDisputes: read failed", err);

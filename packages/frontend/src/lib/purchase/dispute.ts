@@ -149,10 +149,12 @@ export async function submitEvidenceWrite(
 type AnyoneFn =
   | "finalizeIfAppealWindowClosed"
   | "executeAppealFallback"
-  | "triggerDefaultFinalization";
+  | "triggerDefaultFinalization"
+  | "claimPassedDeadline";
 
-/** The three "callable by anyone" terminators all share `(escrowId)` and no
- *  return — one wallet-direct popup each. */
+/** The "callable by anyone" terminators all share `(escrowId)` and no return —
+ *  one wallet-direct popup each. (`claimPassedDeadline` is permissionless too;
+ *  the seller invokes it from the UI to settle a lapsed-window sale.) */
 async function gateAnyoneWrite(
   functionName: AnyoneFn,
   escrowId: bigint,
@@ -181,6 +183,14 @@ export const executeAppealFallback = (escrowId: bigint, deps: PurchaseWriteDeps)
 /** Round-0 tie abandoned: default-to-seller finalization. */
 export const triggerDefaultFinalization = (escrowId: bigint, deps: PurchaseWriteDeps) =>
   gateAnyoneWrite("triggerDefaultFinalization", escrowId, deps);
+
+/** Seller claims a sale whose buyer-decision window lapsed with no dispute (M1).
+ *  Permissionless on-chain, but only the seller is ever offered it; the proceeds
+ *  credit `pendingWithdrawals[seller]`, drained by the shipped `FundingSplit` →
+ *  `withdrawFromEscrow` leg (no new payout path). Reverts if called before
+ *  `disputeDeadline`, so `availableAction` gates on `nowSec >= disputeDeadline`. */
+export const claimPassedDeadline = (escrowId: bigint, deps: PurchaseWriteDeps) =>
+  gateAnyoneWrite("claimPassedDeadline", escrowId, deps);
 
 // ---------------------------------------------------------------------------
 // Appeal (burner-routed via BurnerProxy.executeBatch).
@@ -411,6 +421,10 @@ export interface CourtState {
   readonly disputeDeadline: number;
   /** Unix seconds — the 24h appeal/retrial window (post-verdict). */
   readonly retrialDeadline: number;
+  /** Unix seconds — the current round's vote window (`disputes(id).voteDeadline`).
+   *  0 when there's no live dispute. The party-driven finalize (M2) needs the
+   *  round closed (or all three voted) before `requestFinalize`. */
+  readonly voteDeadline: number;
   readonly buyer: Address;
   readonly seller: Address;
   readonly amountWei: bigint;
@@ -485,6 +499,7 @@ export async function readCourtState(
   let appealRound = 0;
   let appealCostWei = 0n;
   let votedThisRound = 0;
+  let voteDeadline = 0;
   let rulingHistory: RulingHistoryEntry[] = [];
   let isFallback = false;
 
@@ -494,9 +509,12 @@ export async function readCourtState(
     if (disputeId !== null) {
       const did = disputeId;
       // One multicall: JurorCourt ruling/round/cost + the per-round vote count
-      // (`disputes(id).votesCast`, site 4) + the 50/50 fallback flag
-      // (`wasFallback`, site 6). viem flattens the multi-output `disputes` getter
-      // to a positional array — `votesCast` is index 7.
+      // and vote window (`disputes(id).votesCast` / `.voteDeadline`, site 4) +
+      // the 50/50 fallback flag (`wasFallback`, site 6). viem flattens the
+      // multi-output `disputes` getter to a positional array; after M22.0 dropped
+      // the dead `numJurors` field the order is `[arbitrable, choices, fee,
+      // voteDeadline(3), status, finalRuling, votesCast(6), tier, appealRound,
+      // snapshotCourtCostWei]`.
       const [ruling, round, cost, disputeStruct, fallback] = await Promise.all([
         deps.publicClient.readContract({
           address: JurorCourt.address,
@@ -532,7 +550,8 @@ export async function readCourtState(
       currentRuling = Number(ruling);
       appealRound = Number(round);
       appealCostWei = cost as bigint;
-      votedThisRound = Number(disputeStruct[7]); // votesCast (resets per round)
+      votedThisRound = Number(disputeStruct[6]); // votesCast (resets per round)
+      voteDeadline = Number(disputeStruct[3]); // current round's vote window
       isFallback = fallback;
 
       // Per-round ruling history (site 5): `roundRuling(id, r)` for r =
@@ -560,6 +579,7 @@ export async function readCourtState(
     status,
     disputeDeadline: Number(escrow.disputeDeadline),
     retrialDeadline: Number(escrow.retrialDeadline),
+    voteDeadline,
     buyer: escrow.buyer as Address,
     seller: escrow.seller as Address,
     amountWei: escrow.amount as bigint,
@@ -657,6 +677,8 @@ export type DisputeAction =
   | "finalize"
   | "fallback"
   | "triggerDefault"
+  | "claimPassedDeadline"
+  | "finalizeRuling"
   | "none";
 
 export interface AvailableActionInput {
@@ -666,6 +688,12 @@ export interface AvailableActionInput {
   readonly nowSec: number;
   readonly disputeDeadline: number;
   readonly retrialDeadline: number;
+  /** Current round's vote window (`CourtState.voteDeadline`). The InDispute
+   *  finalize (M2) only opens once the round is finalizable — all three voted or
+   *  this window has closed. */
+  readonly voteDeadline: number;
+  /** How many of {admin, ai1, ai2} voted this round (`CourtState.votedThisRound`). */
+  readonly votedThisRound: number;
   /** Whether the connected wallet is `escrow.buyer`. */
   readonly isBuyer: boolean;
   /** Whether the connected wallet is `escrow.seller` (= the listing publisher,
@@ -677,18 +705,42 @@ export interface AvailableActionInput {
  *  no offered action can revert (wrong role, closed/open window, exhausted
  *  rounds, winner-self-appeal, wrong appealRound for the terminator). */
 export function availableAction(input: AvailableActionInput): DisputeAction {
-  const { status, appealRound, currentRuling, nowSec, disputeDeadline, retrialDeadline, isBuyer, isSeller } =
-    input;
+  const {
+    status,
+    appealRound,
+    currentRuling,
+    nowSec,
+    disputeDeadline,
+    retrialDeadline,
+    voteDeadline,
+    votedThisRound,
+    isBuyer,
+    isSeller,
+  } = input;
   const appealWindowOpen = nowSec <= retrialDeadline;
   const canStillAppeal = appealRound < 2;
 
   switch (status) {
     case ESCROW_STATUS.AwaitingBuyerDecision:
-      return isBuyer && nowSec < disputeDeadline ? "raise" : "none";
-
-    case ESCROW_STATUS.InDispute:
-      // Voting in progress — only evidence (secondary). Nothing to appeal yet.
+      // Buyer may raise a dispute only while the decision window is open.
+      if (isBuyer && nowSec < disputeDeadline) return "raise";
+      // Seller may claim the escrowed payment once that window lapses with no
+      // dispute (M1) — never before `disputeDeadline` (an early call reverts).
+      // Buyer/seller branches stay mutually exclusive.
+      if (isSeller && nowSec >= disputeDeadline) return "claimPassedDeadline";
       return "none";
+
+    case ESCROW_STATUS.InDispute: {
+      // The court round realizes its verdict here (M2). Offer the permissionless
+      // requestFinalize → publicDecrypt → finalize once the round is finalizable:
+      // all three jurors voted (the in-`castVote` trigger already marked it
+      // decryptable, so requestFinalize is skipped) OR the vote window has closed
+      // (requestFinalize then finalize). Before that, voting is live — only
+      // evidence (secondary). Role-agnostic: finalize is permissionless.
+      const roundFinalizable =
+        votedThisRound >= 3 || (voteDeadline > 0 && nowSec >= voteDeadline);
+      return roundFinalizable ? "finalizeRuling" : "none";
+    }
 
     case ESCROW_STATUS.AwaitingFinalization:
       // A majority verdict (ruling 1 or 2) is in its 24h appeal window. Only the

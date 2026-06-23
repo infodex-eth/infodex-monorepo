@@ -29,6 +29,7 @@ import { ESCROW_STATUS } from "./escrow";
 import {
   appealViaProxy,
   appealValueFor,
+  claimPassedDeadline,
   executeAppealFallback,
   finalizeIfAppealWindowClosed,
   friendlyDisputeError,
@@ -42,6 +43,7 @@ import {
   type DisputeAction,
   type EvidenceUploadPhase,
 } from "./dispute";
+import { finalizeCourtRound } from "./finalize";
 
 /** Evidence submission is either a buyer-pasted URI (wallet-direct) or a file to
  *  upload to Arweave via the burner (funded), then submit. */
@@ -362,6 +364,18 @@ export function useDisputeFlow({
         if (action === "finalize") await finalizeIfAppealWindowClosed(court.escrowId, deps);
         else if (action === "fallback") await executeAppealFallback(court.escrowId, deps);
         else if (action === "triggerDefault") await triggerDefaultFinalization(court.escrowId, deps);
+        else if (action === "claimPassedDeadline") await claimPassedDeadline(court.escrowId, deps);
+        else if (action === "finalizeRuling") {
+          // M2: realize the court verdict (requestFinalize → publicDecrypt →
+          // finalize). `allVoted` skips `requestFinalize` (round already
+          // decryptable). Needs a live dispute — `availableAction` only offers
+          // this in `InDispute` with a `disputeId`.
+          if (court.disputeId === null) throw new Error("No dispute to finalize.");
+          await finalizeCourtRound(
+            { disputeId: court.disputeId, round: court.appealRound, allVoted: court.votedThisRound >= 3 },
+            deps
+          );
+        }
         await refresh();
         return true;
       } catch (err) {

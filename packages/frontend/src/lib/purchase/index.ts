@@ -48,6 +48,7 @@ export {
   finalizeIfAppealWindowClosed,
   executeAppealFallback,
   triggerDefaultFinalization,
+  claimPassedDeadline,
   encodeAppealCall,
   appealViaProxy,
   uploadEvidenceArtifact,
@@ -71,6 +72,9 @@ export type {
   DisputeAction,
   AvailableActionInput,
 } from "./dispute";
+
+export { finalizeCourtRound } from "./finalize";
+export type { FinalizeCourtRoundArgs } from "./finalize";
 
 export { useDisputeFlow } from "./use-dispute-flow";
 export type { DisputePhase, UseDisputeFlow, SubmitEvidenceInput } from "./use-dispute-flow";

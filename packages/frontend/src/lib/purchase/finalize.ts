@@ -1,0 +1,125 @@
+// Party-driven court finalization (M2 — final pre-release audit). Ports the e2e
+// `finalizeRound` (`e2e/court.ts`) into the production buyer/seller surface so
+// EITHER party can realize a court verdict from the UI. The v1 automation only
+// *votes* — it is NOT a settlement keeper — and `requestFinalize` / `finalize`
+// are permissionless `external` (only `castVote` is `{admin,ai1,ai2}`-gated), so
+// a party must self-serve the finalize before the already-wired gate terminators
+// (`finalize` / `fallback` / `triggerDefault`) can read the ruling.
+//
+// The round-trip is verbatim in shape with the e2e helper:
+//   requestFinalize(disputeId)?  →  ballotOf ×3 ({admin, ai1, ai2} order)
+//   →  instance.publicDecrypt(handles)  →  finalize(disputeId, clear, proof)
+//   →  parseEventLogs("RulingExecuted").
+// Three port adaptations vs. the e2e source:
+//   (a) threads `PurchaseWriteDeps` (walletClient/publicClient) for the e2e
+//       `pc`/`sender`;
+//   (b) swaps the `/node` relayer SDK for the memoized browser `getFhevmInstance`
+//       (`publish/fhe.ts`, `/web`, already `publicDecrypt`-capable);
+//   (c) drops the e2e `waitForChainTimestamp` block-wait — `disputeId` / `round`
+//       / the all-voted signal arrive from the already-read `CourtState`
+//       (`votedThisRound === 3` ⇒ the in-`castVote` trigger already marked the
+//       round decryptable, so `requestFinalize` is skipped; otherwise the
+//       contract itself guards the still-open vote window).
+// `publicDecrypt` needs no wallet signature → any party may drive it. Gated on
+// `assertFheWritesEnabled` (Sepolia — the FHE SDK + relayer are Sepolia-only).
+// Non-browser reference: `packages/contracts/tasks/lib/court.ts` `finalizeDispute`.
+
+import { parseEventLogs } from "viem";
+import type { Address, Hex } from "viem";
+
+import { JurorCourt } from "@/contracts";
+import { rpcUrlsFor } from "@/lib/chain-config";
+import { assertFheWritesEnabled, getFhevmInstance } from "@/lib/publish/fhe";
+
+import type { PurchaseWriteDeps } from "./buy";
+
+/** The canonical fast-lane voter getters. `ballotOf` reads each juror's
+ *  encrypted ballot handle in this exact order — it must match the tally
+ *  encoding the `publicDecrypt` → `finalize` round-trip expects. */
+const VOTER_GETTERS = ["admin", "ai1", "ai2"] as const;
+
+export interface FinalizeCourtRoundArgs {
+  readonly disputeId: bigint;
+  /** The CURRENT appeal round (`CourtState.appealRound`) — `ballotOf` is keyed by it. */
+  readonly round: number;
+  /** `CourtState.votedThisRound === 3`: all three jurors voted, so the
+   *  in-`castVote` trigger already marked the round decryptable and
+   *  `requestFinalize` is skipped. */
+  readonly allVoted: boolean;
+}
+
+/** Drive the permissionless finalize for a dispute's current round, returning
+ *  the executed ruling (1 seller / 2 buyer / 0 no-majority), or `null` ruling if
+ *  the `RulingExecuted` event was absent. Any funded wallet may call — the
+ *  KMS-signed decryption proof, not a signature, authorizes `finalize`. */
+export async function finalizeCourtRound(
+  { disputeId, round, allVoted }: FinalizeCourtRoundArgs,
+  deps: PurchaseWriteDeps
+): Promise<{ ruling: number | null; round: number }> {
+  assertFheWritesEnabled(deps.chainId);
+
+  // (c) No block-wait. When fewer than three voted, close the round via the
+  // permissionless `requestFinalize`; the contract reverts if the vote window is
+  // still open (`availableAction` only offers this once the round is finalizable,
+  // and `friendlyDisputeError` + a re-read recover from a state race).
+  if (!allVoted) {
+    const requestHash = await deps.walletClient.writeContract({
+      address: JurorCourt.address,
+      abi: JurorCourt.abi,
+      functionName: "requestFinalize",
+      args: [disputeId],
+      account: deps.walletAddr,
+      chain: deps.walletChain,
+    });
+    await deps.publicClient.waitForTransactionReceipt({ hash: requestHash });
+  }
+
+  // Read the fast-lane voter set on-chain (never hardcoded), then each juror's
+  // ballot handle for the round.
+  const voters = (await Promise.all(
+    VOTER_GETTERS.map((functionName) =>
+      deps.publicClient.readContract({
+        address: JurorCourt.address,
+        abi: JurorCourt.abi,
+        functionName,
+      })
+    )
+  )) as Address[];
+  const handles = (await Promise.all(
+    voters.map((juror) =>
+      deps.publicClient.readContract({
+        address: JurorCourt.address,
+        abi: JurorCourt.abi,
+        functionName: "ballotOf",
+        args: [disputeId, round, juror],
+      })
+    )
+  )) as Hex[];
+
+  // (b) Memoized browser `/web` instance (not the e2e `/node` SDK). `publicDecrypt`
+  // returns the KMS-signed cleartext tally + proof — no wallet signature.
+  const instance = await getFhevmInstance({
+    network: rpcUrlsFor(deps.chainId)[0],
+    chainId: deps.chainId,
+  });
+  const { abiEncodedClearValues, decryptionProof } = await instance.publicDecrypt(handles);
+
+  const finalizeHash = await deps.walletClient.writeContract({
+    address: JurorCourt.address,
+    abi: JurorCourt.abi,
+    functionName: "finalize",
+    args: [disputeId, abiEncodedClearValues, decryptionProof],
+    account: deps.walletAddr,
+    chain: deps.walletChain,
+  });
+  const receipt = await deps.publicClient.waitForTransactionReceipt({ hash: finalizeHash });
+  const [executed] = parseEventLogs({
+    abi: JurorCourt.abi,
+    logs: receipt.logs,
+    eventName: "RulingExecuted",
+  });
+  return {
+    ruling: executed ? Number((executed.args as { ruling: number | bigint }).ruling) : null,
+    round,
+  };
+}
