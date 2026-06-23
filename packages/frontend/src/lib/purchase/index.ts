@@ -59,6 +59,7 @@ export {
   canSubmitEvidence,
   appealValueFor,
   disputeOutcomeLabel,
+  isResolvedDispute,
   friendlyDisputeError,
 } from "./dispute";
 export type {

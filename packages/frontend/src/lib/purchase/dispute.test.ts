@@ -14,6 +14,7 @@ import {
   disputeOutcomeLabel,
   encodeAppealCall,
   friendlyDisputeError,
+  isResolvedDispute,
   readDisputeEvidence,
   type AvailableActionInput,
 } from "./dispute";
@@ -263,6 +264,26 @@ describe("disputeOutcomeLabel", () => {
       /you won/i
     );
     expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, true, false)).toMatch(/50\/50/);
+  });
+});
+
+describe("isResolvedDispute", () => {
+  it("is true only for the two terminal dispute statuses", () => {
+    expect(isResolvedDispute(ESCROW_STATUS.DisputeEndedBuyerWon)).toBe(true);
+    expect(isResolvedDispute(ESCROW_STATUS.DisputeEndedPublisherWon)).toBe(true);
+  });
+
+  it("is false for active / pre-terminal statuses (the live-dispute path owns those)", () => {
+    for (const status of [
+      ESCROW_STATUS.AwaitingBuyerDecision,
+      ESCROW_STATUS.Reviewed,
+      ESCROW_STATUS.ChallengePeriodEnded,
+      ESCROW_STATUS.InDispute,
+      ESCROW_STATUS.AwaitingRetrial,
+      ESCROW_STATUS.AwaitingFinalization,
+    ]) {
+      expect(isResolvedDispute(status)).toBe(false);
+    }
   });
 });
 

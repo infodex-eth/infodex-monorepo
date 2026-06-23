@@ -813,6 +813,18 @@ export function disputeOutcomeLabel(
   return null;
 }
 
+/** True for the two terminal dispute statuses (`DisputeEndedBuyerWon` /
+ *  `DisputeEndedPublisherWon`) — the escrows whose dispute has settled, so the
+ *  outcome + round/evidence history (`disputeOutcomeLabel` + `CourtProgress`)
+ *  is final. Drives the resolved-dispute branch on both account surfaces (M24.4):
+ *  the live-dispute path (`availableAction`) handles every non-terminal status. */
+export function isResolvedDispute(status: number): boolean {
+  return (
+    status === ESCROW_STATUS.DisputeEndedBuyerWon ||
+    status === ESCROW_STATUS.DisputeEndedPublisherWon
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Error mapping.
 // ---------------------------------------------------------------------------
