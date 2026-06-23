@@ -12,7 +12,10 @@ export default function ListingsPage() {
     loading,
     hasMore,
     loadMore,
+    total,
   } = useListings();
+
+  const loadedCount = listings[1].length;
 
   return (
     <div>
@@ -24,13 +27,23 @@ export default function ListingsPage() {
         publisherLockedStakeWei={publisherLockedStakeWei}
         ratings={ratings}
       />
-      {/* Linked-list pagination (M24.5): "Load more" appends the next page until
-          a short page proves the walk hit the end sentinel. No numbered pages. */}
-      {hasMore && (
-        <div class="mt-4 flex justify-center">
-          <BusyButton busy={loading} onClick={() => loadMore()} class="btn-neutral">
-            Load more
-          </BusyButton>
+      {/* Linked-list pagination (M24.5 + M24.7): "showing X of Y" (Y =
+          sentinelLength(0), the unsold count; absent → just "showing X") above
+          the "Load more" button, which appends the next page until a short page
+          proves the walk hit the end sentinel. No numbered pages. */}
+      {(loadedCount > 0 || hasMore) && (
+        <div class="mt-4 flex flex-col items-center gap-2">
+          {loadedCount > 0 && (
+            <p class="text-sm text-base-content/60 m-0">
+              Showing {loadedCount}
+              {total !== null ? ` of ${total}` : ""}
+            </p>
+          )}
+          {hasMore && (
+            <BusyButton busy={loading} onClick={() => loadMore()} class="btn-neutral">
+              Load more
+            </BusyButton>
+          )}
         </div>
       )}
     </div>

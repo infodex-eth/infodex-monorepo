@@ -78,6 +78,34 @@ export async function fetchListingsPage(
   return { objs, idxs, nextCursor };
 }
 
+/**
+ * Read the `sentinelLength` count (M24.6 S3) for a sentinel list — the "Y" of
+ * the "showing X of Y" feed total. `listId` is the `uint8` sentinel axis (0 =
+ * unsold, 1 = sold, 2 = delisted, 3 = under-staked), which COINCIDES with the
+ * sentinel-head node value at 0–3 (NOT with the roaming `LISTING_NODE_OFFSET`
+ * resume cursor — `listId >= 4` reverts `SentinelIdxOOB`). Returns `null` on ANY
+ * failure: the getter is absent on older deploys and the total is a pure nicety
+ * (the short-page sentinel-stop remains the only walk terminator — audit note
+ * #7), so the page degrades to "showing X" rather than erroring. Pure (no React)
+ * so the hook composes it and the test drives it (mirrors `fetchListingsPage`).
+ */
+export async function fetchSentinelLength(
+  client: ListingsReader,
+  listId: bigint
+): Promise<number | null> {
+  try {
+    const len = (await client.readContract({
+      address: FHEListingsGate.address,
+      abi: FHEListingsGate.abi,
+      functionName: "sentinelLength",
+      args: [Number(listId)],
+    })) as bigint;
+    return Number(len);
+  } catch {
+    return null;
+  }
+}
+
 export interface ListingsFeed {
   /** `[listingObjs, listingIdxs]` accumulated across the loaded pages (sentinel
    *  0 = unsold). `[[], []]` until the first page resolves. */
@@ -103,6 +131,14 @@ export interface PaginatedListingsFeed extends ListingsFeed {
   /** Fetch + append the next page. No-op while a fetch is in flight or once
    *  `hasMore` is false. */
   loadMore: () => void;
+  /** The walked sentinel's on-chain listing count (`sentinelLength`; listId 0 =
+   *  unsold, the v1 feed) for "showing X of Y", or `null` when the count read
+   *  failed / the getter is absent (old deploy) → the page degrades to
+   *  "showing X". A NICETY: the walk's terminal condition stays the short-page
+   *  sentinel-stop, never this. Lives on `PaginatedListingsFeed` (not the shared
+   *  `ListingsFeed`) because the index-seeded `usePublisherListings` has no
+   *  global-sentinel total. */
+  total: number | null;
 }
 
 /**
@@ -131,6 +167,9 @@ export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): Pagina
   const [ratings, setRatings] = useState<ReadonlyMap<bigint, ListingRating>>(new Map());
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
+  // The walked sentinel's on-chain count for "showing X of Y" (M24.7). `null`
+  // until read (and on any failure — see `fetchSentinelLength`).
+  const [total, setTotal] = useState<number | null>(null);
 
   // Cursor + in-flight + generation live in refs so `loadMore` is a stable,
   // race-free callback (no stale-closure reads of cursor/loading). `cursor`
@@ -188,6 +227,24 @@ export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): Pagina
       if (genRef.current === gen) genRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, sentinelNode]);
+
+  // Read the walked sentinel's total once per feed reset (client/sentinel
+  // change) for "showing X of Y" (M24.7). Decoupled from the page walk: keyed on
+  // `[client, sentinelNode]` so it does NOT re-fire per appended page (unlike the
+  // trust multicall below), and a missing getter / read failure degrades to
+  // `null` (→ "showing X") via `fetchSentinelLength` rather than affecting the
+  // feed. The sentinel HEAD value (0–3) is the `sentinelLength` listId — for the
+  // v1 default (`UNSOLD_SENTINEL_NODE`) this is `sentinelLength(0)`.
+  useEffect(() => {
+    let cancelled = false;
+    setTotal(null);
+    fetchSentinelLength(client, sentinelNode).then((t) => {
+      if (!cancelled) setTotal(t);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [client, sentinelNode]);
 
   // Batch the trust display reads per listing through viem's multicall
@@ -277,5 +334,6 @@ export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): Pagina
     loading,
     hasMore,
     loadMore,
+    total,
   };
 }

@@ -14,6 +14,7 @@ import {
   LISTING_NODE_OFFSET,
   PAGE_SIZE,
   fetchListingsPage,
+  fetchSentinelLength,
   type GetListingsReturn,
   type ListingsPageResult,
 } from "./use-listings";
@@ -137,5 +138,34 @@ describe("PAGE_SIZE", () => {
   it("stays within the contract MAX_LISTINGS_IN_FETCH cap (20)", () => {
     expect(PAGE_SIZE).toBeGreaterThan(0);
     expect(PAGE_SIZE).toBeLessThanOrEqual(20);
+  });
+});
+
+describe("fetchSentinelLength — the showing-X-of-Y total (M24.7)", () => {
+  it("reads sentinelLength(listId) and returns it as a number", async () => {
+    const readContract = vi.fn(async (params: { functionName: string; args: readonly unknown[] }) => {
+      expect(params.functionName).toBe("sentinelLength");
+      expect(params.args).toEqual([0]); // listId 0 = unsold (passed as uint8 number)
+      return 42n;
+    });
+    const client = { readContract } as unknown as Pick<PublicClient, "readContract">;
+    expect(await fetchSentinelLength(client, 0n)).toBe(42);
+  });
+
+  it("degrades to null when the getter is absent / the read fails", async () => {
+    const readContract = vi.fn(async () => {
+      throw new Error('execution reverted: sentinelLength returned no data ("0x")');
+    });
+    const client = { readContract } as unknown as Pick<PublicClient, "readContract">;
+    expect(await fetchSentinelLength(client, 0n)).toBeNull();
+  });
+
+  it("threads the sentinel listId through (e.g. 3 = under-staked)", async () => {
+    const readContract = vi.fn(async (params: { args: readonly unknown[] }) => {
+      expect(params.args).toEqual([3]);
+      return 7n;
+    });
+    const client = { readContract } as unknown as Pick<PublicClient, "readContract">;
+    expect(await fetchSentinelLength(client, 3n)).toBe(7);
   });
 });
