@@ -1,107 +1,73 @@
-# FHEVM Hardhat Template
+# InfoDEX — contracts
 
-A Hardhat-based template for developing Fully Homomorphic Encryption (FHE)
-enabled Solidity smart contracts using the FHEVM protocol by Zama.
+The Hardhat **FHEVM** Solidity project behind InfoDEX, a privacy-preserving
+information marketplace. Listing content keys are sealed with Fully Homomorphic
+Encryption (Zama's FHEVM); buyers purchase into per-copy escrow; and a fast-lane
+arbitration court resolves disputes on-chain — no operator ever holds the
+plaintext.
 
-## Quick Start
+Part of the [InfoDEX monorepo](../../README.md); the SPA that consumes these
+contracts lives in [`../frontend`](../frontend).
 
-For detailed instructions see:
-[FHEVM Hardhat Quick Start Tutorial](https://docs.zama.ai/protocol/solidity-guides/getting-started/quick-start-tutorial)
+## Contracts
+
+- `FHEListingsGate` — the marketplace gate: encrypted listings, per-copy escrow,
+  per-listing stake binding, settlement.
+- `EscrowLib` / `DoublyLinkedListingsLib` — externalized (delegatecall-linked)
+  libraries for the escrow ledger and the listing linked-lists.
+- `JurorCourt` — the v1 fast-lane arbitration court (`{admin, ai1, ai2}` voter
+  set, 2-of-3 quorum, permissionless public-decryption finalization).
+- `BurnerRegistry` / `BurnerProxy` / `BurnerProxyFactory` — the burner-identity
+  stack; publish/vote writes route through a registered `BurnerProxy`.
+
+## Quick start
 
 ### Prerequisites
 
-- **Node.js**: Version 20 or higher
-- **npm or yarn/pnpm**: Package manager
+- **Node.js** ≥ 20 and **pnpm** (the workspace package manager).
+- Hardhat vars for live networks:
 
-### Installation
+  ```bash
+  npx hardhat vars set MNEMONIC
+  npx hardhat vars set INFURA_API_KEY
+  # optional, for Etherscan contract verification:
+  npx hardhat vars set ETHERSCAN_API_KEY
+  ```
 
-1. **Install dependencies**
+### Compile & test
 
-   ```bash
-   npm install
-   ```
-
-2. **Set up environment variables**
-
-   ```bash
-   npx hardhat vars set MNEMONIC
-
-   # Set your Infura API key for network access
-   npx hardhat vars set INFURA_API_KEY
-
-   # Optional: Set Etherscan API key for contract verification
-   npx hardhat vars set ETHERSCAN_API_KEY
-   ```
-
-3. **Compile and test**
-
-   ```bash
-   npm run compile
-   npm run test
-   ```
-
-4. **Deploy to local network**
-
-   ```bash
-   # Start a local FHEVM-ready node
-   npx hardhat node
-   # Deploy to local network
-   npx hardhat deploy --network localhost
-   ```
-
-5. **Deploy to Sepolia Testnet**
-
-   ```bash
-   # Deploy to Sepolia
-   npx hardhat deploy --network sepolia
-   # Verify contract on Etherscan
-   npx hardhat verify --network sepolia <CONTRACT_ADDRESS>
-   ```
-
-6. **Test on Sepolia Testnet**
-
-   ```bash
-   # Once deployed, you can run a simple test on Sepolia.
-   npx hardhat test --network sepolia
-   ```
-
-## 📁 Project Structure
-
-```
-fhevm-hardhat-template/
-├── contracts/           # Smart contract source files
-├── deploy/              # Deployment scripts
-├── tasks/               # Hardhat custom tasks
-├── test/                # Test files
-├── hardhat.config.ts    # Hardhat configuration
-└── package.json         # Dependencies and scripts
+```bash
+pnpm compile        # compile (runs TypeChain after)
+pnpm test           # run the full test suite
+pnpm coverage       # coverage report
+pnpm lint           # solhint + eslint + prettier
 ```
 
-## 📜 Available Scripts
+### Deploy & export ABIs
 
-| Script             | Description              |
-| ------------------ | ------------------------ |
-| `npm run compile`  | Compile all contracts    |
-| `npm run test`     | Run all tests            |
-| `npm run coverage` | Generate coverage report |
-| `npm run lint`     | Run linting checks       |
-| `npm run clean`    | Clean build artifacts    |
+The frontend consumes the committed `../frontend/src/contracts.{json,ts}`. After
+any deploy, regenerate them with the matching `export:*` script — the ABIs only
+refresh via a **deploy + export** cycle (see the deploy discipline in the root
+and per-package `internal-docs.md`).
 
-## 📚 Documentation
+```bash
+# Local: start a node in one terminal, deploy + export in another.
+pnpm chain
+pnpm deploy:localhost && pnpm export:local
 
-- [FHEVM Documentation](https://docs.zama.ai/fhevm)
-- [FHEVM Hardhat Setup Guide](https://docs.zama.ai/protocol/solidity-guides/getting-started/setup)
-- [FHEVM Testing Guide](https://docs.zama.ai/protocol/solidity-guides/development-guide/hardhat/write_test)
-- [FHEVM Hardhat Plugin](https://docs.zama.ai/protocol/solidity-guides/development-guide/hardhat)
+# Sepolia (the only network that exercises FHE + Turbo end-to-end):
+pnpm deploy:sepolia && pnpm export:sepolia
+pnpm verify:sepolia <CONTRACT_ADDRESS>   # optional Etherscan verification
+```
 
-## 📄 License
+## Hardhat tasks
 
-This project is licensed under the BSD-3-Clause-Clear License. See the
-[LICENSE](LICENSE) file for details.
+Contract interaction is done through Hardhat tasks in `tasks/` (never `scripts/`).
+Run `npx hardhat --help` for the full list; common ones are `task:probe-wallet`,
+`task:seed-listings`, `task:court-onboard`, `task:seed-dispute`, and
+`task:arbitrate`. See [`internal-docs.md`](internal-docs.md) for task conventions, Solidity
+style, the FHEVM testing patterns, and the outstanding architecture-debt list.
 
-## 🆘 Support
+## License
 
-- **GitHub Issues**:
-  [Report bugs or request features](https://github.com/zama-ai/fhevm/issues)
-- **Documentation**: [FHEVM Docs](https://docs.zama.ai)
-- **Community**: [Zama Discord](https://discord.gg/zama)
+BSD-3-Clause-Clear (Zama/FHEVM-compatible). See [LICENSE](LICENSE).

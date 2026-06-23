@@ -1,24 +1,26 @@
 {
-  "name": "fhevm-hardhat-template",
-  "description": "Hardhat-based template for developing FHEVM Solidity smart contracts",
+  "name": "infodex-contracts",
+  "description": "InfoDEX — Hardhat FHEVM Solidity contracts (encrypted listings marketplace + arbitration court)",
   "version": "0.4.1",
   "engines": {
     "node": ">=20",
     "npm": ">=7.0.0"
   },
   "license": "BSD-3-Clause-Clear",
-  "homepage": "https://github.com/zama-ai/fhevm-hardhat-template/README.md",
+  "homepage": "https://github.com/infodex-eth/infodex-monorepo/tree/main/packages/contracts#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zama-ai/fhevm-hardhat-template.git"
+    "url": "git+https://github.com/infodex-eth/infodex-monorepo.git",
+    "directory": "packages/contracts"
   },
   "keywords": [
+    "infodex",
     "fhevm",
     "zama",
     "eth",
     "ethereum",
     "dapps",
-    "wallet",
+    "marketplace",
     "web3",
     "typescript",
     "hardhat"
