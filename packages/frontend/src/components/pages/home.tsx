@@ -30,11 +30,11 @@ export default function HomePage() {
           court arbitrates disputes — no central platform holds your keys or your funds.
         </p>
         <div class="flex flex-wrap gap-2">
-          <Link href="/publish" class="btn btn-primary">
-            Publish a listing
-          </Link>
           <Link href="/listings" class="btn btn-neutral">
             Browse listings
+          </Link>
+          <Link href="/publish" class="btn btn-primary">
+            Publish a listing
           </Link>
         </div>
       </section>
