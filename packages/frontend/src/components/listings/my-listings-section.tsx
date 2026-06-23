@@ -69,12 +69,14 @@ import { BusyButton, Card, uploadPhaseLabel } from "@/components/ui";
 import {
   ESCROW_STATUS,
   findListingEscrows,
+  isResolvedDispute,
   type ListingEscrow,
 } from "@/lib/purchase";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { DisputeRowActions } from "../court/dispute-row-actions";
+import { DisputeHistory } from "../court/dispute-history";
 import { PrivateFilePicker } from "../publish/private-file-picker";
 import { DeriveBurnerButton } from "../wallet/derive-burner-button";
 import { FundingSplit } from "../wallet/funding-split";
@@ -555,9 +557,13 @@ function OwnedListingRow({
           <div class="modal-backdrop" onClick={() => setDelistConfirmOpen(false)} />
         </div>
       )}
-      {/* Only listings with a live (unsettled) escrow can carry an active
-          dispute, so the bounded CopyPurchased scan is skipped otherwise. */}
-      {listing.liveEscrowCount > 0 && (
+      {/* Scan a listing's escrows when it has a live (unsettled) escrow — an
+          ACTIVE dispute — OR it is Sold (status 1): a single-copy-sold /
+          sold-out listing whose only dispute has terminally RESOLVED has
+          `liveEscrowCount` back to 0, but the publisher still needs its
+          outcome + history (M24.4). Other statuses (Active with no live escrow,
+          Delisted) have nothing to surface, so the scan stays skipped. */}
+      {(listing.liveEscrowCount > 0 || Number(listing.status) === 1) && (
         <ListingDisputes listingIdx={listingIdx} listing={listing} refreshNonce={refreshNonce} />
       )}
     </Card>
@@ -570,26 +576,33 @@ interface ListingDisputesProps {
   readonly refreshNonce: number;
 }
 
-/** The publisher dispute surface for one listing (M22.7.4). Enumerates the
- *  listing's escrows via the bounded `CopyPurchased` scan (`findListingEscrows`
- *  — there is no per-listing escrow getter), keeps the ones with an active
- *  dispute, and mounts the role-aware `DisputeRowActions` for each. Self-gates on
- *  Sepolia (`fheWritesEnabled`) — disputes can't be raised or acted on elsewhere
- *  — and renders nothing when the listing has no active dispute. The
- *  `DisputeRowActions` each derive `isSeller` and offer only the seller-permitted
- *  actions (evidence wallet-direct; appeal on a BuyerWins majority). */
+/** The publisher dispute surface for one listing (M22.7.4; partitioned in M24.4).
+ *  Enumerates the listing's escrows via the bounded `CopyPurchased` scan
+ *  (`findListingEscrows` — there is no per-listing escrow getter) and partitions
+ *  them: ACTIVE disputes (+ lapsed buyer-decision windows) mount the role-aware
+ *  `DisputeRowActions`; RESOLVED disputes (terminal `DisputeEnded*`) mount the
+ *  read-only `DisputeHistory` (outcome line + lazy round/evidence history) under a
+ *  "Resolved disputes" sub-heading — so a sold listing's settled dispute survives
+ *  `liveEscrowCount → 0`. Self-gates on Sepolia (`fheWritesEnabled`) — disputes
+ *  can't be raised or acted on elsewhere — and renders nothing when the listing
+ *  has neither. The `DisputeRowActions` each derive `isSeller` and offer only the
+ *  seller-permitted actions (evidence wallet-direct; appeal on a BuyerWins
+ *  majority). */
 function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesProps) {
   const { chain } = useChain();
   const publicClient = useViem();
   const features = featuresFor(chain.id);
   const now = useNow();
 
-  const [escrows, setEscrows] = useState<readonly ListingEscrow[]>([]);
+  const [groups, setGroups] = useState<{
+    active: readonly ListingEscrow[];
+    resolved: readonly ListingEscrow[];
+  }>({ active: [], resolved: [] });
   const [error, setError] = useState(false);
 
   useEffect(() => {
     if (!features.fheWritesEnabled) {
-      setEscrows([]);
+      setGroups({ active: [], resolved: [] });
       return;
     }
     let cancelled = false;
@@ -598,23 +611,26 @@ function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesP
       try {
         const found = await findListingEscrows(listingIdx, { publicClient, chainId: chain.id });
         if (!cancelled) {
-          // Keep escrows the publisher can act on: a LIVE dispute, plus (M24.2/M1)
-          // a lapsed buyer-decision window with no dispute raised — the publisher
-          // can then claim the escrowed payment (`claimPassedDeadline`). Computed
-          // at fetch time (not the ticking `now`) so the filter doesn't re-run
-          // every second; a freshly-lapsed escrow enters the set on the next
+          // Partition the listing's escrows. ACTIVE = ones the publisher can act
+          // on: a LIVE dispute, plus (M24.2/M1) a lapsed buyer-decision window with
+          // no dispute raised → the publisher can claim the escrowed payment
+          // (`claimPassedDeadline`). RESOLVED (M24.4) = terminal `DisputeEnded*` —
+          // read-only outcome + history, which survive `liveEscrowCount → 0` on a
+          // sold listing. Other statuses (Reviewed, never-lapsed) are dropped.
+          // Partition at fetch time (not the ticking `now`) so it doesn't re-run
+          // every second; a freshly-lapsed escrow enters the active set on the next
           // Refresh, matching the existing manual-refresh model.
           const nowSec = Math.floor(Date.now() / 1000);
-          setEscrows(
-            found.filter((e) => {
-              const status = Number(e.escrow.status);
-              if (DISPUTE_ACTIVE_STATUSES.has(status)) return true;
-              return (
-                status === ESCROW_STATUS.AwaitingBuyerDecision &&
-                Number(e.escrow.disputeDeadline) <= nowSec
-              );
-            })
-          );
+          const active = found.filter((e) => {
+            const status = Number(e.escrow.status);
+            if (DISPUTE_ACTIVE_STATUSES.has(status)) return true;
+            return (
+              status === ESCROW_STATUS.AwaitingBuyerDecision &&
+              Number(e.escrow.disputeDeadline) <= nowSec
+            );
+          });
+          const resolved = found.filter((e) => isResolvedDispute(Number(e.escrow.status)));
+          setGroups({ active, resolved });
         }
       } catch (err) {
         console.error("ListingDisputes: read failed", err);
@@ -627,7 +643,7 @@ function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesP
   }, [listingIdx, publicClient, chain.id, features.fheWritesEnabled, refreshNonce]);
 
   if (!features.fheWritesEnabled) return null;
-  if (escrows.length === 0) {
+  if (groups.active.length === 0 && groups.resolved.length === 0) {
     return error ? (
       <p class="text-sm text-error m-0">Couldn't load dispute status for this listing.</p>
     ) : null;
@@ -635,20 +651,38 @@ function ListingDisputes({ listingIdx, listing, refreshNonce }: ListingDisputesP
 
   return (
     <div class="border-t border-base-content/15 pt-2 mt-1 flex flex-col gap-2">
-      <h6 class="m-0 text-sm font-semibold">Disputes on this listing ({escrows.length})</h6>
-      <p class="text-sm text-base-content/60 m-0">
-        Submitting evidence is a direct wallet action; appealing a buyer-win verdict routes through
-        your burner proxy — keep the burner funded.
-      </p>
-      <FundingSplit />
-      {escrows.map((e) => (
-        <DisputeRowActions
-          key={e.escrowId.toString()}
-          row={{ listingIdx, escrowId: e.escrowId, escrow: e.escrow, listing }}
-          now={now}
-          refreshNonce={refreshNonce}
-        />
-      ))}
+      {groups.active.length > 0 && (
+        <>
+          <h6 class="m-0 text-sm font-semibold">Disputes on this listing ({groups.active.length})</h6>
+          <p class="text-sm text-base-content/60 m-0">
+            Submitting evidence is a direct wallet action; appealing a buyer-win verdict routes
+            through your burner proxy — keep the burner funded.
+          </p>
+          <FundingSplit />
+          {groups.active.map((e) => (
+            <DisputeRowActions
+              key={e.escrowId.toString()}
+              row={{ listingIdx, escrowId: e.escrowId, escrow: e.escrow, listing }}
+              now={now}
+              refreshNonce={refreshNonce}
+            />
+          ))}
+        </>
+      )}
+      {groups.resolved.length > 0 && (
+        <>
+          <h6 class="m-0 text-sm font-semibold">Resolved disputes ({groups.resolved.length})</h6>
+          {groups.resolved.map((e) => (
+            <DisputeHistory
+              key={e.escrowId.toString()}
+              escrowId={e.escrowId}
+              status={Number(e.escrow.status)}
+              isBuyer={false}
+              now={now}
+            />
+          ))}
+        </>
+      )}
     </div>
   );
 }

@@ -23,10 +23,12 @@ import {
   ESCROW_STATUS,
   escrowStatusLabel,
   findMyPurchases,
+  isResolvedDispute,
   type MyPurchaseRow,
 } from "@/lib/purchase";
 
 import { DisputeRowActions } from "../court/dispute-row-actions";
+import { DisputeHistory } from "../court/dispute-history";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
@@ -233,6 +235,11 @@ function PurchasedRow({
     status === ESCROW_STATUS.AwaitingRetrial ||
     status === ESCROW_STATUS.AwaitingFinalization;
   const showDispute = (awaitingDecision && windowOpen) || disputeActive;
+  // A settled dispute (DisputeEnded*) keeps its outcome + round/evidence history
+  // visible — mutually exclusive with the active path above. Lazy: the collapsed
+  // outcome line is status-only; the per-row court read fires only on expand, so
+  // a long purchase history with many resolved disputes stays scalable (M24.4).
+  const resolved = isResolvedDispute(status);
 
   return (
     <Card
@@ -284,6 +291,10 @@ function PurchasedRow({
       )}
 
       {showDispute && <DisputeRowActions row={row} now={now} refreshNonce={refreshNonce} />}
+
+      {resolved && (
+        <DisputeHistory escrowId={row.escrowId} status={status} isBuyer now={now} />
+      )}
     </Card>
   );
 }
