@@ -1,23 +1,86 @@
-// Shared unsold-listings feed read (M23.7). The `getListings(0n, 10, false)`
-// getter + the per-listing trust/reserved/locked/rating `multicall` were
-// duplicated between `ListingsPage` and the new home-page preview; per
-// design-rules "components over copies" (extract on the second occurrence) the
-// read block lives here and both pages consume the hook.
+// Shared unsold-listings feed read (M23.7). The `getListings` page walk + the
+// per-listing trust/reserved/locked/rating `multicall` were duplicated between
+// `ListingsPage` and the home-page preview; per design-rules "components over
+// copies" (extract on the second occurrence) the read block lives here and both
+// pages consume the hook.
 //
-// M21 bounded-reads invariant: the on-chain getter + one bounded `multicall`
-// only — never an unbounded `getLogs`.
+// M24.5 (S1): the read is now a CURSOR-PAGINATED walk over the doubly-linked
+// listings, not a single capped page. `/listings` used to read one
+// `getListings(0n, 10, false)`, so the 11th+ unsold listing was unreachable and
+// most inventory was invisible. `loadMore()` now fetches the next
+// `getListings(cursorNode, PAGE_SIZE, false)` page and APPENDS it; a short page
+// (`idxs.length < PAGE_SIZE`) proves the walk reached a sentinel = end of list
+// (`hasMore = false`). The starting sentinel is a parameter, so the same walk
+// serves sentinel 0 (unsold, the only v1 feed) and the future sentinel 3
+// (under-staked) — no under-staked toggle UI ships in v1. Because it is a linked
+// list this is load-more / accumulate, NOT random-access numbered pages.
+//
+// M21 bounded-reads invariant: every page is the capped on-chain getter + one
+// bounded `multicall` — never an unbounded `getLogs`.
 
-import { useEffect, useState } from "preact/hooks";
-import type { ReadContractReturnType } from "viem";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import type { PublicClient, ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
 import { useViem } from "@/components/providers/viem-provider";
 
 export type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
 
+/** Sentinel nodes occupy node idxs 0–3; a listing `li` lives at node `li + 4`.
+ *  So the resume cursor after a page is its last `listingIdx + LISTING_NODE_OFFSET`
+ *  (see `getListings` in `FHEListingsGate.sol` — the walk reads `node.next`, so a
+ *  start node is EXCLUSIVE and the cursor never re-fetches the prior tail). */
+export const LISTING_NODE_OFFSET = 4n;
+/** Sentinel node for the unsold-listings list (the only feed surfaced in v1). */
+export const UNSOLD_SENTINEL_NODE = 0n;
+/** Listings fetched per page. Must stay ≤ the contract `MAX_LISTINGS_IN_FETCH`
+ *  (20) cap or `getListings` reverts `CantFetchMoreListingsThan`. */
+export const PAGE_SIZE = 20;
+
+/** One page of the sentinel-rooted `getListings` walk plus its resume state. */
+export interface ListingsPageResult {
+  /** This page's listing structs (parallel to `idxs`). */
+  readonly objs: GetListingsReturn[0];
+  /** Each obj's canonical `listingIdx` (parallel to `objs`). */
+  readonly idxs: GetListingsReturn[1];
+  /** Node to pass as the next `getListings` start (`lastIdx + 4`), or `null`
+   *  when this page was short → the walk reached a sentinel (end of list). */
+  readonly nextCursor: bigint | null;
+}
+
+/** Just the read seam, so the page walk is unit-testable with a plain mock
+ *  (mirrors `log-scan.ts`'s `Pick<PublicClient, …>` seam + `purchases.test.ts`). */
+type ListingsReader = Pick<PublicClient, "readContract">;
+
+/**
+ * Fetch one capped `getListings(cursorNode, pageSize, false)` page and derive the
+ * resume cursor. The walk is EXCLUSIVE of `cursorNode` (the getter reads
+ * `node.next` first), so passing the prior page's `nextCursor` resumes with no
+ * duplication. A short page (`idxs.length < pageSize`) means the traversal hit a
+ * sentinel → `nextCursor = null`. `cursorNode` is the starting sentinel on the
+ * first call (0 unsold / 3 under-staked) and the prior page's `nextCursor`
+ * thereafter. Pure (no React) so the hook composes it and the test drives it.
+ */
+export async function fetchListingsPage(
+  client: ListingsReader,
+  cursorNode: bigint,
+  pageSize: number
+): Promise<ListingsPageResult> {
+  const [objs, idxs] = (await client.readContract({
+    address: FHEListingsGate.address,
+    abi: FHEListingsGate.abi,
+    functionName: "getListings",
+    args: [cursorNode, pageSize, false],
+  })) as GetListingsReturn;
+  // A full page might have more behind it; a short page reached a sentinel.
+  const nextCursor =
+    idxs.length < pageSize ? null : idxs[idxs.length - 1] + LISTING_NODE_OFFSET;
+  return { objs, idxs, nextCursor };
+}
+
 export interface ListingsFeed {
-  /** `[listingObjs, listingIdxs]` from `getListings(0n, 10, false)` (sentinel 0
-   *  = unsold). `[[], []]` until the first read resolves. */
+  /** `[listingObjs, listingIdxs]` accumulated across the loaded pages (sentinel
+   *  0 = unsold). `[[], []]` until the first page resolves. */
   listings: GetListingsReturn;
   /** Per-listing trust value in basis points (0–10000), keyed by `listingIdx`. */
   trustValuesBps: ReadonlyMap<bigint, number>;
@@ -29,12 +92,29 @@ export interface ListingsFeed {
   ratings: ReadonlyMap<bigint, ListingRating>;
 }
 
+/** `useListings` adds cursor-pagination controls on top of the shared feed.
+ *  They live here, NOT on `ListingsFeed`, because `usePublisherListings` extends
+ *  `ListingsFeed` differently (index-seeded, no cursor). */
+export interface PaginatedListingsFeed extends ListingsFeed {
+  /** True while a page fetch (initial load or `loadMore`) is in flight. */
+  loading: boolean;
+  /** True until a short page proves the walk reached the end sentinel. */
+  hasMore: boolean;
+  /** Fetch + append the next page. No-op while a fetch is in flight or once
+   *  `hasMore` is false. */
+  loadMore: () => void;
+}
+
 /**
- * Reads the unsold-listings feed and the per-listing trust-display aggregates in
- * one bounded round-trip. Shared by `ListingsPage` (full grid) and `HomePage`
- * (sliced preview) so the read pattern is single-sourced.
+ * Reads the unsold-listings feed (cursor-paginated) and the per-listing
+ * trust-display aggregates in bounded round-trips. Shared by `ListingsPage` (full
+ * grid + "Load more") and `HomePage` (sliced preview, never paginates) so the
+ * read pattern is single-sourced.
+ *
+ * `sentinelNode` parameterizes the linked-list head: `0` (unsold) is the v1
+ * default; `3` (under-staked) is wired through but has no UI yet.
  */
-export function useListings(): ListingsFeed {
+export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): PaginatedListingsFeed {
   const client = useViem();
 
   const [listings, setListings] = useState<GetListingsReturn>([[], []]);
@@ -49,36 +129,78 @@ export function useListings(): ListingsFeed {
   // Per-listing average-rating aggregate (`getListingRating(idx) → (sum, count)`),
   // keyed by `listingIdx` like the others. A soft signal rendered on the card.
   const [ratings, setRatings] = useState<ReadonlyMap<bigint, ListingRating>>(new Map());
+  const [loading, setLoading] = useState(true);
+  const [hasMore, setHasMore] = useState(true);
 
-  // Read the feed when the component mounts or the client changes.
-  useEffect(() => {
-    async function readContract() {
-      try {
-        // TODO (post-v1): under-staked surface — read sentinel 3 via
-        // `getListings(3n, 10, false)` and surface a UI toggle.
-        const listings_ = await client.readContract({
-          address: FHEListingsGate.address,
-          abi: FHEListingsGate.abi,
-          functionName: "getListings",
-          args: [0n, 10, false],
-        });
-        setListings(listings_);
-      } catch (err) {
-        console.error("Error reading contract:", err);
+  // Cursor + in-flight + generation live in refs so `loadMore` is a stable,
+  // race-free callback (no stale-closure reads of cursor/loading). `cursor`
+  // starts at the sentinel node and advances to `lastIdx + 4`; `null` once a
+  // short page proves the walk reached a sentinel (end of list). `gen` is bumped
+  // on every reset (client/sentinel change or unmount) so a page still in flight
+  // across a reset can't append stale rows or advance the wrong cursor.
+  const cursorRef = useRef<bigint | null>(sentinelNode);
+  const inFlightRef = useRef(false);
+  const genRef = useRef(0);
+
+  const loadMore = useCallback(async () => {
+    if (inFlightRef.current) return;
+    const cursor = cursorRef.current;
+    if (cursor === null) return; // walk already reached the end sentinel
+    const gen = genRef.current;
+    inFlightRef.current = true;
+    setLoading(true);
+    try {
+      const page = await fetchListingsPage(client, cursor, PAGE_SIZE);
+      if (gen !== genRef.current) return; // superseded by a reset — drop the page
+      cursorRef.current = page.nextCursor;
+      setHasMore(page.nextCursor !== null);
+      if (page.idxs.length > 0) {
+        // Merge appended pages INTO `listings` state (not a side array) so the
+        // multicall effect below re-fires and resolves badges for every new row.
+        setListings((prev) => [
+          [...prev[0], ...page.objs],
+          [...prev[1], ...page.idxs],
+        ] as GetListingsReturn);
+      }
+    } catch (err) {
+      console.error("Error reading listings page:", err);
+    } finally {
+      if (gen === genRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
       }
     }
-
-    readContract();
   }, [client]);
 
+  // Reset + load the first page on mount and whenever the client (chain) or
+  // starting sentinel changes. Bumping `gen` invalidates any page in flight.
+  useEffect(() => {
+    genRef.current += 1;
+    const gen = genRef.current;
+    cursorRef.current = sentinelNode;
+    inFlightRef.current = false;
+    setListings([[], []]);
+    setHasMore(true);
+    loadMore();
+    return () => {
+      // Invalidate an in-flight page on unmount / before the next reset so it
+      // can't setState late.
+      if (genRef.current === gen) genRef.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, sentinelNode]);
+
   // Batch the trust display reads per listing through viem's multicall
-  // (publicClient has `batch.multicall = true`). One bounded round-trip per page
-  // load (M21 invariant — no `getLogs`): `getTrustValue(idx)`,
+  // (publicClient has `batch.multicall = true`). One bounded round-trip per
+  // `listings` change (M21 invariant — no `getLogs`): `getTrustValue(idx)`,
   // `reservedStakeWei(idx)`, `publisherLockedStakeWei(publisher)`, and the M23.9
   // soft signal `getListingRating(idx)` join the same call (4 entries per
-  // listing, decoded with stride 4). Results drop into Maps keyed by listingIdx;
-  // a per-call failure just leaves that key unset so the card degrades to its
-  // loading placeholder.
+  // listing, decoded with stride 4). Keyed on `[client, listings]`, so each
+  // appended page (M24.5 `loadMore`) re-fires this and recomputes the Maps over
+  // the full accumulated set — every appended row resolves its badges (a per-page
+  // multicall + Map merge is an allowed optimization; the recompute is acceptable
+  // for launch). Results drop into Maps keyed by listingIdx; a per-call failure
+  // just leaves that key unset so the card degrades to its loading placeholder.
   useEffect(() => {
     const objs = listings[0];
     const idxs = listings[1];
@@ -146,5 +268,14 @@ export function useListings(): ListingsFeed {
     readTrustValues();
   }, [client, listings]);
 
-  return { listings, trustValuesBps, reservedStakeWei, publisherLockedStakeWei, ratings };
+  return {
+    listings,
+    trustValuesBps,
+    reservedStakeWei,
+    publisherLockedStakeWei,
+    ratings,
+    loading,
+    hasMore,
+    loadMore,
+  };
 }
