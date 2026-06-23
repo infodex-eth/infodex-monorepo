@@ -93,12 +93,13 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
     /// @notice Registry resolving a burner EOA to the wallet that authorised
     ///         it. M4: `castVote` consults this to identify the underlying
-    ///         juror wallet behind a calling `BurnerProxy`. The full juror
-    ///         pool (token-based, drafted by stake) is still §5 outstanding
-    ///         work — until that lands, the resolved wallet is required to
-    ///         equal `admin`, which preserves the current admin-only
-    ///         invariant while making the contract coherent with the
-    ///         burner-routed publish/vote flow.
+    ///         juror wallet behind a calling `BurnerProxy`. SR4: the resolved
+    ///         wallet must be one of the v1 fast-lane voter set
+    ///         `{admin, ai1, ai2}` — `castVote` accepts any of the three
+    ///         (a 2-of-3 quorum; see its comment block and the
+    ///         `NotAuthorizedVoter` gate), with `ai1`/`ai2` wired one-shot by
+    ///         `setAIVoters`. The full juror pool (token-based, drafted by
+    ///         stake) replaces this gate as §5 outstanding work (M19+).
     BurnerRegistry public burnerRegistry;
 
     // --- Errors ---
