@@ -84,7 +84,7 @@ function getNodeFromListingIdx(struct DoublyLinkedListingsLib.List self, uint64 
 ### initialize
 
 ```solidity
-function initialize(struct DoublyLinkedListingsLib.List self) internal
+function initialize(struct DoublyLinkedListingsLib.List self) public
 ```
 
 Initializes the linked list. Must be called before appending/removing.
@@ -92,7 +92,7 @@ Initializes the linked list. Must be called before appending/removing.
 ### appendToUnsold
 
 ```solidity
-function appendToUnsold(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) internal
+function appendToUnsold(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) public
 ```
 
 Add a given listing node to the unsold list.
@@ -100,7 +100,7 @@ Add a given listing node to the unsold list.
 ### appendToUnderStaked
 
 ```solidity
-function appendToUnderStaked(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) internal
+function appendToUnderStaked(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) public
 ```
 
 Add a given listing node to the under-staked list (SR3,
@@ -110,7 +110,7 @@ Add a given listing node to the under-staked list (SR3,
 ### moveToSold
 
 ```solidity
-function moveToSold(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) internal
+function moveToSold(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) public
 ```
 
 Move a given listing to the sold list. Accepts source list 0
@@ -120,7 +120,7 @@ Move a given listing to the sold list. Accepts source list 0
 ### moveToDelisted
 
 ```solidity
-function moveToDelisted(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) internal
+function moveToDelisted(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) public
 ```
 
 Move a given listing to the delisted list. Accepts source list
@@ -130,7 +130,7 @@ Move a given listing to the delisted list. Accepts source list
 ### moveToFullyStaked
 
 ```solidity
-function moveToFullyStaked(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) internal
+function moveToFullyStaked(struct DoublyLinkedListingsLib.List self, uint64 listingIdx) public
 ```
 
 Promote an under-staked listing back to the main unsold feed

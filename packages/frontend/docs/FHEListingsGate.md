@@ -63,6 +63,29 @@ struct Listing {
 struct FHEListingsGate.Listing[] listings
 ```
 
+### buyerToBlockNumberAtSale
+
+```solidity
+mapping(uint64 => mapping(address => uint64)) buyerToBlockNumberAtSale
+```
+
+M21.1: made `public` so the frontend can read the real purchase
+        block for the finality countdown on reload (instead of a 0
+        placeholder). Value is unchanged — still the canonical block the
+        duplicate-buy guard and `allowBuyerToAccess` finality-gating
+        depend on.
+
+### buyerListingEscrowIdPlusOne
+
+```solidity
+mapping(uint64 => mapping(address => uint256)) buyerListingEscrowIdPlusOne
+```
+
+M21.1: `(listingIdx, buyer) -> escrowId + 1` (0 = no purchase,
+        same `+1` sentinel as `escrowDispute`) so the frontend can
+        restore a buyer's escrowId for a listing on reload (M21.2 site 2)
+        without scanning logs.
+
 ### Publisher
 
 //////////////////////////////////////////
@@ -72,6 +95,7 @@ struct FHEListingsGate.Listing[] listings
 ```solidity
 struct Publisher {
   address selfAddress;
+  bytes32 profileManifestId;
   uint64[] listingsIdxs;
 }
 ```
@@ -88,6 +112,30 @@ contract IArbitrator arbitratorContract
 mapping(uint256 => uint256) disputeToEscrow
 ```
 
+### escrowDispute
+
+```solidity
+mapping(uint256 => uint256) escrowDispute
+```
+
+Reverse lookup, stored as `disputeId + 1` so the default 0
+        disambiguates "no dispute" from "disputeId 0". Set at
+        `raiseDispute` time; consumed by SR5 appeal/finalize paths.
+        M21.1: made `public` — it is the dispute-UI keystone the frontend
+        reads to resolve an escrow's disputeId without scanning logs.
+
+### wasFallback
+
+```solidity
+mapping(uint256 => bool) wasFallback
+```
+
+M21.1: set true in `executeAppealFallback`'s 50/50 terminal so
+        the frontend can distinguish a 2-round no-majority fallback from
+        a genuine publisher win — both land on the shared
+        `DisputeEndedPublisherWon` status. Default false on every
+        majority-settled escrow (M21.2 site 6).
+
 ### publisherCourtStakeWei
 
 ```solidity
@@ -99,9 +147,22 @@ SR5 court-stake bookkeeping. The publisher's and buyer's
         `listing.stakedWei` is shared across concurrent escrows on
         N/Infinite-copy listings — each escrow needs its own
         per-dispute slot that grows on every appeal regardless of
-        which side filed it. `capAtRaiseWei` snapshots the per-listing
-        perfect-trust cap at raise time so reputation contributions
-        in `settleAtRuling` are stable across appeals.
+        which side filed it.
+
+        M22.3 (M6): the raise-time perfect-trust cap snapshot
+        (`capAtRaiseWei`) is retired — reputation now credits the
+        buy-time `escrow.reservedCoverageWei` snapshot directly, so no
+        separate raise-time mapping is needed.
+
+        M22.2a (H2): the publisher's *appeal-held* ETH (own appeal
+        top-ups + a buyer appellant's contingent contribution to the
+        publisher side) is now de-shared into `publisherAppealHeldWei`
+        below — it is per-escrow and never co-mingled with the shared
+        base. `listing.stakedWei` therefore carries **base deterrence
+        stake only** (the §3.1.5-diluted slot), so a settlement of one
+        disputed escrow can no longer drain another's appeal funds.
+        The buyer side already lives in `buyerCourtStakeWei` (real
+        buyer-deposited ETH, per-escrow); this is its publisher mirror.
 
 ### buyerCourtStakeWei
 
@@ -109,11 +170,52 @@ SR5 court-stake bookkeeping. The publisher's and buyer's
 mapping(uint256 => uint128) buyerCourtStakeWei
 ```
 
-### capAtRaiseWei
+### publisherAppealHeldWei
 
 ```solidity
-mapping(uint256 => uint128) capAtRaiseWei
+mapping(uint256 => uint128) publisherAppealHeldWei
 ```
+
+M22.2a (H2): per-escrow publisher appeal ETH held (own appeal
+        top-ups + buyer-appellant contingents to the publisher side).
+        Mirror of `buyerCourtStakeWei`. Credited in `appeal`, drained in
+        `_applyContingentSettlement` / `executeAppealFallback`. Keeps
+        appeal funds out of the shared `listing.stakedWei` (spec §H2).
+
+### reservedStakeWei
+
+```solidity
+mapping(uint64 => uint128) reservedStakeWei
+```
+
+M22.3 (M-COVER): per-listing aggregate of the coverage reserved
+        to live escrows — `Σ escrow.reservedCoverageWei` over that
+        listing's open escrows (spec §2.1). `buyListing` reserves the
+        buyer's granted floor here and `_unlockStake` releases it on the
+        terminal path. Invariant maintained everywhere:
+        `reservedStakeWei[idx] ≤ listings[idx].stakedWei`, so the
+        settlement slash cap can never draw a concurrent escrow's
+        reserved base. NOT a solvency value-equation summand — it
+        partitions existing staked ETH (spec §4 trap #3).
+
+### publisherLockedStakeWei
+
+```solidity
+mapping(address => uint256) publisherLockedStakeWei
+```
+
+M22.4 (M-REP): O(1) per-publisher aggregate of currently-locked
+        stake — `Σ listing.stakedWei` over that publisher's listings.
+        Maintained at EVERY `stakedWei` mutation (create, topUp, delist,
+        sold-out refund, settlement slash, appeal-fallback zero), keyed by
+        `listing.publisher` (= wallet, sealed by `_resolveWallet` at
+        create). `getTrustValue` caps the displayed reputation term at
+        `min(R_n, this)`: a publisher cannot display reputation they no
+        longer back with slashable capital — kills the H1 farm-then-reclaim
+        (reclaim → aggregate drops → trust drops) and fixes H4's multi-copy
+        overstatement (a sold-out copy refunds its stake, uncovering its
+        rep). NOT a solvency value-equation summand — a derived aggregate,
+        asserted for consistency only (spec §4 trap #5).
 
 ### RoundContribution
 
@@ -265,6 +367,16 @@ error SenderAlreadyBoughtIt()
 error ListingIsSoldOut()
 ```
 
+### CoverageBelowFloor
+
+```solidity
+error CoverageBelowFloor()
+```
+
+M22.3 (M-COVER): `buyListing` slippage guard — the buyer's
+        `minCoverageWei` floor exceeds the currently-grantable coverage
+        (`min(freeStake, snapshotCourtCost + snapshotDeterrence)`).
+
 ### SenderDidntBuyIt
 
 ```solidity
@@ -288,6 +400,15 @@ error FinalityNotSatisfied()
 ```solidity
 error CantFetchMoreListingsThan(uint16)
 ```
+
+### CantFetchMoreEscrowsThan
+
+```solidity
+error CantFetchMoreEscrowsThan(uint16)
+```
+
+M21.1: reverted by `getBuyerEscrows` when the requested page
+        `count` is 0 or exceeds `MAX_BUYER_ESCROWS_IN_FETCH`.
 
 ### CallerNotArbitrator
 
@@ -331,6 +452,38 @@ Reverted when `setBurnerRegistry` is called after the registry
         is already set. Pinning the registry pointer is the
         non-upgradeable anchor that protects the FHE ACL recipient
         from a compromised OG key.
+
+### ArbitratorAlreadySet
+
+```solidity
+error ArbitratorAlreadySet()
+```
+
+M22.0 (M3): reverted when `setArbitrator` is called after the
+        arbitrator is already wired. `escrow.arbitrator` is snapshotted
+        at buy and `resolveDispute` checks against it, so swapping the
+        arbitrator once escrows exist would brick their resolution —
+        the pointer is one-shot, mirroring `RegistryAlreadySet`.
+
+### InvalidArbitrator
+
+```solidity
+error InvalidArbitrator()
+```
+
+M22.0 (M3): reverted when `setArbitrator` is wired to the zero
+        address — the court is mandatory for any dispute path.
+
+### EthPriceOutOfBounds
+
+```solidity
+error EthPriceOutOfBounds()
+```
+
+M22.0 (M4): reverted when `setEthPriceUsd` (or the constructor)
+        is given a price outside `[MIN_ETH_PRICE_USD_8_DEC,
+        MAX_ETH_PRICE_USD_8_DEC]`. A zero (or absurd) price bricks every
+        buy/create via the `weiPerCent = 1e24 / ethPriceUsd8Dec` divide.
 
 ### InvalidManifestId
 
@@ -382,6 +535,18 @@ error OnlyBuyerCanAppealTie()
 Reverted by `appeal` when the buyer-only tie path is invoked
         by a wallet that is not the buyer (publisher cannot tie-
         appeal — game-theory.md §"Appeals" buyer-only tie rule).
+
+### EmptyEvidence
+
+```solidity
+error EmptyEvidence()
+```
+
+Reverted by `raiseDispute` when `evidenceURI` is empty. A
+        dispute must carry a stated claim (ERC-1497 evidence URI) so the
+        court and the publisher have something concrete to rule on /
+        rebut. Evidence stays emit-only (no on-chain storage); the
+        in-app read is the bounded `Evidence`-log scan (M23.9).
 
 ### InvalidAppealStake
 
@@ -441,6 +606,19 @@ modifier isOg()
 function setArbitrator(address _arbitrator) external
 ```
 
+Wire the `JurorCourt` arbitrator. OG-gated and ONE-SHOT (M22.0
+        / M3) — `escrow.arbitrator` is snapshotted at buy time and
+        `resolveDispute` checks against it, so swapping the arbitrator
+        after escrows exist would brick their resolution. Mirrors the
+        `setBurnerRegistry` guard pair (`ArbitratorAlreadySet` once set,
+        `InvalidArbitrator` on a zero address).
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| _arbitrator | address | The deployed `JurorCourt`. |
+
 ### setEthPriceUsd
 
 ```solidity
@@ -452,12 +630,25 @@ M16.1: update the live ETH/USD price (8 decimals). OG-only.
         (computing the purchase price) read it; every dispute payout
         reads the per-listing snapshot frozen at create time, so this
         setter cannot retroactively perturb an in-flight settlement.
+        M22.0 (M4): bounded — see `_requireSaneEthPrice`.
 
 #### Parameters
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | _ethPriceUsd8Dec | uint256 | New 8-decimal USD price of 1 ETH. |
+
+### _requireSaneEthPrice
+
+```solidity
+function _requireSaneEthPrice(uint256 priceUsd8Dec) internal pure
+```
+
+M22.0 (M4): revert unless `priceUsd8Dec` is within the sane
+        `[MIN_ETH_PRICE_USD_8_DEC, MAX_ETH_PRICE_USD_8_DEC]` band. The
+        non-zero floor guards `weiPerCent = 1e24 / ethPriceUsd8Dec`
+        against a div-by-zero brick (and against a fat-fingered tiny
+        price exploding the wei conversion).
 
 ### setBurnerRegistry
 
@@ -497,11 +688,53 @@ function getSelfPublisherProfile() public view returns (address selfAddress, uin
 function getSelfPublisherListingAtIndex(uint256 arrayIndex) public view returns (uint64)
 ```
 
+### setProfileManifest
+
+```solidity
+function setProfileManifest(bytes32 manifestId) external
+```
+
+Point the caller's publisher record at an off-chain profile
+        manifest (Arweave/ANS-104 id). Keyed by `msg.sender` — consistent
+        with `getSelfPublisherProfile` — and deliberately NOT
+        burner-proxy-routed: the profile is public, so it needs no
+        BurnerProxy in its path (unlike `createListing` / `castVote`).
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| manifestId | bytes32 | the profile manifest pointer (bytes32(0) clears it). |
+
+### getPublisherProfile
+
+```solidity
+function getPublisherProfile(address publisher) external view returns (address selfAddress, bytes32 profileManifestId, uint64[] listingsIdxs)
+```
+
+Address-keyed read backing the public `/user/:address` profile
+        page (M23.10): returns the profile pointer plus the full listing
+        gallery in one call.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| publisher | address | the publisher address to look up. |
+
 ### addSelfPublisher
 
 ```solidity
 function addSelfPublisher() public
 ```
+
+### PublisherProfileUpdated
+
+```solidity
+event PublisherProfileUpdated(address publisher, bytes32 manifestId)
+```
+
+M23.1: emitted when a publisher repoints their off-chain profile manifest.
 
 ### ListingPosted
 
@@ -637,16 +870,6 @@ Resolve the wallet that owns the burner controlling
 | ---- | ---- | ----------- |
 | wallet | address | The wallet authorised at registry time. |
 
-### _capWei
-
-```solidity
-function _capWei(struct FHEListingsGate.Listing listing) internal view returns (uint128)
-```
-
-Per-listing perfect-trust cap used to bound the on-chain slash
-        (in `rule`) and the reputation increment (passed to EscrowLib)
-        per game-theory.md §"On the workings of trust value".
-
 ### topUpStake
 
 ```solidity
@@ -680,13 +903,20 @@ Delist an Active listing owned by the caller's resolved wallet.
 ### buyListing
 
 ```solidity
-function buyListing(uint64 listingIdx) external payable
+function buyListing(uint64 listingIdx, uint128 minCoverageWei) external payable
 ```
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| listingIdx | uint64 |  |
+| minCoverageWei | uint128 | M22.3 (M-COVER) buyer's demanded coverage floor —        the seller-side capital a winning buyer is guaranteed to be able        to draw on a dispute (`courtCost + deterrence` slash-worth). The        reserve-or-revert guard below grants exactly this much, keyed on        the listing (not the buyer), so it holds on the proxy-buy path        (`escrow.buyer == proxy`). Pass `0` to opt into shared coverage        (no reservation; builds zero reputation, spec §2.1/§2.2). |
 
 ### raiseDispute
 
 ```solidity
-function raiseDispute(uint256 escrowId, enum JurorCourt.CourtTier tier) external payable
+function raiseDispute(uint256 escrowId, enum JurorCourt.CourtTier tier, string evidenceURI) external payable
 ```
 
 ### submitEvidence
@@ -771,14 +1001,14 @@ Settle a majority verdict whose 24h appeal window has closed
 function executeAppealFallback(uint256 escrowId) external
 ```
 
-Final 50/50 fallback when two consecutive rounds produced no
-        majority and the 24h appeal window on the second has closed.
-        Splits `escrow.amount` evenly between buyer and publisher;
-        refunds every court-cost stake to whoever paid it (including
-        contingent contributions, which are 0 on the tie path);
-        platform balance is intentionally untouched per game-theory.md
-        §"Appeals" closing paragraph — this is the equilibrium that
-        disincentivises griefing the appeal path.
+Final 50/50 fallback for an abandoned `AwaitingRetrial` whose
+        appeal window has closed without a further appeal — at appeal
+        round 1 (M22.2b/H3) or round 2. Splits `escrow.amount` evenly
+        between buyer and publisher; refunds every court-cost stake to
+        whoever paid it (including contingent contributions, which are
+        0 on the all-tie path); platform balance is intentionally
+        untouched per game-theory.md §"Appeals" closing paragraph — this
+        is the equilibrium that disincentivises griefing the appeal path.
 
 ### _applyContingentSettlement
 
@@ -820,6 +1050,35 @@ function triggerDefaultFinalization(uint256 escrowId) external
 ```solidity
 function getTrustValue(uint64 listingIdx) public view returns (uint256)
 ```
+
+### getListingRating
+
+```solidity
+function getListingRating(uint64 listingIdx) external view returns (uint256 sum, uint256 count)
+```
+
+M23.0: the per-listing average-rating aggregate — a soft,
+        supplementary trust signal (game-theory.md §"On the workings of
+        trust value"), distinct from the hard `getTrustValue` coverage
+        metric. Accumulated only on the RATED success path
+        (`EscrowLib.approveDelivery`); auto-settled deals (the 255
+        sentinel) and disputed sales contribute nothing, so `count` is
+        the number of genuine 0–10 ratings. The frontend renders
+        `sum / count`. Reads the delegatecall-linked `escrowState` slot
+        directly, exactly as `getTrustValue` reads `publisherStakeOnSuccess`.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| listingIdx | uint64 | the listing index (== `escrow.itemIdx`). |
+
+#### Return Values
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| sum | uint256 | the running sum of all 0–10 ratings on this listing. |
+| count | uint256 | the number of rated, approved deals on this listing. |
 
 ### withdrawFromEscrow
 
@@ -874,4 +1133,48 @@ Fetches a page of listings via the doubly-linked list, paired with
 | ---- | ---- | ----------- |
 | listingsOut | struct FHEListingsGate.Listing[] | The fetched Listing structs, in traversal order. |
 | idxsOut | uint64[] | Parallel array of indices into the `listings` storage array; `idxsOut[i]`                 is the canonical `listingIdx` for `listingsOut[i]` and can be passed to                 `buyListing`. |
+
+### getBuyerPurchaseCount
+
+```solidity
+function getBuyerPurchaseCount(address buyer) external view returns (uint256)
+```
+
+M21.1: number of escrows (purchases) the buyer holds. Backs the
+        frontend "all my purchases" enumeration (M21.2 site 1).
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| buyer | address | The buyer wallet (the `msg.sender` of each `buyListing`). |
+
+#### Return Values
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| [0] | uint256 | The length of the buyer's escrow index. |
+
+### getBuyerEscrows
+
+```solidity
+function getBuyerEscrows(address buyer, uint256 start, uint256 count) external view returns (uint256[] out)
+```
+
+M21.1: a page of the buyer's escrowIds, oldest-first (append
+        order). Mirrors the `getListings` capped-fetch idiom.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| buyer | address | The buyer wallet. |
+| start | uint256 | Index into the buyer's escrow array to start from; `start >=              length` returns an empty array (not a revert). |
+| count | uint256 | Maximum number of escrowIds to return, capped at              `MAX_BUYER_ESCROWS_IN_FETCH` (0 or above-cap reverts). |
+
+#### Return Values
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| out | uint256[] | The escrowIds in `[start, start + count)` clamped to length. |
 

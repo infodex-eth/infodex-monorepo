@@ -28,7 +28,6 @@ struct Dispute {
   uint256 voteDeadline;
   enum IArbitrator.DisputeStatus status;
   uint256 finalRuling;
-  uint256 numJurors;
   uint256 votesCast;
   enum JurorCourt.CourtTier tier;
   uint8 appealRound;
@@ -129,12 +128,13 @@ contract BurnerRegistry burnerRegistry
 
 Registry resolving a burner EOA to the wallet that authorised
         it. M4: `castVote` consults this to identify the underlying
-        juror wallet behind a calling `BurnerProxy`. The full juror
-        pool (token-based, drafted by stake) is still §5 outstanding
-        work — until that lands, the resolved wallet is required to
-        equal `admin`, which preserves the current admin-only
-        invariant while making the contract coherent with the
-        burner-routed publish/vote flow.
+        juror wallet behind a calling `BurnerProxy`. SR4: the resolved
+        wallet must be one of the v1 fast-lane voter set
+        `{admin, ai1, ai2}` — `castVote` accepts any of the three
+        (a 2-of-3 quorum; see its comment block and the
+        `NotAuthorizedVoter` gate), with `ai1`/`ai2` wired one-shot by
+        `setAIVoters`. The full juror pool (token-based, drafted by
+        stake) replaces this gate as §5 outstanding work (M19+).
 
 ### InsufficientFee
 
@@ -545,6 +545,17 @@ mapping(uint256 => mapping(uint8 => mapping(address => uint256))) disputeJurors
 ```solidity
 mapping(uint256 => mapping(uint8 => address[])) disputeVoters
 ```
+
+### roundRuling
+
+```solidity
+mapping(uint256 => mapping(uint8 => uint256)) roundRuling
+```
+
+M21.1: per-round winning ruling, stored as `ruling + 1` (sentinel
+        because ruling 0 = "no majority" is a real, distinguishable
+        outcome). Backs the frontend per-round ruling-history read (M21.2
+        site 5); `d.finalRuling` only retains the latest round's value.
 
 ### getJurorPayoutData
 

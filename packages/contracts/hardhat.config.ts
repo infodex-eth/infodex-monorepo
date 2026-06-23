@@ -16,7 +16,6 @@ import "solidity-coverage";
 import "solidity-docgen";
 
 import "./tasks/accounts";
-import "./tasks/FHECounter";
 import "./tasks/probeWallet";
 import "./tasks/seedListings";
 import "./tasks/relistBundle";
@@ -67,7 +66,7 @@ const config: HardhatUserConfig = {
   contractSizer: {
     runOnCompile: true,
     strict: true,
-    except: ["FHECounter", "ForTest", "TestHelpers"],
+    except: ["ForTest", "TestHelpers"],
   },
   networks: {
     hardhat: {

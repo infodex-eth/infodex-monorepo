@@ -30,6 +30,16 @@ struct Escrow {
   uint96 amount;
   uint96 buyerDisputeFee;
   uint48 retrialDeadline;
+  uint128 reservedCoverageWei;
+}
+```
+
+### RatingAgg
+
+```solidity
+struct RatingAgg {
+  uint128 sum;
+  uint128 count;
 }
 ```
 
@@ -43,6 +53,7 @@ struct State {
   mapping(address => uint256) pendingWithdrawals;
   mapping(address => uint256) publisherStakeOnSuccess;
   mapping(address => uint256) publisherStakeOnLoss;
+  mapping(uint64 => struct EscrowLib.RatingAgg) listingRatings;
 }
 ```
 
@@ -133,54 +144,54 @@ error NoFundsToWithdraw()
 ### createEscrow
 
 ```solidity
-function createEscrow(struct EscrowLib.State self, address _buyer, address _seller, address _arbitrator, uint64 _itemIdx, uint96 _amount, uint48 _disputeWindow) internal returns (uint256)
+function createEscrow(struct EscrowLib.State self, address _buyer, address _seller, address _arbitrator, uint64 _itemIdx, uint96 _amount, uint48 _disputeWindow, uint128 _reservedCoverageWei) public returns (uint256)
 ```
 
 ### raiseDispute
 
 ```solidity
-function raiseDispute(struct EscrowLib.State self, uint256 _escrowId, address _caller, uint96 _buyerDisputeFee) internal
+function raiseDispute(struct EscrowLib.State self, uint256 _escrowId, address _caller, uint96 _buyerDisputeFee) public
 ```
 
 ### approveDelivery
 
 ```solidity
-function approveDelivery(struct EscrowLib.State self, uint256 _escrowId, address _caller, uint8 rating, uint128 _capWei) internal
+function approveDelivery(struct EscrowLib.State self, uint256 _escrowId, address _caller, uint8 rating) public
 ```
 
 ### claimPassedDeadline
 
 ```solidity
-function claimPassedDeadline(struct EscrowLib.State self, uint256 _escrowId, uint128 _capWei) internal
+function claimPassedDeadline(struct EscrowLib.State self, uint256 _escrowId) public
 ```
 
 ### resolveDispute
 
 ```solidity
-function resolveDispute(struct EscrowLib.State self, uint256 _escrowId, address _caller, uint256 _ruling, uint48 _appealWindow) internal returns (address buyer, address seller)
+function resolveDispute(struct EscrowLib.State self, uint256 _escrowId, address _caller, uint256 _ruling, uint48 _appealWindow) public returns (address buyer, address seller)
 ```
 
 ### settleAtRuling
 
 ```solidity
-function settleAtRuling(struct EscrowLib.State self, uint256 _escrowId, uint256 _ruling, uint128 _capWei) internal returns (address buyer, address seller)
+function settleAtRuling(struct EscrowLib.State self, uint256 _escrowId, uint256 _ruling) public returns (address buyer, address seller)
 ```
 
 ### reopenForAppeal
 
 ```solidity
-function reopenForAppeal(struct EscrowLib.State self, uint256 _escrowId) internal
+function reopenForAppeal(struct EscrowLib.State self, uint256 _escrowId) public
 ```
 
 ### forceFinalize
 
 ```solidity
-function forceFinalize(struct EscrowLib.State self, uint256 _escrowId, uint128 _capWei) internal returns (address buyer, address seller)
+function forceFinalize(struct EscrowLib.State self, uint256 _escrowId) public returns (address buyer, address seller)
 ```
 
 ### processWithdrawal
 
 ```solidity
-function processWithdrawal(struct EscrowLib.State self, address _user) internal returns (uint256)
+function processWithdrawal(struct EscrowLib.State self, address _user) public returns (uint256)
 ```
 
