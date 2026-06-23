@@ -7,7 +7,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PublicClient } from "viem";
 
-import { DEFAULT_CONCURRENCY, getLogsChunked, isMissingGetter } from "./log-scan";
+import {
+  DEFAULT_CONCURRENCY,
+  DEFAULT_MAX_ATTEMPTS,
+  getLogsChunked,
+  isMissingGetter,
+} from "./log-scan";
 
 type WindowArg = { fromBlock: bigint; toBlock: bigint };
 
@@ -125,6 +130,92 @@ describe("getLogsChunked — concurrency + ordering", () => {
     const { client, peak } = makeClient({ head: 89_999n, delayFor: () => 5 });
     await getLogsChunked(client, { address: "0xabc", fromBlock: 0n, maxRange: 9_000n });
     expect(peak()).toBe(DEFAULT_CONCURRENCY);
+  });
+});
+
+describe("getLogsChunked — per-window retry (M24.5 S2b)", () => {
+  /** Mock whose getLogs fails the first `failWindows.get(fromBlock)` attempts of
+   *  each window, then succeeds with one canned log tagged by `fromBlock`.
+   *  Records the attempt count per window. */
+  function makeRetryClient(opts: { head: bigint; failWindows: Map<bigint, number> }) {
+    const attemptsByWindow = new Map<bigint, number>();
+    const client = {
+      getBlockNumber: vi.fn(async () => opts.head),
+      getLogs: vi.fn(async (p: WindowArg) => {
+        const n = (attemptsByWindow.get(p.fromBlock) ?? 0) + 1;
+        attemptsByWindow.set(p.fromBlock, n);
+        if (n <= (opts.failWindows.get(p.fromBlock) ?? 0)) {
+          throw new Error("HTTP request failed: 429 Too Many Requests");
+        }
+        return [{ blockNumber: p.fromBlock }];
+      }),
+    } as unknown as Pick<PublicClient, "getLogs" | "getBlockNumber">;
+    return { client, attemptsByWindow };
+  }
+
+  it("retries a window that fails once, then resolves the whole scan ascending", async () => {
+    // 3 windows (0, 9000, 18000); the middle one fails its first attempt.
+    const { client, attemptsByWindow } = makeRetryClient({
+      head: 20_000n,
+      failWindows: new Map([[9_000n, 1]]),
+    });
+    const logs = (await getLogsChunked(client, {
+      address: "0xabc",
+      fromBlock: 0n,
+      maxRange: 9_000n,
+      backoffMs: 0, // no real delay in tests
+    })) as unknown as Array<{ blockNumber: bigint }>;
+    // The whole scan still resolves, one log per window, ascending by block.
+    expect(logs.map((l) => l.blockNumber)).toEqual([0n, 9_000n, 18_000n]);
+    // The failing window was attempted twice (1 fail + 1 success); others once.
+    expect(attemptsByWindow.get(9_000n)).toBe(2);
+    expect(attemptsByWindow.get(0n)).toBe(1);
+    expect(attemptsByWindow.get(18_000n)).toBe(1);
+  });
+
+  it("rejects (does NOT silently empty) when a window fails past the retry cap", async () => {
+    const { client, attemptsByWindow } = makeRetryClient({
+      head: 8_999n,
+      failWindows: new Map([[0n, 99]]), // always fails
+    });
+    await expect(
+      getLogsChunked(client, {
+        address: "0xabc",
+        fromBlock: 0n,
+        maxRange: 9_000n,
+        maxAttempts: 3,
+        backoffMs: 0,
+      })
+    ).rejects.toThrow(/429/);
+    // Exhausted exactly the finite budget — not an unbounded retry loop.
+    expect(attemptsByWindow.get(0n)).toBe(3);
+  });
+
+  it("defaults to DEFAULT_MAX_ATTEMPTS finite tries", async () => {
+    const { client, attemptsByWindow } = makeRetryClient({
+      head: 8_999n,
+      failWindows: new Map([[0n, 99]]),
+    });
+    await expect(
+      getLogsChunked(client, { address: "0xabc", fromBlock: 0n, maxRange: 9_000n, backoffMs: 0 })
+    ).rejects.toThrow(/429/);
+    expect(attemptsByWindow.get(0n)).toBe(DEFAULT_MAX_ATTEMPTS);
+  });
+
+  it("succeeds on the last allowed attempt under a custom maxAttempts", async () => {
+    const { client, attemptsByWindow } = makeRetryClient({
+      head: 8_999n,
+      failWindows: new Map([[0n, 2]]), // fail twice, succeed on the 3rd
+    });
+    const logs = (await getLogsChunked(client, {
+      address: "0xabc",
+      fromBlock: 0n,
+      maxRange: 9_000n,
+      maxAttempts: 3,
+      backoffMs: 0,
+    })) as unknown as Array<{ blockNumber: bigint }>;
+    expect(logs.map((l) => l.blockNumber)).toEqual([0n]);
+    expect(attemptsByWindow.get(0n)).toBe(3);
   });
 });
 

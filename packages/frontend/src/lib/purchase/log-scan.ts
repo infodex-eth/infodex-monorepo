@@ -28,6 +28,15 @@ export const DEFAULT_MAX_RANGE = 9_000n;
  *  (429) under burst load — three in flight is a safe default (see the
  *  `VITE_SEPOLIA_RPC_URL` note in `chain-config.ts`). */
 export const DEFAULT_CONCURRENCY = 3;
+/** Total attempts per window, including the first (M24.5 S2b). A FINITE cap, so
+ *  a genuinely-failing window still rejects the whole scan rather than collapsing
+ *  into a silent empty result — mirrors `isMissingGetter`'s "transient faults
+ *  must surface" contract. A single transient 429/timeout retries that one window
+ *  instead of rejecting the whole emit-only scan (e.g. ERC-1497 evidence, which
+ *  has no getter, so retry is the only lever). */
+export const DEFAULT_MAX_ATTEMPTS = 3;
+/** Base backoff (ms) between per-window retries; doubles each retry (250, 500). */
+export const DEFAULT_BACKOFF_MS = 250;
 
 /** The range-form `getLogs` parameters, plus the windowing controls. `fromBlock`
  *  is required (a bounded scan has no genesis-to-head default); `toBlock`
@@ -43,6 +52,12 @@ type GetLogsChunkedArgs<
   maxRange?: bigint;
   /** Max windows fetched concurrently. Default `DEFAULT_CONCURRENCY` (3). */
   concurrency?: number;
+  /** Total attempts per window (incl. the first). Default `DEFAULT_MAX_ATTEMPTS`
+   *  (3). Finite — a window that fails past it rejects the whole scan. */
+  maxAttempts?: number;
+  /** Base backoff (ms) between per-window retries; doubles each retry. Default
+   *  `DEFAULT_BACKOFF_MS` (250). */
+  backoffMs?: number;
 };
 
 type GetLogsClient = Pick<PublicClient, "getLogs" | "getBlockNumber">;
@@ -84,6 +99,34 @@ async function mapPooled<T, R>(
   return results;
 }
 
+/** Resolve after `ms` (microtask when `ms <= 0`, so test backoff can be 0). */
+async function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Run `task`, retrying on rejection up to `attempts` total tries with
+ *  exponential backoff (`backoffMs * 2^n`). Re-throws the LAST error once the
+ *  budget is exhausted — a genuinely-failing window must surface, never be
+ *  swallowed into an empty scan (M24.5 S2b). */
+async function withRetry<R>(
+  task: () => Promise<R>,
+  attempts: number,
+  backoffMs: number
+): Promise<R> {
+  const total = Math.max(1, attempts);
+  let lastErr: unknown;
+  for (let i = 0; i < total; i++) {
+    try {
+      return await task();
+    } catch (err) {
+      lastErr = err;
+      if (i < total - 1) await sleep(backoffMs * 2 ** i);
+    }
+  }
+  throw lastErr;
+}
+
 /** `client.getLogs` for a `[fromBlock, toBlock]` range, windowed under the
  *  public-RPC look-back cap. Resolves the head via `getBlockNumber()` when
  *  `toBlock` is omitted, fetches inclusive ≤`maxRange`-block windows through a
@@ -105,6 +148,8 @@ export async function getLogsChunked<
     toBlock,
     maxRange = DEFAULT_MAX_RANGE,
     concurrency = DEFAULT_CONCURRENCY,
+    maxAttempts = DEFAULT_MAX_ATTEMPTS,
+    backoffMs = DEFAULT_BACKOFF_MS,
     ...filter
   } = args;
 
@@ -113,12 +158,20 @@ export async function getLogsChunked<
   if (fromBlock > head) return [] as unknown as Result;
 
   const windows = splitWindows(fromBlock, head, maxRange);
+  // Each window retries independently (bounded) so one transient 429/timeout
+  // doesn't reject the whole scan; the pool + ascending concatenation are
+  // unchanged. A window that fails past `maxAttempts` still rejects.
   const perWindow = await mapPooled(windows, concurrency, (w) =>
-    client.getLogs({
-      ...filter,
-      fromBlock: w.from,
-      toBlock: w.to,
-    } as GetLogsParameters<abiEvent, abiEvents, strict, bigint, bigint>)
+    withRetry(
+      () =>
+        client.getLogs({
+          ...filter,
+          fromBlock: w.from,
+          toBlock: w.to,
+        } as GetLogsParameters<abiEvent, abiEvents, strict, bigint, bigint>),
+      maxAttempts,
+      backoffMs
+    )
   );
 
   // Windows are ascending and each window's logs are ascending, so the flat
