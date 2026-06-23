@@ -17,6 +17,7 @@ import type { PurchaseWriteDeps } from "./buy";
 import {
   COPY_PURCHASED_EVENT,
   COPY_PURCHASED_FROM_BLOCK,
+  ESCROW_STATUS,
   readEscrow,
   type EscrowData,
 } from "./escrow";
@@ -27,6 +28,17 @@ type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListin
 /** Contract cap: `getBuyerEscrows` reverts `CantFetchMoreEscrowsThan` for
  *  `count == 0 || count > 100`. Page the buyer's escrow index under it. */
 const BUYER_ESCROWS_PAGE = 100n;
+
+/** Escrow statuses with a LIVE (unresolved) dispute — the only ones `groupByListing`
+ *  surfaces ALONGSIDE the current purchase when an older escrow on the same listing
+ *  is otherwise collapsed (D8). Mirrors `DISPUTE_ACTIVE_STATUSES` (my-listings) /
+ *  `disputeActive` (purchased-listings); terminal `DisputeEnded*` and the
+ *  pre/post-dispute statuses are NOT kept (they collapse as before). */
+const STILL_DISPUTED: ReadonlySet<number> = new Set([
+  ESCROW_STATUS.InDispute,
+  ESCROW_STATUS.AwaitingRetrial,
+  ESCROW_STATUS.AwaitingFinalization,
+]);
 
 export interface MyPurchaseRow {
   readonly listingIdx: bigint;
@@ -125,8 +137,12 @@ async function enumerateViaIndex(
 }
 
 /** Fallback path: the chunked `CopyPurchased` scan (M21.0), used only when the
- *  index getters are absent. Groups by the event's `listingIdx`, keeps the
- *  highest-block log per listing, then reads each escrow. */
+ *  index getters are absent. One log = one escrow (`escrowId` unique), so read
+ *  each escrow and funnel through the SAME `groupByListing` the index path uses —
+ *  so the D8 concurrent-still-disputed rule holds on both paths. (Replaces the
+ *  old block-based dedup-before-read: grouping now keys on `escrow.itemIdx`,
+ *  which equals the event `listingIdx` by construction, and "most recent" is the
+ *  monotonic `escrowId` rather than block height.) */
 async function enumerateViaScan(
   walletAddr: Address,
   deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
@@ -138,42 +154,47 @@ async function enumerateViaScan(
     fromBlock: COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n,
   });
 
-  const byListing = new Map<
-    string,
-    { listingIdx: bigint; escrowId: bigint; purchaseBlock: bigint }
-  >();
+  const seen = new Set<string>();
+  const escrowIds: bigint[] = [];
   for (const log of logs) {
-    const listingIdx = log.args.listingIdx as bigint;
     const escrowId = log.args.escrowId as bigint;
-    const purchaseBlock = log.blockNumber ?? 0n;
-    const key = listingIdx.toString();
-    const existing = byListing.get(key);
-    if (!existing || purchaseBlock > existing.purchaseBlock) {
-      byListing.set(key, { listingIdx, escrowId, purchaseBlock });
-    }
+    const key = escrowId.toString();
+    if (seen.has(key)) continue; // defensive — one CopyPurchased per escrow
+    seen.add(key);
+    escrowIds.push(escrowId);
   }
-  const deduped = [...byListing.values()];
-  const escrows = await Promise.all(deduped.map((g) => readEscrow(g.escrowId, deps)));
-  return deduped.map((g, i) => ({
-    listingIdx: g.listingIdx,
-    escrowId: g.escrowId,
-    escrow: escrows[i],
-  }));
+  const escrows = await Promise.all(escrowIds.map((id) => readEscrow(id, deps)));
+  return groupByListing(escrowIds.map((escrowId, i) => ({ escrowId, escrow: escrows[i] })));
 }
 
 /** Group escrow rows one-per-listing (`escrow.itemIdx`), keeping the highest
- *  `escrowId` (most recent purchase) per listing. */
+ *  `escrowId` (the "current" purchase — e.g. a re-buy after expiry) per listing,
+ *  PLUS any concurrent escrow on the same listing whose dispute is still LIVE
+ *  (`STILL_DISPUTED`). Collapsing by listing alone hid an older copy whose
+ *  dispute was unresolved when the buyer re-bought (only possible on an
+ *  Infinite-copy listing) — D8. Resolved/terminal and pre-dispute older escrows
+ *  still collapse into the current row. */
 function groupByListing(
   rows: readonly { escrowId: bigint; escrow: EscrowData }[]
 ): GroupedPurchase[] {
-  const byListing = new Map<string, GroupedPurchase>();
+  // Pass 1: the highest-escrowId ("current") purchase per listing.
+  const currentByListing = new Map<string, GroupedPurchase>();
   for (const { escrowId, escrow } of rows) {
-    const listingIdx = escrow.itemIdx;
-    const key = listingIdx.toString();
-    const existing = byListing.get(key);
+    const key = escrow.itemIdx.toString();
+    const existing = currentByListing.get(key);
     if (!existing || escrowId > existing.escrowId) {
-      byListing.set(key, { listingIdx, escrowId, escrow });
+      currentByListing.set(key, { listingIdx: escrow.itemIdx, escrowId, escrow });
     }
   }
-  return [...byListing.values()];
+
+  // Pass 2: keep the current row + any OTHER still-disputed escrow on its listing.
+  const out: GroupedPurchase[] = [...currentByListing.values()];
+  for (const { escrowId, escrow } of rows) {
+    const current = currentByListing.get(escrow.itemIdx.toString());
+    if (!current || escrowId === current.escrowId) continue; // the current row is already kept
+    if (STILL_DISPUTED.has(Number(escrow.status))) {
+      out.push({ listingIdx: escrow.itemIdx, escrowId, escrow });
+    }
+  }
+  return out;
 }

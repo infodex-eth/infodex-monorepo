@@ -186,7 +186,7 @@ export function PurchasedListingsSection() {
           <div class="flex flex-col gap-3">
             {rows.map((row) => (
               <PurchasedRow
-                key={row.listingIdx.toString()}
+                key={row.escrowId.toString()}
                 row={row}
                 now={now}
                 refreshNonce={refreshNonce}
@@ -208,7 +208,7 @@ function PurchasedRow({
   now: number;
   refreshNonce: number;
 }) {
-  const { listingIdx, listing, escrow } = row;
+  const { listingIdx, escrowId, listing, escrow } = row;
   const href = `/listings/${listingIdx.toString()}`;
   const title = listing
     ? hexToString(listing.title).replace(/\0/g, "") || "Untitled"
@@ -244,7 +244,7 @@ function PurchasedRow({
   return (
     <Card
       class="p-3 flex flex-col gap-2"
-      data-testid={`purchased-row-${listingIdx.toString()}`}
+      data-testid={`purchased-row-${escrowId.toString()}`}
     >
       <div class="flex items-start justify-between gap-2">
         <div>

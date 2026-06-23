@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PublicClient } from "viem";
 
+import { ESCROW_STATUS } from "./escrow";
 import { findMyPurchases } from "./purchases";
 
 const BUYER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as const;
@@ -25,8 +26,9 @@ function copyLog(listingIdx: bigint, escrowId: bigint, blockNumber: bigint): Cop
 }
 
 interface ClientOpts {
-  /** Getter path: the buyer's escrows in index order ({escrowId, itemIdx}). */
-  escrows?: Array<{ escrowId: bigint; itemIdx: bigint }>;
+  /** Getter path: the buyer's escrows in index order ({escrowId, itemIdx}).
+   *  `status` defaults to 0 (AwaitingBuyerDecision) when omitted. */
+  escrows?: Array<{ escrowId: bigint; itemIdx: bigint; status?: number }>;
   /** Force the index getter to throw — "missing" ⇒ isMissingGetter → fallback;
    *  "transient" ⇒ a non-missing fault that must rethrow. */
   indexError?: "missing" | "transient";
@@ -40,6 +42,14 @@ interface ClientOpts {
 function makeClient(opts: ClientOpts): PublicClient {
   const escrows = opts.escrows ?? [];
   const itemIdxByEscrow = new Map(escrows.map((e) => [e.escrowId.toString(), e.itemIdx]));
+  const statusByEscrow = new Map(escrows.map((e) => [e.escrowId.toString(), e.status ?? 0]));
+  // Fallback path has no `escrows` config — its escrows come from CopyPurchased
+  // logs. `escrow.itemIdx` equals the event `listingIdx` by construction on-chain,
+  // so mirror that here (the scan path now groups by `escrow.itemIdx`).
+  for (const log of opts.logs ?? []) {
+    const id = log.args.escrowId.toString();
+    if (!itemIdxByEscrow.has(id)) itemIdxByEscrow.set(id, log.args.listingIdx);
+  }
   return {
     getBlockNumber: vi.fn(async () => opts.head ?? SEPOLIA_FLOOR),
     getLogs: vi.fn(async () => opts.logs ?? []),
@@ -61,7 +71,7 @@ function makeClient(opts: ClientOpts): PublicClient {
       }
       if (functionName === "getEscrow") {
         const id = String(args[0]);
-        return { status: 0, buyer: BUYER, itemIdx: itemIdxByEscrow.get(id) ?? 0n };
+        return { status: statusByEscrow.get(id) ?? 0, buyer: BUYER, itemIdx: itemIdxByEscrow.get(id) ?? 0n };
       }
       if (functionName === "getListing") {
         const key = String(args[0]);
@@ -197,5 +207,93 @@ describe("findMyPurchases — chunked CopyPurchased fallback (getter absent)", (
     await findMyPurchases({ walletAddr: BUYER }, { publicClient: client, chainId: 1 });
     const call = vi.mocked(client.getLogs).mock.calls[0][0] as { fromBlock: bigint };
     expect(call.fromBlock).toBe(0n);
+  });
+});
+
+describe("findMyPurchases — concurrent still-disputed escrows (D8)", () => {
+  it("surfaces an older still-disputed escrow alongside a newer re-buy on the same listing", async () => {
+    // Infinite-copy listing 5: escrow 100 is InDispute; the buyer re-bought
+    // (escrow 105, current). The disputed copy must NOT be collapsed away.
+    const client = makeClient({
+      escrows: [
+        { escrowId: 100n, itemIdx: 5n, status: ESCROW_STATUS.InDispute },
+        { escrowId: 105n, itemIdx: 5n, status: ESCROW_STATUS.AwaitingBuyerDecision },
+      ],
+    });
+    const rows = await findMyPurchases(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA },
+    );
+
+    expect(rows).toHaveLength(2);
+    // Both rows are listing 5; sorted escrowId desc → current (105) then disputed (100).
+    expect(rows.every((r) => r.listingIdx === 5n)).toBe(true);
+    expect(rows[0].escrowId).toBe(105n);
+    expect(rows[1].escrowId).toBe(100n);
+    expect(Number(rows[1].escrow.status)).toBe(ESCROW_STATUS.InDispute);
+  });
+
+  it("keeps every concurrent live dispute (both rounds) plus the current purchase", async () => {
+    const client = makeClient({
+      escrows: [
+        { escrowId: 100n, itemIdx: 5n, status: ESCROW_STATUS.InDispute },
+        { escrowId: 101n, itemIdx: 5n, status: ESCROW_STATUS.AwaitingFinalization },
+        { escrowId: 102n, itemIdx: 5n, status: ESCROW_STATUS.AwaitingBuyerDecision },
+      ],
+    });
+    const rows = await findMyPurchases(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA },
+    );
+    // current 102 + both still-disputed 101/100 = 3 rows.
+    expect(rows.map((r) => r.escrowId)).toEqual([102n, 101n, 100n]);
+  });
+
+  it("still collapses an older RESOLVED/terminal escrow into the current row (no regression)", async () => {
+    const client = makeClient({
+      escrows: [
+        { escrowId: 100n, itemIdx: 5n, status: ESCROW_STATUS.DisputeEndedPublisherWon },
+        { escrowId: 105n, itemIdx: 5n, status: ESCROW_STATUS.AwaitingBuyerDecision },
+      ],
+    });
+    const rows = await findMyPurchases(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA },
+    );
+    // The terminal older escrow is NOT still-disputed → collapses; one row.
+    expect(rows).toHaveLength(1);
+    expect(rows[0].escrowId).toBe(105n);
+  });
+
+  it("collapses a single-escrow listing to one row", async () => {
+    const client = makeClient({
+      escrows: [{ escrowId: 100n, itemIdx: 5n, status: ESCROW_STATUS.Reviewed }],
+    });
+    const rows = await findMyPurchases(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].escrowId).toBe(100n);
+  });
+
+  it("applies the same rule on the chunked-scan fallback path", async () => {
+    // Getter absent → CopyPurchased scan drives WHICH escrowIds; `escrows` here is
+    // just the getEscrow data table (status + itemIdx). Both copies must surface.
+    const client = makeClient({
+      indexError: "missing",
+      logs: [copyLog(5n, 100n, 10n), copyLog(5n, 105n, 20n)],
+      escrows: [
+        { escrowId: 100n, itemIdx: 5n, status: ESCROW_STATUS.InDispute },
+        { escrowId: 105n, itemIdx: 5n, status: ESCROW_STATUS.AwaitingBuyerDecision },
+      ],
+    });
+    const rows = await findMyPurchases(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA },
+    );
+    expect(client.getLogs).toHaveBeenCalled();
+    expect(rows.map((r) => r.escrowId)).toEqual([105n, 100n]);
+    expect(rows.every((r) => r.listingIdx === 5n)).toBe(true);
   });
 });
