@@ -15,7 +15,7 @@
 import { useState } from "preact/hooks";
 import type { PublicClient } from "viem";
 
-import { disputeOutcomeLabel, readCourtState, type CourtState } from "@/lib/purchase";
+import { disputeOutcomeLabel, isAbandonment, readCourtState, type CourtState } from "@/lib/purchase";
 
 import { useViem } from "@/components/providers/viem-provider";
 import { useChain } from "@/components/providers/chain-provider";
@@ -64,13 +64,15 @@ export function DisputeHistory({
   };
 
   // Collapsed outcome line is status-only (no read): status alone separates
-  // buyer-won from publisher-won. The rare 50/50 fallback reads "publisher won"
-  // collapsed; the accurate `isFallback` corrects it once expanded (a deliberate
-  // cheap-collapsed tradeoff). `disputeOutcomeLabel` is non-null for terminal 5/6.
+  // buyer-won from publisher-won. The rare 50/50 fallback AND a buyer-abandoned
+  // default verdict both read "publisher won" collapsed; the accurate `isFallback`
+  // / `isAbandonment` correct it once expanded (a deliberate cheap-collapsed
+  // tradeoff — both are only knowable from the fetched `CourtState`).
+  // `disputeOutcomeLabel` is non-null for terminal 5/6.
   const collapsedOutcome = disputeOutcomeLabel(status, false, isBuyer);
   const outcome =
     state.kind === "ready"
-      ? disputeOutcomeLabel(status, state.court.isFallback, isBuyer)
+      ? disputeOutcomeLabel(status, state.court.isFallback, isBuyer, isAbandonment(state.court))
       : collapsedOutcome;
 
   return (

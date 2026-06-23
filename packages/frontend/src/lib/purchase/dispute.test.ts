@@ -14,8 +14,11 @@ import {
   disputeOutcomeLabel,
   encodeAppealCall,
   friendlyDisputeError,
+  isAbandonment,
   isResolvedDispute,
   readDisputeEvidence,
+  RULING,
+  type AbandonmentInput,
   type AvailableActionInput,
 } from "./dispute";
 
@@ -264,6 +267,91 @@ describe("disputeOutcomeLabel", () => {
       /you won/i
     );
     expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, true, false)).toMatch(/50\/50/);
+  });
+
+  it("reads a buyer-abandoned default verdict differently to BOTH parties (D5)", () => {
+    // `wasAbandoned` only flips the non-fallback publisher-won branch. The buyer
+    // sees "you abandoned"; the publisher "the buyer abandoned" — never the plain
+    // "publisher won" / "you won" copy.
+    const buyer = disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, false, true, true);
+    const seller = disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, false, false, true);
+    expect(buyer).toMatch(/by default/i);
+    expect(buyer).toMatch(/you abandoned/i);
+    expect(seller).toMatch(/by default/i);
+    expect(seller).toMatch(/buyer abandoned/i);
+    expect(buyer).not.toBe(seller);
+    // A contested seller-win (wasAbandoned=false) keeps the existing copy.
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, false, true, false)).toMatch(
+      /publisher won/i
+    );
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, false, false, false)).toMatch(
+      /you won/i
+    );
+    // The 50/50 fallback wins over abandonment (mutually exclusive on-chain, but
+    // assert the branch order) and stays role-neutral.
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedPublisherWon, true, true, true)).toMatch(
+      /50\/50/
+    );
+    // Abandonment never relabels a buyer-won verdict.
+    expect(disputeOutcomeLabel(ESCROW_STATUS.DisputeEndedBuyerWon, false, true, true)).toMatch(
+      /you were refunded/i
+    );
+  });
+});
+
+describe("isAbandonment — round-0 default-finalization vs contested seller-win (D5)", () => {
+  // `currentRuling` is the discriminator: a buyer-abandoned round-0 dispute keeps
+  // the court's `finalRuling` at 0 (None) — the no-majority round was never
+  // overturned — whereas a contested seller-win records ruling 1.
+  function ab(overrides: Partial<AbandonmentInput>): AbandonmentInput {
+    return {
+      status: ESCROW_STATUS.DisputeEndedPublisherWon,
+      isFallback: false,
+      appealRound: 0,
+      currentRuling: RULING.None,
+      ...overrides,
+    };
+  }
+
+  it("true only for a round-0, non-fallback, no-majority publisher-won verdict", () => {
+    expect(isAbandonment(ab({}))).toBe(true);
+  });
+
+  it("false for a contested SellerWins majority (currentRuling === 1)", () => {
+    expect(isAbandonment(ab({ currentRuling: RULING.SellerWins }))).toBe(false);
+  });
+
+  it("false for the 50/50 fallback (no-majority after appeals, isFallback)", () => {
+    // Fallback reaches DisputeEndedPublisherWon with isFallback true at round ≥1.
+    expect(isAbandonment(ab({ isFallback: true, appealRound: 1 }))).toBe(false);
+  });
+
+  it("false once an appeal happened (appealRound > 0 is fallback territory)", () => {
+    expect(isAbandonment(ab({ appealRound: 1 }))).toBe(false);
+  });
+
+  it("false for a buyer-won verdict and for any non-terminal status", () => {
+    expect(isAbandonment(ab({ status: ESCROW_STATUS.DisputeEndedBuyerWon, currentRuling: RULING.BuyerWins }))).toBe(
+      false
+    );
+    expect(isAbandonment(ab({ status: ESCROW_STATUS.InDispute }))).toBe(false);
+    expect(isAbandonment(ab({ status: ESCROW_STATUS.AwaitingRetrial }))).toBe(false);
+  });
+
+  it("accepts a full CourtState shape structurally (the production call site)", () => {
+    // DisputeHistory passes the whole CourtState — assert the extra fields don't
+    // break the predicate (structural typing).
+    const courtLike = {
+      status: ESCROW_STATUS.DisputeEndedPublisherWon,
+      isFallback: false,
+      appealRound: 0,
+      currentRuling: RULING.None,
+      escrowId: 9n,
+      disputeId: 3n,
+      votedThisRound: 0,
+      rulingHistory: [{ round: 0, ruling: 0 }],
+    };
+    expect(isAbandonment(courtLike)).toBe(true);
   });
 });
 

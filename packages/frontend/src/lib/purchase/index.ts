@@ -60,6 +60,7 @@ export {
   appealValueFor,
   disputeOutcomeLabel,
   isResolvedDispute,
+  isAbandonment,
   friendlyDisputeError,
 } from "./dispute";
 export type {
@@ -72,6 +73,7 @@ export type {
   DisputeEvidenceEntry,
   DisputeAction,
   AvailableActionInput,
+  AbandonmentInput,
 } from "./dispute";
 
 export { finalizeCourtRound } from "./finalize";

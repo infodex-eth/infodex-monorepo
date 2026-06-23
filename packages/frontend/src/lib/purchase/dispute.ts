@@ -793,21 +793,65 @@ export function appealValueFor(action: DisputeAction, appealCostWei: bigint): bi
   return action === "appealLoser" ? appealCostWei : 0n;
 }
 
+/** The `CourtState`-derived inputs `isAbandonment` reads. `CourtState` is
+ *  structurally assignable (it carries all four), so pass it directly. */
+export interface AbandonmentInput {
+  readonly status: number;
+  readonly isFallback: boolean;
+  readonly appealRound: number;
+  readonly currentRuling: number;
+}
+
+/** Distinguish a buyer-ABANDONED round-0 dispute from a contested seller-win —
+ *  both land the SAME terminal `DisputeEndedPublisherWon` status with
+ *  `wasFallback = false`, so the status alone can't separate them (D5). The
+ *  discriminator is the court's `currentRuling` (= `disputes(id).finalRuling`):
+ *    - Abandonment: the round-0 vote reached NO majority (`finalize` set
+ *      `finalRuling = 0`), the escrow went to `AwaitingRetrial`, the buyer let
+ *      the retrial window lapse, and `triggerDefaultFinalization` (round-0 only)
+ *      settled it publisher-won → `currentRuling === RULING.None`, `appealRound
+ *      === 0`, NOT a fallback.
+ *    - Contested seller-win: a `SellerWins` majority → `currentRuling ===
+ *      RULING.SellerWins`.
+ *  (Note: `rulingHistory` is NOT empty for an abandonment — `finalize` records
+ *  the no-majority round as `roundRuling[0] = 1`, i.e. a "No majority" entry —
+ *  so `currentRuling === None` is the reliable signal, not history length.)
+ *  Like `isFallback`, this is only knowable from the fetched `CourtState`, so it
+ *  is accurate post-expand (see `DisputeHistory`); the collapsed line can't claim
+ *  it. The robust on-chain abandonment flag is deferred (needs a redeploy). */
+export function isAbandonment(input: AbandonmentInput): boolean {
+  return (
+    input.status === ESCROW_STATUS.DisputeEndedPublisherWon &&
+    !input.isFallback &&
+    input.appealRound === 0 &&
+    input.currentRuling === RULING.None
+  );
+}
+
 /** Terminal-outcome label that disambiguates the 50/50 fallback (which lands in
- *  the `DisputeEndedPublisherWon` status) from a genuine publisher win.
- *  Perspective-aware via `isBuyer`: the same terminal status reads "you were
- *  refunded" / "publisher won" for the buyer but "buyer was refunded" / "you
- *  won" for the publisher. The 50/50 fallback copy is role-neutral. */
+ *  the `DisputeEndedPublisherWon` status) from a genuine publisher win, and —
+ *  when `wasAbandoned` (from `isAbandonment`, post-expand only) — a buyer-
+ *  abandoned default verdict from a contested seller-win (D5). Perspective-aware
+ *  via `isBuyer`: the same terminal status reads "you were refunded" / "publisher
+ *  won" for the buyer but "buyer was refunded" / "you won" for the publisher. The
+ *  50/50 fallback copy is role-neutral; the abandonment copy names which party
+ *  abandoned. */
 export function disputeOutcomeLabel(
   status: number,
   isFallback: boolean,
-  isBuyer: boolean
+  isBuyer: boolean,
+  wasAbandoned = false
 ): string | null {
   if (status === ESCROW_STATUS.DisputeEndedBuyerWon) {
     return isBuyer ? "Dispute resolved — you were refunded" : "Dispute resolved — the buyer was refunded";
   }
   if (status === ESCROW_STATUS.DisputeEndedPublisherWon) {
     if (isFallback) return "Settled 50/50 — no majority after appeals";
+    if (wasAbandoned) {
+      return isBuyer
+        ? "Publisher won by default — you abandoned the dispute"
+        : "Publisher won by default — the buyer abandoned the dispute";
+    }
     return isBuyer ? "Dispute resolved — publisher won" : "Dispute resolved — you won";
   }
   return null;
