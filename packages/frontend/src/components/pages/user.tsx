@@ -24,6 +24,7 @@ import { errMessage } from "@/lib/fmt";
 import { listingRatingAverage } from "@/lib/purchase";
 import { isEmptyProfile, type ProfileManifest } from "@/lib/profile";
 import { usePublisherListings } from "@/lib/listings/use-publisher-listings";
+import { isNotAPublisher } from "@/lib/listings/publisher";
 import { useChain } from "@/components/providers/chain-provider";
 import { useViem } from "@/components/providers/viem-provider";
 import { useWallet } from "@/components/providers/viem-wallet-provider";
@@ -47,13 +48,6 @@ type ProfileState =
       profileManifestId: Hex;
       listingsIdxs: readonly bigint[];
     };
-
-/** `getPublisherProfile` reverts `NotAPublisher` for any address that never
- *  registered — classify it (regex on the message, the codebase's custom-error
- *  convention) so the route renders an empty state instead of a read error. */
-function isNotAPublisher(err: unknown): boolean {
-  return /NotAPublisher/i.test(errMessage(err));
-}
 
 /** `getAddress` accepts lower/upper/checksummed hex and throws otherwise — the
  *  one validation between a malformed `/user/:address` param and a contract call. */

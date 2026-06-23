@@ -1,13 +1,19 @@
 // "Your listings" account-page section (M13.1).
 //
-// Filters the unsold + under-staked sentinels (`getListings(0, …)` +
-// `getListings(3, …)`) by `listing.publisher === walletAddr` and
-// exposes three actions per row:
+// Enumerates the connected publisher's OWN listings via the append-only
+// publisher index (`getPublisherProfile(address).listingsIdxs`, resolved by the
+// bounded chunked multicall in `usePublisherListings`) — NOT a sentinel
+// page-walk over the global feed (M24.3). The index retains Sold/Delisted idxs
+// (only `status` flips; `exists` stays true), so sold-out, single-copy-sold,
+// and delisted listings all surface here — the publisher can then act on
+// disputes raised against them. Each row exposes:
 //   - **Top up stake** (inline ETH amount)
 //   - **Delist** (gated on `liveEscrowCount === 0`)
 //   - **Re-list with different stake** (bundled delist+create as one
 //     `BurnerProxy.executeBatch` per spec §3.2.1; no wallet popup unless
 //     the burner is short on the new stake)
+// plus an under-staked badge re-derived client-side from `isUnderStaked` (the
+// on-chain stake gate) rather than sentinel membership (M24.3).
 //
 // All write paths require `featuresFor(chainId).fheWritesEnabled` AND a
 // derived burner. Below those gates the section renders an inline
@@ -37,6 +43,8 @@ import {
   topUpListingStake,
   type StakeOpDeps,
 } from "@/lib/listings/manage";
+import { usePublisherListings } from "@/lib/listings/use-publisher-listings";
+import { isNotAPublisher, isUnderStaked } from "@/lib/listings/publisher";
 import { fetchPrivateEnc, fetchPublicMd, manifestExists } from "@/lib/arweave/fetch";
 import {
   decryptPrivate,
@@ -79,13 +87,16 @@ type ListingIdx = GetListingsReturn[1][number];
 interface OwnedRow {
   readonly listingIdx: ListingIdx;
   readonly listing: ListingData;
-  readonly sentinel: "unsold" | "under-staked";
 }
 
-const SENTINELS: ReadonlyArray<{ idx: bigint; kind: OwnedRow["sentinel"] }> = [
-  { idx: 0n, kind: "unsold" },
-  { idx: 3n, kind: "under-staked" },
-];
+/** The `getPublisherProfile` read state. `not-publisher` (the `NotAPublisher`
+ *  revert) and a `ready` empty list both render the empty state; a genuine read
+ *  failure surfaces as an error alert instead. */
+type ProfileRead =
+  | { kind: "loading" }
+  | { kind: "ready"; idxs: readonly bigint[] }
+  | { kind: "not-publisher" }
+  | { kind: "error"; message: string };
 
 /** The escrow statuses with a LIVE dispute the publisher can act on (mirrors the
  *  buyer's `disputeActive`). Terminal `DisputeEnded*` are excluded — their
@@ -117,50 +128,63 @@ export function MyListingsSection() {
   const { burner } = useBurner();
   const features = featuresFor(chain.id);
 
-  const [rows, setRows] = useState<readonly OwnedRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  // Enumerate the publisher's own listings off the append-only publisher index
+  // (M24.3) — O(yours), not a 50-page sentinel walk over the global feed. A
+  // `NotAPublisher` revert (this wallet never published) is classified into the
+  // empty state, not a read error.
+  const [profile, setProfile] = useState<ProfileRead>({ kind: "loading" });
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   useEffect(() => {
     if (!address) {
-      setRows([]);
+      setProfile({ kind: "ready", idxs: [] });
       return;
     }
-    setLoading(true);
+    let cancelled = false;
+    setProfile({ kind: "loading" });
     (async () => {
       try {
-        const collected: OwnedRow[] = [];
-        for (const sentinel of SENTINELS) {
-          // Page-walk the whole feed: getListings caps a fetch at 20 and new
-          // listings link at the TAIL, so a single page would silently hide
-          // every listing past the first 20. Continuation start is the last
-          // returned listing's node (node idx = listing idx + 4; sentinels
-          // occupy nodes 0–3) and the walk is start-exclusive.
-          let start = sentinel.idx;
-          for (let page = 0; page < 50; page++) {
-            const [listings_, idxs] = await publicClient.readContract({
-              address: FHEListingsGate.address,
-              abi: FHEListingsGate.abi,
-              functionName: "getListings",
-              args: [start, 20, false],
-            });
-            listings_.forEach((listing, i) => {
-              if (listing.publisher.toLowerCase() === address.toLowerCase()) {
-                collected.push({ listingIdx: idxs[i], listing, sentinel: sentinel.kind });
-              }
-            });
-            if (idxs.length < 20) break;
-            start = idxs[idxs.length - 1] + 4n;
-          }
-        }
-        setRows(collected);
+        const [, , listingsIdxs] = await publicClient.readContract({
+          address: FHEListingsGate.address,
+          abi: FHEListingsGate.abi,
+          functionName: "getPublisherProfile",
+          args: [address],
+        });
+        if (!cancelled) setProfile({ kind: "ready", idxs: listingsIdxs });
       } catch (err) {
-        console.error("MyListingsSection: read failed", err);
-      } finally {
-        setLoading(false);
+        if (cancelled) return;
+        if (isNotAPublisher(err)) {
+          setProfile({ kind: "not-publisher" });
+        } else {
+          console.error("MyListingsSection: getPublisherProfile failed", err);
+          setProfile({ kind: "error", message: errMessage(err) });
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [publicClient, address, refreshNonce]);
+
+  // Resolve the idxs through the bounded chunked multicall (reused from the
+  // `/user/:address` gallery — M21 bounded-reads: getters + one bounded
+  // multicall, never a getLogs scan). `refreshNonce` forces a re-read after an
+  // in-place stake write (top-up/delist) that leaves the append-only idx list —
+  // and thus the hook's idx key — unchanged. `exists` stays true through
+  // Sold/Delisted, so the hook drops only garbage idxs and those statuses
+  // surface (so `ListingDisputes` can mount for them).
+  const feed = usePublisherListings(
+    profile.kind === "ready" ? profile.idxs : [],
+    address ?? null,
+    refreshNonce
+  );
+
+  const rows = useMemo<readonly OwnedRow[]>(
+    () => feed.listings[0].map((listing, i) => ({ listingIdx: feed.listings[1][i], listing })),
+    [feed.listings]
+  );
+
+  const loading = profile.kind === "loading" || feed.loading;
 
   const proxyAddr = useMemo<Address | null>(() => {
     if (!burner) return null;
@@ -208,9 +232,14 @@ export function MyListingsSection() {
           <DeriveBurnerButton variant="inline" />
         </div>
       )}
+      {profile.kind === "error" && (
+        <div class="alert alert-error text-sm mb-2">
+          <span>Couldn't load your listings from the chain. {profile.message}</span>
+        </div>
+      )}
       {loading && <p class="text-sm">Loading…</p>}
-      {!loading && rows.length === 0 && (
-        <p class="text-sm text-base-content/70 m-0">You have no active or under-staked listings.</p>
+      {!loading && profile.kind !== "error" && rows.length === 0 && (
+        <p class="text-sm text-base-content/70 m-0">You haven't published any listings yet.</p>
       )}
       <div class="flex flex-col gap-3">
         {rows.map((row) => (
@@ -257,7 +286,7 @@ function OwnedListingRow({
   getDeps,
   onActionDone,
 }: OwnedListingRowProps) {
-  const { listingIdx, listing, sentinel } = row;
+  const { listingIdx, listing } = row;
   const title = hexToString(listing.title).replace(/\0/g, "") || "Untitled";
 
   const [topUpEth, setTopUpEth] = useState("");
@@ -388,7 +417,7 @@ function OwnedListingRow({
           <div class="text-sm text-base-content/70">
             #{listingIdx.toString()} · stake {stakeEth} ETH · {listing.liveEscrowCount.toString()}{" "}
             live escrow{listing.liveEscrowCount === 1 ? "" : "s"}
-            {sentinel === "under-staked" && (
+            {isUnderStaked(listing) && (
               <span class="badge badge-warning badge-sm ml-2">under-staked</span>
             )}
             {uploadChecking ? (

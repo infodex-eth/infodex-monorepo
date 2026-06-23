@@ -49,10 +49,17 @@ function chunk<T>(arr: readonly T[], size: number): T[][] {
  * Returns the empty feed until the publisher + a non-empty index list are known.
  * A per-listing read failure drops just that card; the publisher's locked-stake
  * cap is fetched once and applied to every resolved listing.
+ *
+ * `reloadKey` (optional): bump it to force a re-read when the idx list is
+ * unchanged but the underlying listings may have mutated in place — e.g. the
+ * `/account/published` manager refreshing displayed stake after a top-up/delist
+ * (the publisher index is append-only, so `idxKey` alone wouldn't change). The
+ * read-only `/user/:address` gallery omits it.
  */
 export function usePublisherListings(
   listingsIdxs: readonly bigint[],
-  publisher: Address | null
+  publisher: Address | null,
+  reloadKey?: unknown
 ): PublisherListingsFeed {
   const client = useViem();
   const [feed, setFeed] = useState<PublisherListingsFeed>(EMPTY_FEED);
@@ -161,7 +168,7 @@ export function usePublisherListings(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, publisher, idxKey]);
+  }, [client, publisher, idxKey, reloadKey]);
 
   return feed;
 }
