@@ -15,6 +15,7 @@ import { SecurityLimitations } from "@/components/disclosure/security-limitation
 import { fmtEth, trimEth } from "@/lib/fmt";
 import { BusyButton, Card } from "@/components/ui";
 import MarkdownViewer from "../markdown-viewer";
+import { BuyerDisputeStatus } from "../court/buyer-dispute-status";
 import { RatingBadge } from "./rating-badge";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -356,16 +357,22 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
           </div>
         );
       case "activeEscrow":
+        // The buyer holds an escrow that's in (or past) a dispute. Show its live
+        // court state / terminal outcome inline (D6) — augmenting, not replacing,
+        // the deep link to the Purchased tab where the dispute ACTIONS live.
         return (
-          <div class="alert alert-info text-sm">
-            <span>
-              You have an active escrow for this listing (status: {escrowStatusLabel(phase.status)}
-              ). Manage it from the{" "}
-              <Link href="/account/purchased" class="link">
-                Purchased tab in your account
-              </Link>
-              .
-            </span>
+          <div class="flex flex-col gap-2">
+            <div class="alert alert-info text-sm">
+              <span>
+                You have an active escrow for this listing (status:{" "}
+                {escrowStatusLabel(phase.status)}). Manage it from the{" "}
+                <Link href="/account/purchased" class="link">
+                  Purchased tab in your account
+                </Link>
+                .
+              </span>
+            </div>
+            <BuyerDisputeStatus escrowId={phase.escrowId} status={phase.status} />
           </div>
         );
       case "error":
