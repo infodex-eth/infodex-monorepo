@@ -5,8 +5,10 @@ rules baked into [`src/index.css`](../src/index.css) `@layer base` and the Daisy
 theme config; it invents none. New UI conforms to these rules.
 
 **Living specimen:** the [`/typography`](../src/components/pages/typography.tsx) route
-renders every base element with its canonical styling. When in doubt, look there (and
-at `@layer base`) before reaching for a utility class.
+renders every base element with its canonical styling — a **DEV-only** specimen since
+M24.1 (gated behind `import.meta.env.DEV` in `app.tsx`, so Vite tree-shakes it out of
+production builds; reachable at `/#/typography` under `pnpm dev`). When in doubt, look
+there (and at `@layer base`) before reaching for a utility class.
 
 **Enforced subset:** the four bans flagged 🛡 below are grep-checked in CI by
 `pnpm guard:design` (see [Enforcement](#enforcement)). The rest are review conventions —

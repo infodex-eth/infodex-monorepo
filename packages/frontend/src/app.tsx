@@ -31,7 +31,14 @@ export function App() {
             </AccountPageLayout>
           </Route>
 
-          <Route path="/typography" component={TypographyPage} />
+          {/* Dev-only living typography specimen (M24.1). `import.meta.env.DEV`
+              is statically `false` in a production build, so Vite drops this
+              branch and tree-shakes `TypographyPage` out of the shipped bundle —
+              reachable only at `/#/typography` under `pnpm dev`. Same gate as
+              `/dev/turbo` below; see docs/design-rules.md. */}
+          {import.meta.env.DEV && (
+            <Route path="/typography" component={TypographyPage} />
+          )}
 
           <Route path="/listings" component={ListingsPage} />
 

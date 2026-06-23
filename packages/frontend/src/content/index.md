@@ -5,10 +5,7 @@ Welcome to the index page! Notice how the headers and lists pick up your custom 
 Here are some features:
 
 - **Obsidian links**: Check out this link to [[about#^special-block|my about page block]]. ^obsidian-link-backlink
-- **Sanitization**: Try to `<script>alert('XSS')</script>` me. (It won't work!)
-- **Bad rendering**: Check out this important note: [[NonExistent#^123" class="btn btn-error btn-lg w-full fixed top-0 left-0 z-50|Click Here]].
-- **Bad rendering**: Check out this important note: [[about#^123" class="btn btn-error btn-lg w-full fixed top-0 left-0 z-50|Click Here]].
+- **Block references**: Anchor any paragraph with a `^block-id` and link straight to it from another note.
+- **Wiki-style backlinks**: Notes reference each other by title, building a small connected garden.
 
-[Hover Me, I'll hack you](<<https://example.com/><img> src="x" onerror="alert('CRITICAL_XSS')"&gt;)
-
-Hover over the link above to see the popup in action!
+Visit the [[about]] page to see these backlinks resolve.
