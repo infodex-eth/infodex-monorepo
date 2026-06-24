@@ -3,11 +3,18 @@ import type { ComponentChildren } from "preact";
 import { Link } from "wouter-preact";
 
 export default function AccountPageLayout({ children }: { children: ComponentChildren }) {
-  const { initializing, isConnected } = useWallet();
+  const { initializing, isConnected, address } = useWallet();
 
   return (
     <div class="flex flex-col gap-4">
-      <h1 class="m-0">Account</h1>
+      <div class="flex items-center justify-between gap-3">
+        <h1 class="m-0">Account</h1>
+        {isConnected && address && (
+          <Link href={`/user/${address}`} class="btn btn-sm btn-secondary no-underline">
+            View my page
+          </Link>
+        )}
+      </div>
       {!isConnected && !initializing && (
         <p class="text-sm text-base-content/70 m-0">
           Connect your wallet to view account details and manage your published listings.
