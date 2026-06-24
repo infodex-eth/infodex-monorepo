@@ -97,7 +97,13 @@ every `use-*.ts` hook, `src/lib/profile/**`, `src/lib/wallet/**`,
   above, `BUSL-1.1` for the rest of the app — so each file is self-describing.
   Until then, **this document is authoritative** for those files.
 - [ ] Wire up CLA Assistant on the GitHub repo (see `CLA.md`).
-- [ ] Consider registering the "InfoDEX" trademark (see `TRADEMARKS.md`).
+- [ ] **Trademark (US):** "InfoDEX" is a weak, descriptive mark already used by
+  others (a registered Australian "Infodex" in the computer class, a "Infodex"
+  document-search product, and more) — see `TRADEMARKS.md`. Before relying on the
+  brand as a moat, either run a US clearance search (USPTO classes 9 / 35 / 42 /
+  36 + a common-law web/crypto sweep) or **pick a more distinctive name**; then
+  file a US **intent-to-use** application to lock priority pre-launch. A
+  US-licensed attorney is required to file if you are domiciled outside the US.
 
 ---
 *Not legal advice. Have a lawyer review the license parameters, the Additional
