@@ -1,17 +1,20 @@
-// Live ETH/USD price read (M22.7.0).
+// Live ETH/USD price read (M22.7.0; M25.0 Chainlink oracle).
 //
-// `FHEListingsGate` keeps its own `ethPriceUsd8Dec` (8-decimal USD, e.g.
-// `2000_00000000` for $2000) and uses it for ALL stake-cost + buy-price wei
-// math: `weiPerCent = 1e24 / ethPriceUsd8Dec`. It is admin-settable in the
-// bounded range $100–$1,000,000 (`setEthPriceUsd`), so the old hardcoded $2000
-// frontend constant could diverge ~500× — over-pricing a stake suggestion or,
-// worse, UNDER-funding a buy so `buyListing` reverts `InsufficientFunds` (the
-// contract recomputes `costWei` from the live price the UI didn't read).
+// `FHEListingsGate.currentEthPriceUsd8Dec()` returns the live ETH/USD price
+// (8-decimal USD, e.g. `2000_00000000` for $2000) the contract uses for ALL
+// stake-cost + buy-price wei math: `weiPerCent = 1e24 / ethPriceUsd8Dec`.
+// M25.0 made this a Chainlink `AggregatorV3` read (was an admin-set scalar), so
+// the getter REVERTS on a stale / out-of-band / invalid feed — callers surface
+// that as "price unknown" and gate their write UI off (better than mis-pricing
+// a buy into `buyListing`'s `InsufficientFunds`: the contract recomputes
+// `costWei` from the same live read the UI didn't read).
 //
-// This is the contract's OWN price storage — NOT the header's Chainlink ETH/USD
-// strip (`root-layout.tsx`), which is display-only and a different feed. The
-// pure wei math lives in `lib/publish/stake.ts` (`weiPerCentFrom`); this module
-// only owns the on-chain read and the Preact hook that hoists it into callers.
+// This is the gate's OWN settlement read (band- + staleness-checked on-chain) —
+// distinct from the header's display-only direct Chainlink read in
+// `root-layout.tsx` (`featuresFor().ethUsdFeedAddress`). Use THIS for anything
+// that must equal settlement; the header strip is cosmetic. The pure wei math
+// lives in `lib/publish/stake.ts` (`weiPerCentFrom`); this module only owns the
+// on-chain read and the Preact hook that hoists it into callers.
 
 import { useEffect, useState } from "preact/hooks";
 import type { PublicClient } from "viem";
@@ -22,16 +25,17 @@ import { errMessage } from "@/lib/fmt";
 import { useChain } from "@/components/providers/chain-provider";
 import { useViem } from "@/components/providers/viem-provider";
 
-/** Read the live `ethPriceUsd8Dec` and derive `weiPerCent`. Async (the pure
- *  helpers cannot read chain) — same `publicClient.readContract` pattern as
- *  `lib/purchase/escrow.ts` / `purchases.ts`. Reverts if the gate has no code
- *  on this chain (mainnet has no deploy); callers treat that as "price
- *  unknown" and gate their write UI accordingly. */
+/** Read the live `currentEthPriceUsd8Dec()` and derive `weiPerCent`. Async (the
+ *  pure helpers cannot read chain) — same `publicClient.readContract` pattern as
+ *  `lib/purchase/escrow.ts` / `purchases.ts`. Reverts if the gate has no code on
+ *  this chain (mainnet has no deploy) OR (M25.0) if the Chainlink feed is stale /
+ *  out-of-band / invalid; callers treat either as "price unknown" and gate their
+ *  write UI accordingly. */
 async function readWeiPerCent(publicClient: PublicClient): Promise<bigint> {
   const ethPriceUsd8Dec = await publicClient.readContract({
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,
-    functionName: "ethPriceUsd8Dec",
+    functionName: "currentEthPriceUsd8Dec",
   });
   return weiPerCentFrom(ethPriceUsd8Dec as bigint);
 }
@@ -51,19 +55,20 @@ export function fmtUsdFromWei(wei: bigint, weiPerCent: bigint | null): string | 
 
 export interface WeiPerCentState {
   /** Live `1e24 / ethPriceUsd8Dec`, or `null` while loading / on read failure
-   *  (e.g. a chain with no gate deploy). Consumers must NOT fall back to a
-   *  hardcoded price — a wrong `weiPerCent` mis-prices the buy. */
+   *  (no gate deploy on this chain, or — M25.0 — a stale / out-of-band Chainlink
+   *  feed). Consumers must NOT fall back to a hardcoded price — a wrong
+   *  `weiPerCent` mis-prices the buy. */
   readonly weiPerCent: bigint | null;
   readonly loading: boolean;
   readonly error: string | null;
 }
 
-/** Read `FHEListingsGate.ethPriceUsd8Dec()` once per chain and expose the
+/** Read `FHEListingsGate.currentEthPriceUsd8Dec()` once per chain and expose the
  *  derived `weiPerCent`. Shared by the buy flow (`use-purchase-flow.ts`), the
  *  publish page, and the relist modal so the suggested stake + buy quote all
- *  track the SAME live price the contract will charge. Re-reads on chain
- *  switch. The price only changes via the admin `setEthPriceUsd` (rare), so a
- *  one-shot read — not a block watch — is sufficient. */
+ *  track the SAME live price the contract will charge. Re-reads on chain switch.
+ *  A one-shot read (not a block watch) — M25.0's Chainlink feed drifts slowly,
+ *  and a buy/publish re-reads it on-chain at write time anyway. */
 export function useWeiPerCent(): WeiPerCentState {
   const publicClient = useViem();
   const { chain } = useChain();
