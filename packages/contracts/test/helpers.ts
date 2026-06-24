@@ -8,6 +8,8 @@ import {
   FHEListingsGate,
   FHEListingsGate__factory,
   JurorCourt,
+  MockV3Aggregator,
+  MockV3Aggregator__factory,
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { ContractTransactionResponse, Signer } from "ethers";
@@ -173,18 +175,44 @@ export const TEST_WINDOWS = {
   safeFinalityBlocks: 4,
   /// Gate HardFinality block-delta (`allowBuyerToAccess`).
   hardFinalityBlocks: 64,
-  /// Gate `ethPriceUsd8Dec` (8-decimal USD price of 1 ETH = 2000_00000000).
+  /// M25.0: the seed answer for the test `MockV3Aggregator` ETH/USD feed
+  /// (8-decimal USD price of 1 ETH = 2000_00000000). The gate now reads the
+  /// feed instead of a stored scalar (`deployMockAggregator` / `gateCtorArgs`).
   ethPriceUsd8Dec: 2000_00000000n,
 } as const;
 
-/// Spread into a `FHEListingsGate` deploy: the 5 constructor args in order.
-export const GATE_CTOR_ARGS = [
-  TEST_WINDOWS.disputeWindow,
-  TEST_WINDOWS.appealWindow,
-  TEST_WINDOWS.safeFinalityBlocks,
-  TEST_WINDOWS.hardFinalityBlocks,
-  TEST_WINDOWS.ethPriceUsd8Dec,
-] as const;
+/// M25.0: deploy a Chainlink-shaped `MockV3Aggregator` ETH/USD feed for tests
+/// (8 decimals, seeded at $2000 by default — matching the production feed
+/// units). `updateAnswer(price)` re-seeds it fresh (`updatedAt = now`);
+/// `updateRoundData(round, price, ts, startedAt)` forces an arbitrary
+/// (stale / out-of-band) round for negative tests. The live Sepolia/mainnet
+/// deploy wires the real on-chain feed instead.
+export async function deployMockAggregator(
+  deployer: HardhatEthersSigner,
+  opts?: { decimals?: number; answer?: bigint },
+): Promise<MockV3Aggregator> {
+  const decimals = opts?.decimals ?? 8;
+  const answer = opts?.answer ?? TEST_WINDOWS.ethPriceUsd8Dec;
+  const factory = (await ethers.getContractFactory(
+    "MockV3Aggregator",
+    deployer,
+  )) as MockV3Aggregator__factory;
+  return (await factory.deploy(decimals, answer)) as MockV3Aggregator;
+}
+
+/// M25.0: build the 5 `FHEListingsGate` constructor args in order. The final
+/// arg is now the ETH/USD price-feed ADDRESS (a `MockV3Aggregator` in tests),
+/// replacing the old `ethPriceUsd8Dec` scalar. Deploy a feed with
+/// `deployMockAggregator` first, then spread `gateCtorArgs(await feed.getAddress())`.
+export function gateCtorArgs(priceFeed: string) {
+  return [
+    TEST_WINDOWS.disputeWindow,
+    TEST_WINDOWS.appealWindow,
+    TEST_WINDOWS.safeFinalityBlocks,
+    TEST_WINDOWS.hardFinalityBlocks,
+    priceFeed,
+  ] as const;
+}
 
 /// Route a `createListing` call through `proxy.executeBatch` — the only
 /// shape `FHEListingsGate` accepts after M4. Any ETH supplied through

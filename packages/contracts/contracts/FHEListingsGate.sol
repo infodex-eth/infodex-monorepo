@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/interfaces/AggregatorV3Interface.sol";
 import {FHE, euint128, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {DoublyLinkedListingsLib} from "./DoublyLinkedListingsLib.sol";
@@ -248,23 +249,35 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         `LISTING_FLOW_ROADMAP.md`.
     BurnerRegistry public burnerRegistry;
 
-    /// @notice M16.1: 8-decimal USD price of 1 ETH used to convert
-    ///         priceCentsUSD → wei for listing purchase and create-time
-    ///         snapshot. Was a `private constant`; now a storage var seeded
-    ///         from the constructor and mutable via `setEthPriceUsd` (OG-only).
-    ///         Settlement reads the frozen `snapshotCourtCostWei` /
-    ///         `snapshotDeterrenceWei`, never this live price, so the setter
-    ///         cannot perturb in-flight dispute payouts — it exists only to
-    ///         demonstrate that drift-immunity (M16.4 case 10).
-    uint256 public ethPriceUsd8Dec;
-    /// @notice M22.0 (M4): sane bounds for `ethPriceUsd8Dec` (8-decimal USD per
-    ///         ETH). The floor is non-zero — it both rejects the div-by-zero
-    ///         brick and caps `weiPerCent = 1e24 / ethPriceUsd8Dec` so a
-    ///         fat-fingered price cannot blow up listing/dispute wei. Band:
-    ///         $100 … $1,000,000 per ETH. Production default `2000_00000000`
-    ///         ($2,000) sits comfortably inside.
+    /// @notice M25.0: live ETH/USD price source — a Chainlink `AggregatorV3`
+    ///         feed (8-decimal USD per ETH), read on every `createListing`
+    ///         (create-time snapshot) and `buyListing` (live price). Replaces
+    ///         the admin-set `ethPriceUsd8Dec` scalar + its `setEthPriceUsd`
+    ///         setter (M16.1/M22.0), so the displayed price (the frontend reads
+    ///         `currentEthPriceUsd8Dec()`) and the settlement price can no longer
+    ///         drift apart, and there is no admin price path left to perturb it.
+    ///         Chainlink ETH/USD is already 8-dec → maps 1:1 onto the old scalar
+    ///         (no rescale). Settlement still reads the frozen per-listing
+    ///         `snapshotCourtCostWei` / `snapshotDeterrenceWei`, never this live
+    ///         feed, so in-flight dispute payouts are unaffected by a price move.
+    ///         Immutable: wired once at deploy (Sepolia ETH/USD on testnet; a
+    ///         `MockV3Aggregator` on localhost/hardhat — see `deploy/deploy.ts`).
+    AggregatorV3Interface public immutable priceFeed;
+    /// @notice M22.0 (M4): sane bounds for the ETH/USD price (8-decimal USD per
+    ///         ETH) returned by `priceFeed`. The floor is non-zero — it both
+    ///         rejects a zero/garbage feed answer and caps
+    ///         `weiPerCent = 1e24 / price` so a wildly-wrong feed value cannot
+    ///         blow up listing/dispute wei. Band: $100 … $1,000,000 per ETH.
+    ///         A live ETH/USD read sits comfortably inside.
     uint256 private constant MIN_ETH_PRICE_USD_8_DEC = 100_00000000;
     uint256 private constant MAX_ETH_PRICE_USD_8_DEC = 1_000_000_00000000;
+    /// @notice M25.0: max age (seconds) of a Chainlink round before
+    ///         `_ethPriceUsd8Dec()` rejects it as stale. The Sepolia ETH/USD
+    ///         feed has a 1h heartbeat; 6h gives headroom for an occasionally
+    ///         missed testnet round while still rejecting a frozen/dead feed. A
+    ///         mainnet deploy (deferred) should tighten this toward the feed's
+    ///         heartbeat + a small buffer.
+    uint256 private constant MAX_PRICE_STALENESS = 6 hours;
     // Wei-denominated base court cost per STAKE_REDESIGN_SPEC.md §3.3.1 and
     // game-theory.md §"Court tiers" (Small base). Pinned in wei so dispute
     // payouts do not drift with a future ETH/USD oracle.
@@ -287,21 +300,30 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///                            (threaded into `EscrowLib.resolveDispute`).
     /// @param _safeFinalityBlocks Block-delta for SafeFinality content release.
     /// @param _hardFinalityBlocks Block-delta for HardFinality content release.
-    /// @param _ethPriceUsd8Dec    Initial 8-decimal USD price of 1 ETH
-    ///                            (production default `2000_00000000`).
+    /// @param _priceFeed          M25.0: Chainlink ETH/USD `AggregatorV3` feed
+    ///                            (8-decimal USD per ETH). Sepolia ETH/USD on
+    ///                            testnet; a `MockV3Aggregator` on localhost.
     constructor(
         uint64 _disputeWindow,
         uint48 _appealWindow,
         uint64 _safeFinalityBlocks,
         uint64 _hardFinalityBlocks,
-        uint256 _ethPriceUsd8Dec
+        address _priceFeed
     ) {
         linkedListings.initialize();
         publishers.push(
-            Publisher({selfAddress: address(0), profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+            Publisher({
+                selfAddress: address(0),
+                profileManifestId: bytes32(0),
+                listingsIdxs: new uint64[](0)
+            })
         );
         publishers.push(
-            Publisher({selfAddress: msg.sender, profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+            Publisher({
+                selfAddress: msg.sender,
+                profileManifestId: bytes32(0),
+                listingsIdxs: new uint64[](0)
+            })
         );
         publisherToIdx[msg.sender] = 1;
 
@@ -309,10 +331,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         appealWindow = _appealWindow;
         safeFinalityBlocks = _safeFinalityBlocks;
         hardFinalityBlocks = _hardFinalityBlocks;
-        // M22.0 (M4): a zero/insane deploy price bricks every buy/create just
-        // as fatally as a bad setter call — validate both through one helper.
-        _requireSaneEthPrice(_ethPriceUsd8Dec);
-        ethPriceUsd8Dec = _ethPriceUsd8Dec;
+        // M25.0: wire the immutable ETH/USD feed. A zero wiring would brick every
+        // buy/create at the first `latestRoundData()` read; reject it up front.
+        // The answer itself is validated lazily on every read (`_ethPriceUsd8Dec`).
+        if (_priceFeed == address(0)) revert InvalidPriceFeed();
+        priceFeed = AggregatorV3Interface(_priceFeed);
     }
 
     error NotOg();
@@ -359,11 +382,24 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     /// @notice M22.0 (M3): reverted when `setArbitrator` is wired to the zero
     ///         address — the court is mandatory for any dispute path.
     error InvalidArbitrator();
-    /// @notice M22.0 (M4): reverted when `setEthPriceUsd` (or the constructor)
-    ///         is given a price outside `[MIN_ETH_PRICE_USD_8_DEC,
-    ///         MAX_ETH_PRICE_USD_8_DEC]`. A zero (or absurd) price bricks every
-    ///         buy/create via the `weiPerCent = 1e24 / ethPriceUsd8Dec` divide.
+    /// @notice M22.0 (M4): reverted by `_ethPriceUsd8Dec()` when the Chainlink
+    ///         feed answer is outside `[MIN_ETH_PRICE_USD_8_DEC,
+    ///         MAX_ETH_PRICE_USD_8_DEC]`. A zero (or absurd) price would brick
+    ///         every buy/create via the `weiPerCent = 1e24 / price` divide.
     error EthPriceOutOfBounds();
+    /// @notice M25.0: reverted by `_ethPriceUsd8Dec()` when the latest Chainlink
+    ///         round is older than `MAX_PRICE_STALENESS` — the feed is frozen /
+    ///         dead and the price cannot be trusted for a buy/create.
+    error StalePriceFeed();
+    /// @notice M25.0: reverted when the price feed is wired to the zero address
+    ///         (constructor) or returns a non-positive answer / uninitialized
+    ///         round (`_ethPriceUsd8Dec()`).
+    error InvalidPriceFeed();
+    /// @notice M25.0: reverted by `submitEvidence` when the escrow is not in a
+    ///         live-dispute state (`InDispute` / `AwaitingRetrial` /
+    ///         `AwaitingFinalization`). Evidence is meaningless before a dispute
+    ///         exists or after it has settled (Kleros / ERC-1497 alignment).
+    error DisputeNotLive();
     /// @notice Reverted when `createListing` is called with `manifestId` set
     ///         to `bytes32(0)`. The on-chain commitment to the off-chain
     ///         bundle is mandatory.
@@ -426,23 +462,39 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         arbitratorContract = IArbitrator(_arbitrator);
     }
 
-    /// @notice M16.1: update the live ETH/USD price (8 decimals). OG-only.
-    ///         Only `createListing` (snapshotting fresh costs) and `buyListing`
-    ///         (computing the purchase price) read it; every dispute payout
-    ///         reads the per-listing snapshot frozen at create time, so this
-    ///         setter cannot retroactively perturb an in-flight settlement.
-    ///         M22.0 (M4): bounded — see `_requireSaneEthPrice`.
-    /// @param  _ethPriceUsd8Dec New 8-decimal USD price of 1 ETH.
-    function setEthPriceUsd(uint256 _ethPriceUsd8Dec) external isOg {
-        _requireSaneEthPrice(_ethPriceUsd8Dec);
-        ethPriceUsd8Dec = _ethPriceUsd8Dec;
+    /// @notice M25.0: read the live ETH/USD price (8-decimal USD per ETH) from
+    ///         the Chainlink feed, reverting on a non-positive answer / unset
+    ///         round (`InvalidPriceFeed`), a stale round (`StalePriceFeed`,
+    ///         > `MAX_PRICE_STALENESS`), or a value outside the sane
+    ///         `[MIN, MAX]` band (`EthPriceOutOfBounds`). `createListing`
+    ///         snapshots it at create time; `buyListing` recomputes the live
+    ///         purchase price from it. Dispute payouts read the per-listing
+    ///         snapshot, never this — so a price move cannot perturb an
+    ///         in-flight settlement.
+    function _ethPriceUsd8Dec() internal view returns (uint256) {
+        (, int256 answer, , uint256 updatedAt, ) = priceFeed.latestRoundData();
+        if (answer <= 0 || updatedAt == 0) revert InvalidPriceFeed();
+        if (block.timestamp - updatedAt > MAX_PRICE_STALENESS) revert StalePriceFeed();
+        uint256 price = uint256(answer);
+        _requireSaneEthPrice(price);
+        return price;
+    }
+
+    /// @notice M25.0: the live Chainlink ETH/USD price (8-decimal USD per ETH)
+    ///         the contract will charge on `buyListing` and snapshot on
+    ///         `createListing`. The frontend reads THIS getter (was the
+    ///         `ethPriceUsd8Dec` storage getter) so the displayed price equals
+    ///         the settlement price — no static / admin-set drift. Reverts on a
+    ///         stale / out-of-band / invalid feed (see `_ethPriceUsd8Dec`).
+    function currentEthPriceUsd8Dec() external view returns (uint256) {
+        return _ethPriceUsd8Dec();
     }
 
     /// @notice M22.0 (M4): revert unless `priceUsd8Dec` is within the sane
     ///         `[MIN_ETH_PRICE_USD_8_DEC, MAX_ETH_PRICE_USD_8_DEC]` band. The
-    ///         non-zero floor guards `weiPerCent = 1e24 / ethPriceUsd8Dec`
-    ///         against a div-by-zero brick (and against a fat-fingered tiny
-    ///         price exploding the wei conversion).
+    ///         non-zero floor guards `weiPerCent = 1e24 / price` against a
+    ///         div-by-zero brick (and against a wildly-wrong feed value
+    ///         exploding the wei conversion).
     function _requireSaneEthPrice(uint256 priceUsd8Dec) internal pure {
         if (priceUsd8Dec < MIN_ETH_PRICE_USD_8_DEC || priceUsd8Dec > MAX_ETH_PRICE_USD_8_DEC)
             revert EthPriceOutOfBounds();
@@ -528,7 +580,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         uint64 idx = uint64(publishers.length);
         publishers.push(
-            Publisher({selfAddress: msg.sender, profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+            Publisher({
+                selfAddress: msg.sender,
+                profileManifestId: bytes32(0),
+                listingsIdxs: new uint64[](0)
+            })
         );
         publisherToIdx[msg.sender] = idx;
     }
@@ -628,15 +684,15 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         // Freeze dispute-cost split into the listing at create time per
         // STAKE_REDESIGN_SPEC.md §3.3.2. BASE_COURT_COST_WEI is wei-flat;
-        // the percentage components remain price-proportional. M16.1: reads
-        // the live `ethPriceUsd8Dec` and snapshots the result, so a later
-        // `setEthPriceUsd` only affects listings created after it.
-        uint256 weiPerCent = 1e24 / ethPriceUsd8Dec;
+        // the percentage components remain price-proportional. M25.0: reads the
+        // live Chainlink ETH/USD price and snapshots the result, so a later
+        // price move only affects listings created after it.
+        uint256 weiPerCent = 1e24 / _ethPriceUsd8Dec();
         // M22.8 (L2): SafeCast the dispute-cost snapshots. Bounded by
         // construction (priceCentsUSD fits the listing's USD-cent field), so
         // this is defense-in-depth — a SafeCast revert beats a silent truncation.
-        uint128 courtCostWei =
-            (BASE_COURT_COST_WEI + ((uint256(priceCentsUSD) * 3) / 100) * weiPerCent).toUint128();
+        uint128 courtCostWei = (BASE_COURT_COST_WEI +
+            ((uint256(priceCentsUSD) * 3) / 100) * weiPerCent).toUint128();
         uint128 deterrenceWei = (((uint256(priceCentsUSD) * 10) / 100) * weiPerCent).toUint128();
 
         euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
@@ -651,7 +707,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             // here — that helper uses `msg.sender`, which is the proxy).
             uint64 pIdx = uint64(publishers.length);
             publishers.push(
-                Publisher({selfAddress: wallet, profileManifestId: bytes32(0), listingsIdxs: new uint64[](0)})
+                Publisher({
+                    selfAddress: wallet,
+                    profileManifestId: bytes32(0),
+                    listingsIdxs: new uint64[](0)
+                })
             );
             publisherToIdx[wallet] = pIdx;
         }
@@ -807,9 +867,9 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         Listing memory listing = listings[listingIdx];
         if (listing.status != ListingStatus.Active) revert ListingIsSoldOut();
 
-        // M16.1: live ETH price (OG-tunable). The buyer pays at the current
+        // M25.0: live Chainlink ETH/USD price. The buyer pays at the current
         // price; the listing's frozen snapshot governs any later dispute.
-        uint256 weiPerCent = 1e24 / ethPriceUsd8Dec;
+        uint256 weiPerCent = 1e24 / _ethPriceUsd8Dec();
         uint256 costWei = uint256(listing.priceCentsUSD) * weiPerCent;
 
         if (msg.value < costWei) revert InsufficientFunds();
@@ -987,6 +1047,17 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (msg.sender != escrow.buyer && msg.sender != escrow.seller) {
             revert NotAParty();
         }
+        // M25.0 (Kleros / ERC-1497 alignment): evidence is only meaningful while
+        // a dispute is live. Reject emits before a dispute exists or after it has
+        // settled; submission stays open / non-turn-based within the window (both
+        // parties, any round — InDispute, the AwaitingRetrial tie window, and the
+        // AwaitingFinalization majority-appeal window all still accept evidence).
+        EscrowLib.Status st = escrow.status;
+        if (
+            st != EscrowLib.Status.InDispute &&
+            st != EscrowLib.Status.AwaitingRetrial &&
+            st != EscrowLib.Status.AwaitingFinalization
+        ) revert DisputeNotLive();
         emit Evidence(arbitratorContract, escrowId, msg.sender, evidenceURI);
     }
 

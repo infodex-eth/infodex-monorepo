@@ -5,6 +5,7 @@ import {
   FHEListingsGate,
   JurorCourt,
   JurorCourt__factory,
+  MockV3Aggregator,
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
@@ -13,13 +14,14 @@ import { time } from "@nomicfoundation/hardhat-network-helpers";
 import {
   CourtVoters,
   CreateListingArgs,
-  GATE_CTOR_ARGS,
   TEST_IV,
   TEST_MANIFEST_ID,
   TEST_WINDOWS,
   createListingViaProxy,
   deployBurnerStack,
   deployGateFactory,
+  deployMockAggregator,
+  gateCtorArgs,
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
@@ -158,7 +160,10 @@ type Signers = {
 
 async function deployGate(deployer: HardhatEthersSigner) {
   const factory = await deployGateFactory(deployer);
-  const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+  const priceFeed = await deployMockAggregator(deployer);
+  const contract = (await factory.deploy(
+    ...gateCtorArgs(await priceFeed.getAddress()),
+  )) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(
     "JurorCourt",
@@ -173,6 +178,7 @@ async function deployGate(deployer: HardhatEthersSigner) {
     address: await contract.getAddress(),
     courtContract,
     courtAddress: await courtContract.getAddress(),
+    priceFeed,
   };
 }
 
@@ -221,6 +227,11 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
   let aliceProxyAddr: string;
   let carolProxy: BurnerProxy;
   let voters: CourtVoters;
+  // M25.0: the mock ETH/USD feed. This harness deploys ONCE and time-travels
+  // ~7 days across its later buys/creates, so the feed is re-seeded fresh (same
+  // $2000 → no wei-math change) inside `buy` / `createInfiniteListing` before
+  // each live price read, keeping it within `MAX_PRICE_STALENESS`.
+  let priceFeed: MockV3Aggregator;
 
   let priceCents: bigint;
   let cc: bigint;
@@ -261,6 +272,7 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       address: contractAddress,
       courtContract,
       courtAddress,
+      priceFeed,
     } = await deployGate(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
@@ -522,6 +534,9 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       TEST_MANIFEST_ID,
       "ipfs://dummy",
     ];
+    // M25.0: keep the once-deployed ETH/USD feed fresh — this harness creates
+    // listings after multi-day time-travel. Same $2000 ⇒ zero wei-math change.
+    await priceFeed.updateAnswer(TEST_WINDOWS.ethPriceUsd8Dec);
     await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, { value: stake });
     const idx = ledger.listingIds.length; // listings array index == creation order
     ledger.listingIds.push(idx);
@@ -537,6 +552,9 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     listingIdx: number,
     minCoverageWei: bigint = 0n,
   ): Promise<bigint> {
+    // M25.0: re-seed the feed fresh before the live buy-price read (same $2000),
+    // since this harness buys after multi-day time-travel. ETH-ledger-neutral.
+    await priceFeed.updateAnswer(TEST_WINDOWS.ethPriceUsd8Dec);
     await contract.connect(buyer).buyListing(listingIdx, minCoverageWei, { value: costWei });
     const eid = BigInt(ledger.escrowIds.length); // nextEscrowId is global, sequential
     ledger.escrowIds.push(eid);
@@ -544,7 +562,9 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
   }
 
   async function raise(buyer: HardhatEthersSigner, escrowId: bigint): Promise<void> {
-    await contract.connect(buyer).raiseDispute(escrowId, CourtTier.Small, "ar://evidence", { value: stake });
+    await contract
+      .connect(buyer)
+      .raiseDispute(escrowId, CourtTier.Small, "ar://evidence", { value: stake });
   }
 
   /// Drive a 3-0 majority verdict via the all-voted trigger (NO time advance) —
@@ -611,11 +631,14 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     await step("E3: round-0 no-majority verdict (+24h)", async () => {
       await ruleNoMajority(await disputeIdOf(E3));
     });
-    await step("E3: abandon → triggerDefaultFinalization (courtCost → platform, deterrence → buyer)", async () => {
-      await time.increase(TEST_WINDOWS.appealWindow + 10); // close the retrial window
-      await mirrorAbandon(E3); // M22.4 (M7): feeStore += courtCost (cc); deterrence (dt) → erin pending
-      await contract.triggerDefaultFinalization(E3);
-    });
+    await step(
+      "E3: abandon → triggerDefaultFinalization (courtCost → platform, deterrence → buyer)",
+      async () => {
+        await time.increase(TEST_WINDOWS.appealWindow + 10); // close the retrial window
+        await mirrorAbandon(E3); // M22.4 (M7): feeStore += courtCost (cc); deterrence (dt) → erin pending
+        await contract.triggerDefaultFinalization(E3);
+      },
+    );
 
     // ── Phase 2 — E0 (publisher appeal) + E1 (tie-appeal): build to the PEAK
     // concurrency assert. E0's verdicts use the all-voted trigger (no time

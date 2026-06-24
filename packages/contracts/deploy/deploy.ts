@@ -15,7 +15,29 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   const appealWindow = process.env.APPEAL_WINDOW_SECONDS ?? 86400;
   const safeFinalityBlocks = process.env.SAFE_FINALITY_BLOCKS ?? 4;
   const hardFinalityBlocks = process.env.HARD_FINALITY_BLOCKS ?? 64;
-  const ethPriceUsd8Dec = process.env.ETH_PRICE_USD_8DEC ?? "200000000000"; // 2000_00000000
+
+  // M25.0: ETH/USD price is now sourced from a Chainlink AggregatorV3 feed
+  // (replacing the admin-set scalar), so the displayed price (the FE reads
+  // `currentEthPriceUsd8Dec()`) equals the settlement price. Live networks wire
+  // the canonical on-chain feed; localhost/hardhat deploys a MockV3Aggregator
+  // seeded at $2000 (8-dec). Mainnet launch (its feed) is explicitly deferred.
+  const ETH_USD_FEEDS: Record<string, string> = {
+    // Chainlink ETH/USD on Sepolia (8-decimal, 1h heartbeat).
+    sepolia: "0x694AA1769357215DE4FAC081bf1f309aDC325306",
+  };
+  let priceFeedAddress = ETH_USD_FEEDS[hre.network.name];
+  if (!priceFeedAddress) {
+    const seededPrice = process.env.ETH_PRICE_USD_8DEC ?? "200000000000"; // 2000_00000000
+    const deployedMockFeed = await deploy("MockV3Aggregator", {
+      from: deployer,
+      args: [8, seededPrice],
+      log: true,
+    });
+    priceFeedAddress = deployedMockFeed.address;
+    console.log(`MockV3Aggregator (local ETH/USD feed): `, priceFeedAddress);
+  } else {
+    console.log(`Using on-chain ETH/USD feed for ${hre.network.name}: `, priceFeedAddress);
+  }
 
   // Deploy JurorCourt
   const deployedJurorCourt = await deploy("JurorCourt", {
@@ -45,7 +67,7 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   // Deploy FHEListingsGate, linking the two libraries into its bytecode.
   const deployedFHEListingsGate = await deploy("FHEListingsGate", {
     from: deployer,
-    args: [disputeWindow, appealWindow, safeFinalityBlocks, hardFinalityBlocks, ethPriceUsd8Dec],
+    args: [disputeWindow, appealWindow, safeFinalityBlocks, hardFinalityBlocks, priceFeedAddress],
     libraries: {
       EscrowLib: deployedEscrowLib.address,
       DoublyLinkedListingsLib: deployedListingsLib.address,

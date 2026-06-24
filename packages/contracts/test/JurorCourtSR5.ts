@@ -6,6 +6,7 @@ import {
   FHEListingsGate,
   JurorCourt,
   JurorCourt__factory,
+  MockV3Aggregator,
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
@@ -14,13 +15,14 @@ import { time } from "@nomicfoundation/hardhat-network-helpers";
 import {
   CourtVoters,
   CreateListingArgs,
-  GATE_CTOR_ARGS,
   TEST_IV,
   TEST_MANIFEST_ID,
   TEST_WINDOWS,
   createListingViaProxy,
   deployBurnerStack,
   deployGateFactory,
+  deployMockAggregator,
+  gateCtorArgs,
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
@@ -78,7 +80,10 @@ type Signers = {
 
 async function deployGate(deployer: HardhatEthersSigner) {
   const factory = await deployGateFactory(deployer);
-  const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+  const priceFeed = await deployMockAggregator(deployer);
+  const contract = (await factory.deploy(
+    ...gateCtorArgs(await priceFeed.getAddress()),
+  )) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(
     "JurorCourt",
@@ -93,6 +98,7 @@ async function deployGate(deployer: HardhatEthersSigner) {
     address: await contract.getAddress(),
     courtContract,
     courtAddress: await courtContract.getAddress(),
+    priceFeed,
   };
 }
 
@@ -132,6 +138,10 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
   let bobProxy: BurnerProxy;
   let bobProxyAddr: string;
   let voters: CourtVoters;
+  // M25.0: the mock ETH/USD feed, re-seeded fresh before a `createListing` that
+  // runs after the suite has time-travelled (the M7 second-listing case), so the
+  // live price read does not trip the `MAX_PRICE_STALENESS` guard.
+  let priceFeed: MockV3Aggregator;
 
   let priceCents: bigint;
   let cc: bigint;
@@ -156,7 +166,12 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
   });
 
   beforeEach(async () => {
-    ({ contract, address: contractAddress, courtContract } = await deployGate(signers.deployer));
+    ({
+      contract,
+      address: contractAddress,
+      courtContract,
+      priceFeed,
+    } = await deployGate(signers.deployer));
     courtAddress = await courtContract.getAddress();
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
@@ -214,7 +229,9 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       value: stake,
     });
     await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-    await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
+    await contract
+      .connect(signers.bob)
+      .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
     return 0n;
   }
 
@@ -1115,7 +1132,9 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         value: stake,
       });
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
       return 0n;
     }
 
@@ -1141,6 +1160,11 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         TEST_MANIFEST_ID,
         "ipfs://dummy",
       ];
+      // M25.0: `createListing` reads the live ETH/USD feed. The M7 test calls
+      // this AFTER ~24h+ of `time.increase`, which would otherwise leave the
+      // mock round stale (> MAX_PRICE_STALENESS). Re-seed it fresh at the SAME
+      // $2000 (no wei-math change) right before the create.
+      await priceFeed.updateAnswer(TEST_WINDOWS.ethPriceUsd8Dec);
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
         value: opts.stake,
       });
@@ -1324,7 +1348,9 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(await contract.publisherLockedStakeWei(signers.alice.address)).to.eq(cc);
 
       await contract.connect(signers.bob).buyListing(0n, cc, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
 
       // reservedCoverageWei still snapshots the (under-staked) cap = cc at buy —
       // but M7 means it is never credited on the abandonment path below.
@@ -1397,7 +1423,9 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       });
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       await contract.connect(signers.ai1).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
       await ruleNoMajority(0);
       await time.increase(24 * 60 * 60 + 10);
 

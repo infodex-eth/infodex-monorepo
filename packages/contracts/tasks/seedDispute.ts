@@ -72,8 +72,10 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
     const proxy = (await ethers.getContractAt("BurnerProxy", proxyAddr, burner)) as BurnerProxy;
 
     // Mirror the contract's integer math so the listing is exactly fully
-    // staked (sentinel 0) and the buy / dispute values are precise.
-    const ethPriceUsd8Dec = await gate.ethPriceUsd8Dec();
+    // staked (sentinel 0) and the buy / dispute values are precise. M25.0: the
+    // price now comes from the on-chain Chainlink feed via the getter (was the
+    // `ethPriceUsd8Dec` storage scalar).
+    const ethPriceUsd8Dec = await gate.currentEthPriceUsd8Dec();
     const weiPerCent = 10n ** 24n / ethPriceUsd8Dec;
     const courtCostWei = ethers.parseEther("0.0025") + ((priceCents * 3n) / 100n) * weiPerCent;
     const deterrenceWei = ((priceCents * 10n) / 100n) * weiPerCent;
@@ -144,7 +146,9 @@ task("task:seed-dispute", "Creates a listing, self-buys it, and raises a Small d
       `Raising Small dispute on escrow ${escrowId} (value ${ethers.formatEther(disputeValue)} ETH)...`,
     );
     const disputeReceipt = await (
-      await gate.connect(deployer).raiseDispute(escrowId, 0, "ar://evidence", { value: disputeValue })
+      await gate
+        .connect(deployer)
+        .raiseDispute(escrowId, 0, "ar://evidence", { value: disputeValue })
     ).wait();
     const disputeId = parseEventArg(gate, disputeReceipt!.logs, gateAddr, "Dispute", "_disputeID");
     console.log(

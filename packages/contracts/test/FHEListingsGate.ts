@@ -6,6 +6,7 @@ import {
   FHEListingsGate,
   JurorCourt,
   JurorCourt__factory,
+  MockV3Aggregator,
 } from "../types";
 import { FhevmType } from "@fhevm/hardhat-plugin";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
@@ -15,7 +16,6 @@ import { mine, time } from "@nomicfoundation/hardhat-network-helpers";
 import {
   CourtVoters,
   CreateListingArgs,
-  GATE_CTOR_ARGS,
   TEST_IV,
   TEST_MANIFEST_ID,
   TEST_WINDOWS,
@@ -25,7 +25,9 @@ import {
   createListingViaProxy,
   deployBurnerStack,
   deployGateFactory,
+  deployMockAggregator,
   finalizeDispute,
+  gateCtorArgs,
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
@@ -102,7 +104,10 @@ function deterrenceWeiFor(priceCents: bigint): bigint {
 
 async function deploy(deployer: HardhatEthersSigner) {
   const factory = await deployGateFactory(deployer);
-  const contract = (await factory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+  const priceFeed = await deployMockAggregator(deployer);
+  const contract = (await factory.deploy(
+    ...gateCtorArgs(await priceFeed.getAddress()),
+  )) as FHEListingsGate;
 
   const courtFactory = (await ethers.getContractFactory(
     "JurorCourt",
@@ -117,6 +122,7 @@ async function deploy(deployer: HardhatEthersSigner) {
     address: await contract.getAddress(),
     courtContract,
     courtAddress: await courtContract.getAddress(),
+    priceFeed,
   };
 }
 
@@ -135,6 +141,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
   let contractAddress: string;
   let courtAddress: string;
   let voters: CourtVoters;
+  // M25.0: the mock ETH/USD feed behind this fixture's gate, exposed so the
+  // oracle negative tests can drive it stale / out-of-band.
+  let priceFeed: MockV3Aggregator;
 
   // Burner stack — fresh per test (registry has process-wide state otherwise).
   let registry: BurnerRegistry;
@@ -169,6 +178,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       address: contractAddress,
       courtContract,
       courtAddress,
+      priceFeed,
     } = await deploy(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
@@ -337,7 +347,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
     it("setBurnerRegistry rejects zero address on a fresh deploy (InvalidBurnerRegistry)", async () => {
       const freshFactory = await deployGateFactory(signers.deployer);
-      const fresh = (await freshFactory.deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+      const freshFeed = await deployMockAggregator(signers.deployer);
+      const fresh = (await freshFactory.deploy(
+        ...gateCtorArgs(await freshFeed.getAddress()),
+      )) as FHEListingsGate;
       await expect(
         fresh.connect(signers.deployer).setBurnerRegistry(ethers.ZeroAddress),
       ).to.be.revertedWithCustomError(fresh, "InvalidBurnerRegistry");
@@ -404,7 +417,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       const costWei = priceCents * WEI_PER_CENT;
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
 
       const { keyCt } = await contract.listings(0);
 
@@ -776,7 +791,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       // Buyer raises dispute paying exactly the snapshot total. SR4: tier
       // = Small (v1 fast-lane) is the only accepted tier.
       const totalFee = cc + dt;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalFee });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalFee });
 
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
@@ -827,7 +844,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
           value: stakeAtCreate,
         });
         await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+        await contract
+          .connect(signers.bob)
+          .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
         const feeBefore = await ethers.provider.getBalance(contractAddress);
         // M16.0: admin + ai1 cast buyer ballots (no gate-balance effect); window
         // closes; anyone finalizes.
@@ -940,8 +959,12 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       expect(listing.status).to.eq(ListingStatus.Sold);
 
       // Raise both disputes BEFORE advancing time past the 24h window.
-      await contract.connect(b1).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
-      await contract.connect(b2).raiseDispute(1, CourtTier.Small, "ar://evidence", { value: cc + dt });
+      await contract
+        .connect(b1)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+      await contract
+        .connect(b2)
+        .raiseDispute(1, CourtTier.Small, "ar://evidence", { value: cc + dt });
 
       // M16.0: two concurrent disputes share one vote window, so we can't use
       // the single-dispute `ruleViaCourt` (it time-travels per call). Cast all
@@ -1435,7 +1458,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
 
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
@@ -1499,7 +1524,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     it("Finalization is permissionless: a non-admin drives the full finalize (M16.0)", async () => {
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
 
       // M16.0 replaced the admin-gated `executeRuling` with the permissionless
       // public-decryption `finalize`. admin + ai1 cast buyer ballots, then
@@ -1585,7 +1612,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
-        contract.connect(signers.charlie).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost }),
+        contract
+          .connect(signers.charlie)
+          .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost }),
       ).to.be.revertedWithCustomError(
         EscrowLib__factory.connect(contractAddress, signers.deployer),
         "OnlyBuyer",
@@ -1608,7 +1637,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await time.increase(24 * 60 * 60 + 120);
       const totalCost = courtCostWei + deterrenceWei;
       await expect(
-        contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost }),
+        contract
+          .connect(signers.bob)
+          .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost }),
       ).to.be.revertedWithCustomError(
         EscrowLib__factory.connect(contractAddress, signers.deployer),
         "DisputeWindowClosed",
@@ -1634,7 +1665,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     it("Seller cannot withdraw escrow that belongs to buyer", async () => {
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
       const totalCost = courtCostWei + deterrenceWei;
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: totalCost });
       // M16.0: admin + ai1 cast buyer ballots; window closes; anyone finalizes.
       await ruleViaCourt(
         courtContract,
@@ -1975,7 +2008,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         value: stake,
       });
       await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-      await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
       // M16.0: admin + ai1 cast ballots for the desired ruling (2 → buyer,
       // 1 → seller); window closes; anyone finalizes via public decryption.
       const votes = ruling === 2 ? { admin: 2n, ai1: 2n } : { admin: 1n, ai1: 1n };
@@ -2114,7 +2149,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         });
         await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
         expect(await contract.escrowDispute(0)).to.eq(0n);
-        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+        await contract
+          .connect(signers.bob)
+          .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
         // dispute 0 -> stored 1.
         expect(await contract.escrowDispute(0)).to.eq(1n);
       });
@@ -2132,7 +2169,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
           value: cc + dt,
         });
         await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
-        await contract.connect(signers.bob).raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+        await contract
+          .connect(signers.bob)
+          .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
         const votes = ruling === 2 ? { admin: 2n, ai1: 2n } : { admin: 1n, ai1: 1n };
         await ruleViaCourt(courtContract, courtAddress, voters, 0, votes, signers.deployer);
         await time.increase(24 * 60 * 60 + 10);
@@ -2249,18 +2288,20 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       });
 
       it("setArbitrator(0) on a fresh gate reverts InvalidArbitrator", async () => {
+        const freshFeed = await deployMockAggregator(signers.deployer);
         const fresh = (await (
           await deployGateFactory(signers.deployer)
-        ).deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+        ).deploy(...gateCtorArgs(await freshFeed.getAddress()))) as FHEListingsGate;
         await expect(
           fresh.connect(signers.deployer).setArbitrator.staticCall(ethers.ZeroAddress),
         ).to.be.revertedWithCustomError(fresh, "InvalidArbitrator");
       });
 
       it("first setArbitrator on a fresh gate succeeds, second reverts", async () => {
+        const freshFeed = await deployMockAggregator(signers.deployer);
         const fresh = (await (
           await deployGateFactory(signers.deployer)
-        ).deploy(...GATE_CTOR_ARGS)) as FHEListingsGate;
+        ).deploy(...gateCtorArgs(await freshFeed.getAddress()))) as FHEListingsGate;
         await fresh.connect(signers.deployer).setArbitrator(signers.alice.address);
         await expect(
           fresh.connect(signers.deployer).setArbitrator.staticCall(signers.bob.address),
@@ -2268,41 +2309,78 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       });
     });
 
-    describe("M4 — bounded setEthPriceUsd", () => {
-      it("setEthPriceUsd(0) reverts EthPriceOutOfBounds", async () => {
+    // M25.0: the ETH/USD price is now sourced live from a Chainlink
+    // `AggregatorV3` feed (the admin `setEthPriceUsd` scalar is gone). The gate
+    // validates every read in `_ethPriceUsd8Dec()`: non-positive / unset round
+    // → `InvalidPriceFeed`, stale round → `StalePriceFeed`, out-of-band value →
+    // `EthPriceOutOfBounds`. Reads are asserted via the `currentEthPriceUsd8Dec`
+    // view (clean eth_call) and one `buyListing.staticCall` integration check.
+    describe("M25.0 — Chainlink oracle price source", () => {
+      // The fixture's `priceFeed` (a MockV3Aggregator) is fresh at $2000.
+      const MAX_STALENESS = 6 * 60 * 60; // mirror MAX_PRICE_STALENESS (6h)
+
+      it("currentEthPriceUsd8Dec returns the live feed value within band", async () => {
+        expect(await contract.currentEthPriceUsd8Dec()).to.eq(TEST_WINDOWS.ethPriceUsd8Dec);
+      });
+
+      it("a stale round (older than MAX_PRICE_STALENESS) reverts StalePriceFeed", async () => {
+        // Feed not updated; advance the clock past the staleness window.
+        await time.increase(MAX_STALENESS + 100);
+        await expect(contract.currentEthPriceUsd8Dec()).to.be.revertedWithCustomError(
+          contract,
+          "StalePriceFeed",
+        );
+      });
+
+      it("a fresh re-seed clears the staleness (heartbeat behaviour)", async () => {
+        await time.increase(MAX_STALENESS + 100);
+        await priceFeed.updateAnswer(3000_00000000n); // updatedAt = now, in band
+        expect(await contract.currentEthPriceUsd8Dec()).to.eq(3000_00000000n);
+      });
+
+      it("a below-floor feed answer reverts EthPriceOutOfBounds", async () => {
+        await priceFeed.updateAnswer(MIN_ETH_PRICE - 1n);
+        await expect(contract.currentEthPriceUsd8Dec()).to.be.revertedWithCustomError(
+          contract,
+          "EthPriceOutOfBounds",
+        );
+      });
+
+      it("an above-ceiling feed answer reverts EthPriceOutOfBounds", async () => {
+        await priceFeed.updateAnswer(MAX_ETH_PRICE + 1n);
+        await expect(contract.currentEthPriceUsd8Dec()).to.be.revertedWithCustomError(
+          contract,
+          "EthPriceOutOfBounds",
+        );
+      });
+
+      it("a non-positive feed answer reverts InvalidPriceFeed", async () => {
+        await priceFeed.updateAnswer(0n);
+        await expect(contract.currentEthPriceUsd8Dec()).to.be.revertedWithCustomError(
+          contract,
+          "InvalidPriceFeed",
+        );
+      });
+
+      it("buyListing reads the checked feed — a stale feed reverts StalePriceFeed", async () => {
+        // Create with a fresh feed, then let it go stale before the buy. The
+        // staleness revert fires at the `weiPerCent` read, before any value /
+        // sold-out check, so a value-0 staticCall surfaces it cleanly.
+        const args = await makeArgs({ priceCentsUSD: 10_00n });
+        await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+          value: courtCostWeiFor(10_00n) + deterrenceWeiFor(10_00n),
+        });
+        await time.increase(MAX_STALENESS + 100);
         await expect(
-          contract.connect(signers.deployer).setEthPriceUsd.staticCall(0n),
-        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
+          contract.connect(signers.bob).buyListing.staticCall(0n, 0n),
+        ).to.be.revertedWithCustomError(contract, "StalePriceFeed");
       });
 
-      it("below the floor reverts EthPriceOutOfBounds", async () => {
-        await expect(
-          contract.connect(signers.deployer).setEthPriceUsd.staticCall(MIN_ETH_PRICE - 1n),
-        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
-      });
-
-      it("above the ceiling reverts EthPriceOutOfBounds", async () => {
-        await expect(
-          contract.connect(signers.deployer).setEthPriceUsd.staticCall(MAX_ETH_PRICE + 1n),
-        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
-      });
-
-      it("an in-range value still sets", async () => {
-        await contract.connect(signers.deployer).setEthPriceUsd(3000_00000000n);
-        expect(await contract.ethPriceUsd8Dec()).to.eq(3000_00000000n);
-      });
-
-      it("constructor rejects an out-of-band price (0)", async () => {
+      it("constructor rejects a zero-address feed (InvalidPriceFeed)", async () => {
         const factory = await deployGateFactory(signers.deployer);
         await expect(
-          factory.deploy(
-            GATE_CTOR_ARGS[0],
-            GATE_CTOR_ARGS[1],
-            GATE_CTOR_ARGS[2],
-            GATE_CTOR_ARGS[3],
-            0n,
-          ),
-        ).to.be.revertedWithCustomError(contract, "EthPriceOutOfBounds");
+          factory.deploy(...gateCtorArgs(ethers.ZeroAddress)),
+        ).to.be.revertedWithCustomError(contract, "InvalidPriceFeed");
       });
     });
 
@@ -2629,8 +2707,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         .to.emit(contract, "PublisherProfileUpdated")
         .withArgs(signers.alice.address, MANIFEST);
 
-      const [selfAddress, profileManifestId, listingsIdxs] =
-        await contract.getPublisherProfile(signers.alice.address);
+      const [selfAddress, profileManifestId, listingsIdxs] = await contract.getPublisherProfile(
+        signers.alice.address,
+      );
       expect(selfAddress).to.eq(signers.alice.address);
       expect(profileManifestId).to.eq(MANIFEST);
       expect(listingsIdxs.length).to.eq(1); // one publish → length-1 gallery

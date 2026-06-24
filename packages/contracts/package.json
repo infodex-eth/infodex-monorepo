@@ -33,6 +33,7 @@
     "encrypted-types": "^0.0.4"
   },
   "devDependencies": {
+    "@chainlink/contracts": "0.8.0",
     "@eslint/js": "^9.39.2",
     "@fhevm/hardhat-plugin": "^0.4.2",
     "@nomicfoundation/hardhat-chai-matchers": "^2.1.0",
