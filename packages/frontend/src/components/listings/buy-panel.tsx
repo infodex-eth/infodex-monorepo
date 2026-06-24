@@ -9,8 +9,14 @@ import { Link } from "wouter-preact";
 import { formatEther, parseEther, type ReadContractReturnType } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
-import { costWeiFor, escrowStatusLabel, receivePhaseLabel, usePurchaseFlow } from "@/lib/purchase";
-import type { CoverageInfo, ListingRating } from "@/lib/purchase";
+import {
+  costWeiFor,
+  escrowStatusLabel,
+  receivePhaseLabel,
+  sniffContentType,
+  usePurchaseFlow,
+} from "@/lib/purchase";
+import type { CoverageInfo, ListingRating, RecoveredFile } from "@/lib/purchase";
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 import { fmtEth, trimEth } from "@/lib/fmt";
 import { BusyButton, Card } from "@/components/ui";
@@ -125,26 +131,46 @@ function CoverageSection({
 }
 
 /** Render the decrypted plaintext: markdown when it decodes as UTF-8, otherwise
- *  a binary notice — and always a download. Object URL is revoked on unmount. */
-function PurchasedContent({ content, listingIdx }: { content: Uint8Array; listingIdx: bigint }) {
+ *  a binary notice — and always a download with the RIGHT name + extension.
+ *  New listings carry the real name/MIME in the plaintext header (M25.1); legacy
+ *  (headerless) listings sniff magic bytes, falling back to `.md` for text /
+ *  `.bin` for binary. Object URL is revoked on unmount. */
+function PurchasedContent({ content, listingIdx }: { content: RecoveredFile; listingIdx: bigint }) {
+  const bytes = content.bytes;
   const text = useMemo(() => {
     try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(content);
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
       return null;
     }
-  }, [content]);
+  }, [bytes]);
+
+  const { downloadName, blobType } = useMemo(() => {
+    if (content.fileName) {
+      return {
+        downloadName: content.fileName,
+        blobType:
+          content.contentType || sniffContentType(bytes)?.contentType || "application/octet-stream",
+      };
+    }
+    const sniff = sniffContentType(bytes);
+    if (sniff) {
+      return {
+        downloadName: `purchased-listing-${listingIdx}.${sniff.ext}`,
+        blobType: sniff.contentType,
+      };
+    }
+    return text !== null
+      ? { downloadName: `purchased-listing-${listingIdx}.md`, blobType: "text/markdown" }
+      : { downloadName: `purchased-listing-${listingIdx}.bin`, blobType: "application/octet-stream" };
+  }, [content.fileName, content.contentType, bytes, text, listingIdx]);
 
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    const objectUrl = URL.createObjectURL(
-      new Blob([content as unknown as BlobPart], { type: "application/octet-stream" })
-    );
+    const objectUrl = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: blobType }));
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
-  }, [content]);
-
-  const filename = `purchased-listing-${listingIdx}.${text !== null ? "md" : "bin"}`;
+  }, [bytes, blobType]);
 
   return (
     <div class="flex flex-col gap-2">
@@ -152,16 +178,19 @@ function PurchasedContent({ content, listingIdx }: { content: Uint8Array; listin
         <span>Decrypted ✓ — this is the private content you purchased.</span>
       </div>
       {text !== null ? (
-        <div class="border border-base-300 rounded-box p-3">
+        <div class="border border-light rounded-box p-3">
           <MarkdownViewer markdown={text} safe />
         </div>
       ) : (
         <div class="alert alert-info text-sm">
-          <span>Binary content — use the download button to save it.</span>
+          <span>
+            Binary content (<span class="font-mono">{downloadName}</span>) — use the download button
+            to save it.
+          </span>
         </div>
       )}
       {url && (
-        <a class="btn btn-primary btn-lg no-underline self-start" href={url} download={filename}>
+        <a class="btn btn-primary btn-lg no-underline self-start" href={url} download={downloadName}>
           Download
         </a>
       )}

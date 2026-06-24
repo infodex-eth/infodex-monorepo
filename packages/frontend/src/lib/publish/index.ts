@@ -34,6 +34,13 @@ export {
 } from "./recover-content";
 
 export {
+  prependFileHeader,
+  stripFileHeader,
+  sniffContentType,
+  type RecoveredFile,
+} from "./file-metadata";
+
+export {
   rebuildRecoveryBundle,
   stageRecoveryUpload,
   formNumCopiesFromChain,

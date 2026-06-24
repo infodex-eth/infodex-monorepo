@@ -64,6 +64,7 @@ import {
 import { rpcUrlsFor } from "@/lib/chain-config";
 
 import { encryptPrivate, generateIv, generateKey } from "./aes";
+import { prependFileHeader } from "./file-metadata";
 import { buildSignedBundle, type SignedBundle } from "./arweave-bundle";
 import { encryptAesKey, type FheNetwork } from "./fhe";
 import {
@@ -100,6 +101,12 @@ export interface PublishFormInputs {
   readonly publicMd: Uint8Array;
   /** Bytes for the private file (any content type). */
   readonly privateFile: Uint8Array;
+  /** Original file name + MIME, captured from the picked `File` (M25.1). A
+   *  versioned header (`prependFileHeader`) records them INSIDE the AES plaintext
+   *  so the buyer's download restores the real name/extension without leaking it
+   *  via a public Arweave tag. Absent ⇒ no header (legacy-shaped plaintext). */
+  readonly fileName?: string;
+  readonly contentType?: string;
   /** Optional juror stake / extra msg.value forwarded by the wallet on the
    *  first-listing `fundAndRegister` call. Defaults to 0. */
   readonly extraStakeWei?: bigint;
@@ -279,13 +286,16 @@ export async function runPreflight(
   const extraStakeWei = form.extraStakeWei ?? 0n;
 
   // Step 2 — AES-GCM encrypt. AES key never leaves this stack frame;
-  // FHE step below consumes it, then the local binding is zeroed.
+  // FHE step below consumes it, then the local binding is zeroed. The file
+  // name/MIME are recorded in a versioned header prepended to the plaintext
+  // (M25.1) so they ride INSIDE the ciphertext — private, not a public tag.
   const aesKey = generateKey();
   const aesIv = generateIv();
+  const plaintext = prependFileHeader(form.fileName, form.contentType, form.privateFile);
   const privateEnc = await encryptPrivate({
     key: aesKey,
     iv: aesIv,
-    plaintext: form.privateFile,
+    plaintext,
   });
   const ivHex = bytesToHex(aesIv);
 

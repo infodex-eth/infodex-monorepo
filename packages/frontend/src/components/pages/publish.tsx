@@ -233,7 +233,14 @@ export default function PublishPage() {
     if (!parsed || !form.privateFile) return;
 
     const fileBytes = new Uint8Array(await form.privateFile.arrayBuffer());
-    const fullInputs: PublishFormInputs = { ...parsed, privateFile: fileBytes };
+    const fullInputs: PublishFormInputs = {
+      ...parsed,
+      privateFile: fileBytes,
+      // Captured here, where the File is still in hand, and recorded privately in
+      // the AES plaintext header so the buyer's download restores name + ext (M25.1).
+      fileName: form.privateFile.name,
+      contentType: form.privateFile.type,
+    };
     await flow.submit(fullInputs);
   }
 

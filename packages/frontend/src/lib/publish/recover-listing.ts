@@ -29,6 +29,7 @@ import { hexToBytes, type Address, type Hex } from "viem";
 import type { Burner, BurnerEthereumSigner } from "@/lib/burner";
 
 import { encryptPrivate } from "./aes";
+import { prependFileHeader } from "./file-metadata";
 import { buildSignedBundle, type SignedBundle } from "./arweave-bundle";
 import { put as putPendingUpload } from "./pending-uploads";
 import {
@@ -95,6 +96,12 @@ export interface RebuildRecoveryBundleArgs {
   publicMd: Uint8Array;
   /** Original private file plaintext (re-supplied by the publisher). */
   privateFile: Uint8Array;
+  /** Re-supplied file name + MIME (M25.1). Post-M25.1 listings encrypted a
+   *  metadata header into the plaintext, so reproduction must rebuild it from the
+   *  same name/type; legacy listings carry none and rebuild from the raw bytes
+   *  (the manifest-verify fallback below covers both). */
+  fileName?: string;
+  contentType?: string;
   /** `Listing.manifestId` — the rebuilt bundle must hash to this. */
   expectedManifestId: Hex;
 }
@@ -104,31 +111,51 @@ export interface RebuildRecoveryBundleArgs {
  *  on-chain commitment. Pure — arbundles + WebCrypto only, no network. The
  *  `description` field is intentionally omitted (the v1 form never collected
  *  it → metaEvidence `buildMetaEvidence` defaults it to `title`, matching
- *  publish). */
+ *  publish).
+ *
+ *  Two reproduction attempts (M25.1), in order:
+ *    1. WITH the metadata header (`prependFileHeader`) — post-M25.1 publishes
+ *       prepend the file name/MIME to the plaintext, so this matches a current
+ *       listing recovered from a freshly re-picked file.
+ *    2. The raw bytes verbatim — matches a LEGACY (pre-M25.1, headerless) listing
+ *       AND a file pre-filled straight from Arweave's `private.enc` (which already
+ *       contains the header bytes). Skipped when attempt 1 used the raw bytes (no
+ *       name/type to prepend → nothing would differ).
+ *  Only on a miss of every attempt does it throw — preserving the fail-safe. */
 export async function rebuildRecoveryBundle(a: RebuildRecoveryBundleArgs): Promise<SignedBundle> {
-  const privateEnc = await encryptPrivate({
-    key: a.key,
-    iv: hexToBytes(a.ivHex),
-    plaintext: a.privateFile,
-  });
-  const bundle = await buildSignedBundle({
-    signer: a.signer,
-    publicMd: a.publicMd,
-    privateEnc,
-    metaEvidence: {
-      title: a.title,
-      priceCentsUSD: a.priceCentsUSD,
-      copies: a.copies,
-      releaseStrategy: a.releaseStrategy,
-      numCopies: a.numCopies,
-      ivHex: a.ivHex,
-      fheHandleHex: a.fheHandleHex,
-    },
-  });
-  if (bundle.manifestId.toLowerCase() !== a.expectedManifestId.toLowerCase()) {
-    throw new RecoveryManifestMismatchError(bundle.manifestId, a.expectedManifestId);
+  const iv = hexToBytes(a.ivHex);
+  const buildFor = async (plaintext: Uint8Array): Promise<SignedBundle> => {
+    const privateEnc = await encryptPrivate({ key: a.key, iv, plaintext });
+    return buildSignedBundle({
+      signer: a.signer,
+      publicMd: a.publicMd,
+      privateEnc,
+      metaEvidence: {
+        title: a.title,
+        priceCentsUSD: a.priceCentsUSD,
+        copies: a.copies,
+        releaseStrategy: a.releaseStrategy,
+        numCopies: a.numCopies,
+        ivHex: a.ivHex,
+        fheHandleHex: a.fheHandleHex,
+      },
+    });
+  };
+  const matches = (b: SignedBundle) =>
+    b.manifestId.toLowerCase() === a.expectedManifestId.toLowerCase();
+
+  const withHeader = prependFileHeader(a.fileName, a.contentType, a.privateFile);
+  const headered = await buildFor(withHeader);
+  if (matches(headered)) return headered;
+
+  // `prependFileHeader` returns the same reference when there's no name/type to
+  // record, so this only re-runs when attempt 1 actually added a header.
+  if (withHeader !== a.privateFile) {
+    const raw = await buildFor(a.privateFile);
+    if (matches(raw)) return raw;
   }
-  return bundle;
+
+  throw new RecoveryManifestMismatchError(headered.manifestId, a.expectedManifestId);
 }
 
 export interface StageRecoveryUploadArgs {

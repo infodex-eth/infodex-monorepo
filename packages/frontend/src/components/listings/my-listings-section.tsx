@@ -57,6 +57,7 @@ import {
   resumeUpload,
   runPreflight,
   stageRecoveryUpload,
+  stripFileHeader,
   suggestedStakeWei,
   userDecrypt,
   type FheSignTypedDataFn,
@@ -872,7 +873,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
       const signTypedData = deps.walletClient.signTypedData.bind(
         deps.walletClient
       ) as unknown as FheSignTypedDataFn;
-      const bytes = await recoverPrivateFile({
+      const recovered = await recoverPrivateFile({
         keyCt: listing.keyCt,
         manifestId: listing.manifestId,
         walletAddr: deps.walletAddr,
@@ -882,10 +883,14 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
       });
       setPrivateFile(
         // Cast mirrors aes.ts: the recovered Uint8Array is ArrayBuffer-backed
-        // at runtime, but TS widens it to `ArrayBufferLike` (incl. SAB).
-        new File([bytes as unknown as BlobPart], `previous-listing-${listingIdx}.bin`, {
-          type: "application/octet-stream",
-        })
+        // at runtime, but TS widens it to `ArrayBufferLike` (incl. SAB). The
+        // recovered name/type (M25.1 header; undefined for legacy listings) carry
+        // through, so the re-listed copy preserves the original filename.
+        new File(
+          [recovered.bytes as unknown as BlobPart],
+          recovered.fileName ?? `previous-listing-${listingIdx}.bin`,
+          { type: recovered.contentType ?? "application/octet-stream" }
+        )
       );
       setRecovered(true);
     } catch (err) {
@@ -929,6 +934,10 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
         numCopies: BigInt(listing.numCopies),
         publicMd: new TextEncoder().encode(publicMd),
         privateFile: fileBytes,
+        // Carry the (recovered or freshly-picked) file's name/MIME so the
+        // re-listed copy's download restores them too (M25.1).
+        fileName: privateFile.name,
+        contentType: privateFile.type,
         extraStakeWei: newStakeWei,
       };
       const preflight = await runPreflight(form, {
@@ -1179,11 +1188,18 @@ function RecoverUploadModal({
         setRecoverPhase("fetching");
         const blob = await fetchPrivateEnc(listing.manifestId);
         setRecoverPhase("decrypting");
-        const bytes = await decryptPrivate({ key, blob });
+        // Strip the M25.1 metadata header so the pre-filled File carries the
+        // original name/type and `rebuildRecoveryBundle`'s with-header attempt
+        // reproduces the bundle (legacy listings strip to no name → raw bytes).
+        const { bytes, fileName, contentType } = stripFileHeader(
+          await decryptPrivate({ key, blob })
+        );
         setPrivateFile(
-          new File([bytes as unknown as BlobPart], `listing-${listingIdx}.bin`, {
-            type: "application/octet-stream",
-          })
+          new File(
+            [bytes as unknown as BlobPart],
+            fileName ?? `listing-${listingIdx}.bin`,
+            { type: contentType ?? "application/octet-stream" }
+          )
         );
       } catch {
         // private.enc not on Arweave yet — manual re-supply below.
@@ -1235,6 +1251,10 @@ function RecoverUploadModal({
         numCopies: formNumCopiesFromChain(listing.copies, BigInt(listing.numCopies)),
         publicMd: new TextEncoder().encode(publicMd),
         privateFile: fileBytes,
+        // The original publish encoded these into the plaintext header; supply
+        // them so the with-header reproduction attempt matches (M25.1).
+        fileName: privateFile.name,
+        contentType: privateFile.type,
         expectedManifestId: listing.manifestId,
       });
       const { id } = await stageRecoveryUpload({

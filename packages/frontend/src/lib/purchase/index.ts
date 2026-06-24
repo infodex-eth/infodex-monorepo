@@ -83,5 +83,5 @@ export { useDisputeFlow } from "./use-dispute-flow";
 export type { DisputePhase, UseDisputeFlow, SubmitEvidenceInput } from "./use-dispute-flow";
 
 // Re-exported for convenience: the receive pipeline the buyer reuses verbatim.
-export { recoverPrivateFile } from "@/lib/publish";
-export type { FheSignTypedDataFn, RecoverPrivatePhase } from "@/lib/publish";
+export { recoverPrivateFile, sniffContentType } from "@/lib/publish";
+export type { FheSignTypedDataFn, RecoverPrivatePhase, RecoveredFile } from "@/lib/publish";

@@ -28,6 +28,7 @@ vi.mock("./turbo", () => ({
 import * as turbo from "./turbo";
 import { deriveBurner, type Burner } from "@/lib/burner";
 import { encryptPrivate } from "./aes";
+import { prependFileHeader } from "./file-metadata";
 import { buildSignedBundle, type SignedBundle } from "./arweave-bundle";
 import { _resetStoreForTesting, getById as getPendingUploadById } from "./pending-uploads";
 import {
@@ -112,6 +113,57 @@ describe("rebuildRecoveryBundle", () => {
       expect(rebuilt[k].idHex).toBe(ref[k].idHex);
       expect(Array.from(rebuilt[k].signedBytes)).toEqual(Array.from(ref[k].signedBytes));
     }
+  });
+
+  it("reproduces a header-bearing bundle when the file name + MIME are re-supplied (M25.1)", async () => {
+    // A post-M25.1 listing encrypted `header(name,type) ‖ file` as the plaintext.
+    const privateEnc = await encryptPrivate({
+      key: FROZEN_KEY,
+      iv: FROZEN_IV,
+      plaintext: prependFileHeader("guide.pdf", "application/pdf", PRIVATE_FILE),
+    });
+    const ref = await buildSignedBundle({
+      signer: burner.ethereumSigner,
+      publicMd: PUBLIC_MD,
+      privateEnc,
+      metaEvidence: {
+        title: TITLE,
+        priceCentsUSD: PRICE,
+        copies: 1,
+        releaseStrategy: RELEASE,
+        numCopies: 100n,
+        ivHex: FROZEN_IV_HEX,
+        fheHandleHex: FHE_HANDLE,
+      },
+    });
+    // Recovery re-supplies the RAW file plus its name/MIME — attempt 1 (with
+    // header) must reproduce the on-chain manifest byte-for-byte.
+    const rebuilt = await rebuildRecoveryBundle(
+      rebuildArgs({
+        expectedManifestId: ref.manifestId,
+        fileName: "guide.pdf",
+        contentType: "application/pdf",
+      }),
+    );
+    expect(rebuilt.manifestId).toBe(ref.manifestId);
+    expect(Array.from(rebuilt.privateEnc.signedBytes)).toEqual(
+      Array.from(ref.privateEnc.signedBytes),
+    );
+  });
+
+  it("falls back to the raw bytes for a legacy (headerless) listing even when a filename is supplied", async () => {
+    // Legacy listing: plaintext was the raw file, no header. The publisher
+    // re-picks a file that HAS a name → attempt 1 (with header) mismatches, the
+    // raw-bytes fallback matches.
+    const ref = await referenceBundle({ copies: 1, numCopies: 100n });
+    const rebuilt = await rebuildRecoveryBundle(
+      rebuildArgs({
+        expectedManifestId: ref.manifestId,
+        fileName: "legacy.bin",
+        contentType: "application/octet-stream",
+      }),
+    );
+    expect(rebuilt.manifestId).toBe(ref.manifestId);
   });
 
   it("throws RecoveryManifestMismatchError when expectedManifestId differs", async () => {

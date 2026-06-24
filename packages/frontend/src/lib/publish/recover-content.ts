@@ -15,6 +15,7 @@ import { FHEListingsGate } from "@/contracts";
 import { fetchPrivateEnc } from "@/lib/arweave/fetch";
 import { rpcUrlsFor } from "@/lib/chain-config";
 import { decryptPrivate } from "./aes";
+import { stripFileHeader, type RecoveredFile } from "./file-metadata";
 import type { FheNetwork } from "./fhe";
 import { userDecrypt, type FheSignTypedDataFn } from "./fhe-recover";
 
@@ -35,11 +36,12 @@ export interface RecoverPrivateFileArgs {
   onPhase?: (phase: RecoverPrivatePhase) => void;
 }
 
-/** Recover + decrypt a previous listing's private file, returning the
- *  plaintext bytes. Costs one wallet signature (the `userDecrypt`). Throws
- *  if the signature is declined, the gateway is unreachable, or the blob
- *  fails its GCM integrity check. The recovered key is zeroed before
- *  returning. */
+/** Recover + decrypt a previous listing's private file, returning the file bytes
+ *  plus its recovered name/MIME (M25.1: stripped from the plaintext metadata
+ *  header; both undefined for legacy headerless listings). Costs one wallet
+ *  signature (the `userDecrypt`). Throws if the signature is declined, the
+ *  gateway is unreachable, or the blob fails its GCM integrity check. The
+ *  recovered key is zeroed before returning. */
 export async function recoverPrivateFile({
   keyCt,
   manifestId,
@@ -48,7 +50,7 @@ export async function recoverPrivateFile({
   chainId,
   network,
   onPhase,
-}: RecoverPrivateFileArgs): Promise<Uint8Array> {
+}: RecoverPrivateFileArgs): Promise<RecoveredFile> {
   onPhase?.("awaiting-signature");
   const key = await userDecrypt({
     handle: keyCt,
@@ -62,7 +64,8 @@ export async function recoverPrivateFile({
     onPhase?.("fetching");
     const blob = await fetchPrivateEnc(manifestId);
     onPhase?.("decrypting");
-    return await decryptPrivate({ key, blob });
+    const plaintext = await decryptPrivate({ key, blob });
+    return stripFileHeader(plaintext);
   } finally {
     key.fill(0);
   }

@@ -16,7 +16,7 @@ import { featuresFor } from "@/lib/chain-config";
 import { useWeiPerCent } from "@/lib/eth-price";
 import { errMessage } from "@/lib/fmt";
 import { recoverPrivateFile } from "@/lib/publish";
-import type { FheSignTypedDataFn, RecoverPrivatePhase } from "@/lib/publish";
+import type { FheSignTypedDataFn, RecoverPrivatePhase, RecoveredFile } from "@/lib/publish";
 import { useChain } from "@/components/providers/chain-provider";
 import { useViem } from "@/components/providers/viem-provider";
 import { useWallet } from "@/components/providers/viem-wallet-provider";
@@ -48,9 +48,9 @@ export type BuyerPhase =
   | { kind: "granting"; escrowId: bigint; purchaseBlock: bigint; strategy: number }
   | { kind: "readyToReceive"; escrowId: bigint }
   | { kind: "receiving"; escrowId: bigint; sub: RecoverPrivatePhase | null }
-  | { kind: "received"; escrowId: bigint; content: Uint8Array }
-  | { kind: "settling"; escrowId: bigint; content: Uint8Array; rating: number }
-  | { kind: "settled"; escrowId: bigint; content: Uint8Array | null; rating: number | null }
+  | { kind: "received"; escrowId: bigint; content: RecoveredFile }
+  | { kind: "settling"; escrowId: bigint; content: RecoveredFile; rating: number }
+  | { kind: "settled"; escrowId: bigint; content: RecoveredFile | null; rating: number | null }
   // Dispute / dispute-ended statuses live in B2/B3 — surface neutrally, no Buy.
   | { kind: "activeEscrow"; escrowId: bigint; status: number }
   | { kind: "error"; message: string; recover: BuyerPhase };

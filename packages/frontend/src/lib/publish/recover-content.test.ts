@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sepolia } from "viem/chains";
 import { encryptPrivate } from "./aes";
+import { prependFileHeader } from "./file-metadata";
 import { _resetFhevmInstanceForTesting, _setSdkLoaderForTesting, keyToBigInt } from "./fhe";
 import { recoverPrivateFile, type RecoverPrivatePhase } from "./recover-content";
 
@@ -77,7 +78,10 @@ describe("recoverPrivateFile", () => {
       onPhase: (p) => phases.push(p),
     });
 
-    expect(new TextDecoder().decode(out)).toBe("secret payload");
+    expect(new TextDecoder().decode(out.bytes)).toBe("secret payload");
+    // No metadata header in this legacy-shaped blob → no recovered name/type.
+    expect(out.fileName).toBeUndefined();
+    expect(out.contentType).toBeUndefined();
     expect(phases).toEqual(["awaiting-signature", "fetching", "decrypting"]);
     expect(signTypedData).toHaveBeenCalledTimes(1);
     // fetchPrivateEnc races the settled (arweave.net manifest-path) and instant
@@ -85,6 +89,31 @@ describe("recoverPrivateFile", () => {
     // directly, so the settled path wins.
     expect(fetchMock).toHaveBeenCalled();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/private.enc"))).toBe(true);
+  });
+
+  it("strips the metadata header and returns the original name + MIME (M25.1)", async () => {
+    const key = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) key[i] = i + 1;
+    const iv = new Uint8Array(12).fill(7);
+    const fileBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]); // PNG-ish bytes
+    const plaintext = prependFileHeader("holiday.png", "image/png", fileBytes);
+    const blob = await encryptPrivate({ key, iv, plaintext });
+
+    installMockSdk(keyToBigInt(key));
+    stubFetchReturning(blob);
+    const signTypedData = vi.fn().mockResolvedValue("0xabcd" as `0x${string}`);
+
+    const out = await recoverPrivateFile({
+      keyCt: KEY_CT,
+      manifestId: MANIFEST,
+      walletAddr: WALLET,
+      signTypedData,
+      chainId: sepolia.id,
+    });
+
+    expect(out.fileName).toBe("holiday.png");
+    expect(out.contentType).toBe("image/png");
+    expect(Array.from(out.bytes)).toEqual(Array.from(fileBytes)); // header stripped
   });
 
   it("rejects when the downloaded blob fails its GCM integrity check", async () => {
