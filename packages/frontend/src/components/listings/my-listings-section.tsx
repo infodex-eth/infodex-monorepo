@@ -45,6 +45,7 @@ import {
 } from "@/lib/listings/manage";
 import { usePublisherListings } from "@/lib/listings/use-publisher-listings";
 import { isNotAPublisher, isUnderStaked } from "@/lib/listings/publisher";
+import { listingStatusLabel } from "@/lib/listings/labels";
 import { fetchPrivateEnc, fetchPublicMd, manifestExists } from "@/lib/arweave/fetch";
 import {
   decryptPrivate,
@@ -340,6 +341,12 @@ function OwnedListingRow({
 
   const stakeEth = formatEther(listing.stakedWei);
   const canDelist = listing.liveEscrowCount === 0;
+  // Stake mutation (top-up / delist / re-list) only makes sense on an ACTIVE
+  // listing (status 0). A Sold (1) or Delisted (2) listing has already had its
+  // stake auto-refunded, so those actions are meaningless — and Re-list's
+  // post-commit `resumeUpload` would fire a confusing Turbo re-upload (M25.1 D2).
+  // The dispute surface + "Finish upload" recovery below stay mounted regardless.
+  const isActive = Number(listing.status) === 0;
 
   // Detect a "bricked" upload: the on-chain Listing.manifestId is always set,
   // but the Arweave bundle is missing when the publisher's device died between
@@ -454,7 +461,12 @@ function OwnedListingRow({
           <div class="text-sm text-base-content/70">
             #{listingIdx.toString()} · stake {stakeEth} ETH · {listing.liveEscrowCount.toString()}{" "}
             live escrow{listing.liveEscrowCount === 1 ? "" : "s"}
-            {isUnderStaked(listing) && (
+            {!isActive && (
+              <span class="badge badge-ghost badge-sm ml-2">
+                {listingStatusLabel(Number(listing.status))}
+              </span>
+            )}
+            {isActive && isUnderStaked(listing) && (
               <span class="badge badge-warning badge-sm ml-2">under-staked</span>
             )}
             {uploadChecking ? (
@@ -468,14 +480,16 @@ function OwnedListingRow({
             )}
           </div>
         </div>
-        <BusyButton
-          busy={pending === "delist"}
-          disabled={!writesReady || !canDelist || pending !== null}
-          class="btn-error btn-sm"
-          onClick={onDelist}
-        >
-          {pending === "delist" ? "Delisting…" : "Delist"}
-        </BusyButton>
+        {isActive && (
+          <BusyButton
+            busy={pending === "delist"}
+            disabled={!writesReady || !canDelist || pending !== null}
+            class="btn-error btn-sm"
+            onClick={onDelist}
+          >
+            {pending === "delist" ? "Delisting…" : "Delist"}
+          </BusyButton>
+        )}
       </div>
       {uploadUnfinished && (
         <div class="alert alert-warning flex flex-col sm:flex-row sm:items-center gap-2">
@@ -499,51 +513,55 @@ function OwnedListingRow({
           {listing.liveEscrowCount === 1 ? " is" : "s are"} live.
         </p>
       )}
-      <form onSubmit={onTopUp} class="flex flex-col sm:flex-row gap-2 sm:items-center">
-        <label
-          class={`input input-bordered input-sm flex items-center gap-2 grow${
-            topUpError ? " input-error" : ""
-          }`}
-        >
-          <input
-            type="text"
-            inputmode="decimal"
-            class="grow"
-            placeholder="0.01"
-            value={topUpEth}
-            onInput={(e) => setTopUpEth((e.target as HTMLInputElement).value)}
+      {isActive && (
+        <form onSubmit={onTopUp} class="flex flex-col sm:flex-row gap-2 sm:items-center">
+          <label
+            class={`input input-bordered input-sm flex items-center gap-2 grow${
+              topUpError ? " input-error" : ""
+            }`}
+          >
+            <input
+              type="text"
+              inputmode="decimal"
+              class="grow"
+              placeholder="0.01"
+              value={topUpEth}
+              onInput={(e) => setTopUpEth((e.target as HTMLInputElement).value)}
+              disabled={!writesReady || pending !== null}
+            />
+            <span class="text-base-content/60">ETH</span>
+          </label>
+          <BusyButton
+            type="submit"
+            busy={pending === "top-up"}
             disabled={!writesReady || pending !== null}
-          />
-          <span class="text-base-content/60">ETH</span>
-        </label>
-        <BusyButton
-          type="submit"
-          busy={pending === "top-up"}
-          disabled={!writesReady || pending !== null}
-          class="btn-primary btn-sm"
-        >
-          {pending === "top-up" ? "Topping up…" : "Top up stake"}
-        </BusyButton>
-      </form>
-      {topUpError && <p class="text-sm text-error m-0">{topUpError}</p>}
+            class="btn-primary btn-sm"
+          >
+            {pending === "top-up" ? "Topping up…" : "Top up stake"}
+          </BusyButton>
+        </form>
+      )}
+      {isActive && topUpError && <p class="text-sm text-error m-0">{topUpError}</p>}
       {actionError && (
         <div class="alert alert-error text-sm">
           <span>{actionError}</span>
         </div>
       )}
-      <button
-        type="button"
-        class="btn btn-sm btn-neutral self-start"
-        disabled={!writesReady || !canDelist || pending !== null}
-        onClick={() => setRelistOpen(true)}
-        title={
-          canDelist
-            ? undefined
-            : "Re-list requires no live escrows on the old listing (same constraint as Delist)."
-        }
-      >
-        Re-list with different stake
-      </button>
+      {isActive && (
+        <button
+          type="button"
+          class="btn btn-sm btn-neutral self-start"
+          disabled={!writesReady || !canDelist || pending !== null}
+          onClick={() => setRelistOpen(true)}
+          title={
+            canDelist
+              ? undefined
+              : "Re-list requires no live escrows on the old listing (same constraint as Delist)."
+          }
+        >
+          Re-list with different stake
+        </button>
+      )}
       {relistOpen && (
         <RelistModal
           row={row}
