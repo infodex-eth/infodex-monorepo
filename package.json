@@ -19,8 +19,8 @@
     "frontend:test": "pnpm --filter ./packages/frontend run test"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "infodex-eth",
+  "license": "SEE LICENSE IN LICENSING.md",
   "devEngines": {
     "packageManager": {
       "name": "pnpm",

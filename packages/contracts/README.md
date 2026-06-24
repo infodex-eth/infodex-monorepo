@@ -70,4 +70,11 @@ style, the FHEVM testing patterns, and the outstanding architecture-debt list.
 
 ## License
 
-BSD-3-Clause-Clear (Zama/FHEVM-compatible). See [LICENSE](LICENSE).
+The InfoDEX protocol contracts are **source-available** under the **Business
+Source License 1.1** (BUSL-1.1) — non-production use is free, a non-commercial
+production grant applies, and it converts to GPL-2.0-or-later on 2028-06-23. See
+[LICENSE](LICENSE) and the monorepo [LICENSING.md](../../LICENSING.md).
+
+The ERC-792 arbitration interfaces (`IArbitrable.sol`, `IArbitrator.sol`) are
+third-party code under the **MIT** license (© Kleros) — see [NOTICE](../../NOTICE).
+BUSL-1.1 is *source-available*, not OSI "open source."

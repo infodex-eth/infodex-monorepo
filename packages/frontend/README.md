@@ -54,3 +54,17 @@ loop for read calls only.
   authoritative publish-flow spec (burner identity derivation, AES + FHE +
   ANS-104 signing, on-chain commit shapes, cross-device recovery).
 - [`docs/buyer-flow.md`](docs/buyer-flow.md) — the buyer-side flow spec.
+
+## License
+
+The InfoDEX frontend application is **source-available** under the **Business
+Source License 1.1** (BUSL-1.1) — non-production use is free, a non-commercial
+production grant applies, and it converts to GPL-2.0-or-later on 2028-06-23. See
+[LICENSE](LICENSE).
+
+The reusable **SDK-core** modules inside `src/lib/` (encryption, key derivation,
+and contract-interaction primitives) are licensed separately under the
+**Functional Source License 1.1** (FSL-1.1-ALv2; → Apache-2.0 after 2 years). The
+exact file list and full map are in the monorepo
+[LICENSING.md](../../LICENSING.md). BUSL-1.1 and FSL are *source-available*, not
+OSI "open source."

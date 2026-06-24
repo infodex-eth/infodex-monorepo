@@ -1,0 +1,34 @@
+InfoDEX monorepo — licensing overview
+=====================================
+
+This repository is MULTI-LICENSED. Different parts are released under different
+licenses on purpose. See LICENSING.md for the authoritative, part-by-part map.
+
+Quick summary:
+
+  packages/frontend/      Business Source License 1.1   (the marketplace app)
+                          -> converts to GPL-2.0-or-later on 2028-06-23
+  packages/contracts/     Business Source License 1.1   (the protocol contracts)
+                          -> converts to GPL-2.0-or-later on 2028-06-23
+  SDK core (in frontend)  Functional Source License 1.1 (FSL-1.1-ALv2)
+                          -> converts to Apache-2.0 two years after each release
+  ERC-792 interfaces      MIT (third-party, © Kleros)
+  documentation           CC-BY-4.0
+
+Per-package and per-license texts:
+  - packages/frontend/LICENSE     (BUSL-1.1, app)
+  - packages/contracts/LICENSE    (BUSL-1.1, contracts)
+  - LICENSES/FSL-1.1-ALv2.txt     (FSL-1.1-ALv2, SDK core)
+
+  ⚠️  The application, contracts, and SDK are SOURCE-AVAILABLE — they are NOT
+      OSI-approved "Open Source." Read LICENSING.md before redistributing or
+      building on this code.
+
+See also:
+  - NOTICE         third-party components + the Zama FHE patent disclosure
+  - TRADEMARKS.md  the "InfoDEX" name/brand is reserved, not licensed by the code
+  - CLA.md         contributor terms
+
+Copyright © 2026 infodex-eth. All rights reserved except as granted in the
+applicable license(s). "InfoDEX" and associated names and logos are trademarks
+of infodex-eth (see TRADEMARKS.md).

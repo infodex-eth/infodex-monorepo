@@ -55,3 +55,19 @@ pnpm --filter ./packages/frontend run <script>
 ```
 
 See each package's `internal-docs.md` for the full command set and conventions.
+
+## License
+
+InfoDEX is **multi-licensed** and **source-available** (not OSI "open source").
+See **[LICENSING.md](LICENSING.md)** for the authoritative map. In short:
+
+- **App** (`packages/frontend`) and **protocol contracts** (`packages/contracts`)
+  — **BUSL-1.1**, converting to GPL-2.0-or-later on 2028-06-23.
+- **SDK core** (encryption + contract-interaction primitives, currently inside
+  the frontend) — **FSL-1.1-ALv2** ("any use except a competing product"),
+  converting to Apache-2.0 two years after release.
+- **ERC-792 interfaces** — MIT (© Kleros); **docs** — CC-BY-4.0.
+
+See also [NOTICE](NOTICE) (third-party components + the **Zama FHE patent
+disclosure**), [TRADEMARKS.md](TRADEMARKS.md) (the "InfoDEX" name is reserved,
+not licensed by the code), and [CLA.md](CLA.md) (contributor terms).
