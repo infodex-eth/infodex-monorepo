@@ -124,6 +124,19 @@ export const COPY_PURCHASED_EVENT = parseAbiItem(
   "event CopyPurchased(address indexed buyer, uint64 indexed listingIdx, uint256 escrowId)"
 );
 
+/** `EscrowCompleted` event — emitted when a buyer approves delivery, carrying
+ *  the 0–10 `rating` they gave (M25.1 D3). `buyer` is indexed (a server-side
+ *  filter), `escrowId` is indexed too; there is NO seller topic, so this is only
+ *  filterable on the buyer side. */
+export const ESCROW_COMPLETED_EVENT = parseAbiItem(
+  "event EscrowCompleted(uint256 indexed escrowId, address indexed buyer, uint8 rating)"
+);
+
+/** Sentinel `rating` written by paths that complete an escrow WITHOUT a buyer
+ *  rating (auto-settle / `claimPassedDeadline`). Excluded from rating display +
+ *  the on-chain `getListingRating` aggregate. */
+export const RATING_NOT_RATED = 255;
+
 /** Per-chain lower bound for the `CopyPurchased` getLogs scan — used by the
  *  retained chunked-scan fallbacks (sites 1–3) behind the M21.1 on-chain getters
  *  AND as the missing-getter fallback floor for the M23.9 evidence-log scan

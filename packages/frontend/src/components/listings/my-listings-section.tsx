@@ -72,7 +72,9 @@ import {
   findListingEscrows,
   isResolvedDispute,
   type ListingEscrow,
+  type ListingRating,
 } from "@/lib/purchase";
+import { RatingBadge } from "./rating-badge";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
@@ -325,7 +327,14 @@ function OwnedListingRow({
   onActionDone,
 }: OwnedListingRowProps) {
   const { listingIdx, listing } = row;
+  const publicClient = useViem();
   const title = hexToString(listing.title).replace(/\0/g, "") || "Untitled";
+
+  // Listing's aggregate buyer rating (D3) — `getListingRating(idx) → (sum,count)`,
+  // the honest average over RATED approvals (the on-chain getter; EscrowCompleted
+  // has no seller topic, so the publisher card can't scan it). Shown only once at
+  // least one rating exists, so the publisher's list stays uncluttered.
+  const [listingRating, setListingRating] = useState<ListingRating | undefined>(undefined);
 
   const [topUpEth, setTopUpEth] = useState("");
   const [topUpError, setTopUpError] = useState<string | undefined>();
@@ -366,6 +375,28 @@ function OwnedListingRow({
       cancelled = true;
     };
   }, [listing.manifestId]);
+
+  // Aggregate buyer rating (D3) — bounded getter; viem coalesces the per-row reads
+  // into one multicall. Re-reads after a stake action (a new sale can settle).
+  useEffect(() => {
+    let cancelled = false;
+    publicClient
+      .readContract({
+        address: FHEListingsGate.address,
+        abi: FHEListingsGate.abi,
+        functionName: "getListingRating",
+        args: [listingIdx],
+      })
+      .then(([sum, count]) => {
+        if (!cancelled) setListingRating({ sum, count });
+      })
+      .catch(() => {
+        if (!cancelled) setListingRating(undefined);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [publicClient, listingIdx, refreshNonce]);
 
   async function readBurnerSituation(deps: StakeOpDeps) {
     const [balance, fees] = await Promise.all([
@@ -479,6 +510,11 @@ function OwnedListingRow({
               )
             )}
           </div>
+          {listingRating && listingRating.count > 0n && (
+            <div class="text-sm mt-0.5">
+              <RatingBadge rating={listingRating} />
+            </div>
+          )}
         </div>
         {isActive && (
           <BusyButton

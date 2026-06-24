@@ -10,8 +10,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PublicClient } from "viem";
 
-import { ESCROW_STATUS } from "./escrow";
-import { findMyPurchases } from "./purchases";
+import { ESCROW_STATUS, RATING_NOT_RATED } from "./escrow";
+import { findMyPurchases, findMyRatings } from "./purchases";
 
 const BUYER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as const;
 const SEPOLIA = 11155111;
@@ -295,5 +295,42 @@ describe("findMyPurchases — concurrent still-disputed escrows (D8)", () => {
     expect(client.getLogs).toHaveBeenCalled();
     expect(rows.map((r) => r.escrowId)).toEqual([105n, 100n]);
     expect(rows.every((r) => r.listingIdx === 5n)).toBe(true);
+  });
+});
+
+describe("findMyRatings — buyer's own EscrowCompleted ratings (D3)", () => {
+  interface CompletedLog {
+    args: { escrowId: bigint; buyer: string; rating: number };
+    blockNumber: bigint;
+  }
+  function ratingsClient(logs: CompletedLog[], head = SEPOLIA_FLOOR): PublicClient {
+    return {
+      getBlockNumber: vi.fn(async () => head),
+      getLogs: vi.fn(async () => logs),
+    } as unknown as PublicClient;
+  }
+
+  it("joins escrowId → rating and drops the 255 not-rated sentinel", async () => {
+    const client = ratingsClient([
+      { args: { escrowId: 100n, buyer: BUYER, rating: 8 }, blockNumber: SEPOLIA_FLOOR },
+      { args: { escrowId: 101n, buyer: BUYER, rating: 0 }, blockNumber: SEPOLIA_FLOOR },
+      { args: { escrowId: 102n, buyer: BUYER, rating: RATING_NOT_RATED }, blockNumber: SEPOLIA_FLOOR },
+    ]);
+    const ratings = await findMyRatings(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA }
+    );
+    expect(ratings.get("100")).toBe(8);
+    expect(ratings.get("101")).toBe(0); // a real 0/10 rating is kept
+    expect(ratings.has("102")).toBe(false); // 255 sentinel dropped
+    expect(ratings.size).toBe(2);
+  });
+
+  it("filters the scan by the buyer topic and the per-chain deploy floor", async () => {
+    const client = ratingsClient([]);
+    await findMyRatings({ walletAddr: BUYER }, { publicClient: client, chainId: SEPOLIA });
+    const call = vi.mocked(client.getLogs).mock.calls[0][0] as { args: unknown; fromBlock: bigint };
+    expect(call.args).toEqual({ buyer: BUYER });
+    expect(call.fromBlock).toBe(SEPOLIA_FLOOR);
   });
 });

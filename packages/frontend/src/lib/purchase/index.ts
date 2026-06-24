@@ -31,7 +31,7 @@ export {
 } from "./escrow";
 export type { EscrowData, ApproveDeliveryArgs, MyPurchase, ListingRating } from "./escrow";
 
-export { findMyPurchases } from "./purchases";
+export { findMyPurchases, findMyRatings } from "./purchases";
 export type { MyPurchaseRow } from "./purchases";
 
 export { findListingEscrows } from "./listing-escrows";

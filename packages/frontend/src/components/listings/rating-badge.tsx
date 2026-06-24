@@ -10,15 +10,30 @@
 
 import { listingRatingAverage, type ListingRating } from "@/lib/purchase";
 
-/** `rating === undefined` ⇒ the batched read is still in flight (placeholder);
- *  `count == 0` ⇒ "No ratings yet"; otherwise the client-side average + count. */
+/** Two modes (D3):
+ *  - `selfRating` set ⇒ the connected buyer's OWN 0–10 rating for one purchase
+ *    ("★ N/10 · your rating"), joined from the `EscrowCompleted` scan.
+ *  - else the listing AGGREGATE (`getListingRating`): `rating === undefined` ⇒
+ *    read in flight (placeholder); `count == 0` ⇒ "No ratings yet"; otherwise the
+ *    client-side average + count. */
 export function RatingBadge({
   rating,
+  selfRating,
   class: cls = "",
 }: {
   rating?: ListingRating;
+  selfRating?: number | null;
   class?: string;
 }) {
+  if (selfRating != null) {
+    return (
+      <span class={cls} title="The rating you gave this purchase.">
+        <span aria-hidden="true">★ </span>
+        <span class="font-semibold">{selfRating}</span>
+        <span class="text-base-content/60">/10 · your rating</span>
+      </span>
+    );
+  }
   if (rating === undefined) {
     return <span class={`loading loading-dots loading-xs ${cls}`} aria-label="loading rating" />;
   }

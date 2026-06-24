@@ -23,12 +23,14 @@ import {
   ESCROW_STATUS,
   escrowStatusLabel,
   findMyPurchases,
+  findMyRatings,
   isResolvedDispute,
   type MyPurchaseRow,
 } from "@/lib/purchase";
 
 import { DisputeRowActions } from "../court/dispute-row-actions";
 import { DisputeHistory } from "../court/dispute-history";
+import { RatingBadge } from "./rating-badge";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
@@ -81,6 +83,9 @@ export function PurchasedListingsSection() {
   const now = useNow();
 
   const [rows, setRows] = useState<readonly MyPurchaseRow[]>([]);
+  // The buyer's own rating per escrowId (D3) — from the bounded `EscrowCompleted`
+  // scan, joined into each row. Non-fatal: a scan failure leaves it empty.
+  const [ratings, setRatings] = useState<Map<string, number>>(new Map());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -95,6 +100,7 @@ export function PurchasedListingsSection() {
     // scan elsewhere — scanning mainnet from genesis would be slow and empty.
     if (!address || !features.fheWritesEnabled) {
       setRows([]);
+      setRatings(new Map());
       return;
     }
     let cancelled = false;
@@ -102,12 +108,18 @@ export function PurchasedListingsSection() {
     setError(undefined);
     (async () => {
       try {
-        const found = await findMyPurchases(
-          { walletAddr: address },
-          { publicClient, chainId: chain.id }
-        );
+        // Ratings ride alongside the purchase enumeration (one extra bounded
+        // scan, run in parallel). Rating is supplementary — a scan failure
+        // degrades to "no rating shown", never fails the whole tab.
+        const [found, foundRatings] = await Promise.all([
+          findMyPurchases({ walletAddr: address }, { publicClient, chainId: chain.id }),
+          findMyRatings({ walletAddr: address }, { publicClient, chainId: chain.id }).catch(
+            () => new Map<string, number>()
+          ),
+        ]);
         if (cancelled) return;
         setRows(found);
+        setRatings(foundRatings);
         // Seed already-closed windows so the zero-crossing effect only fires for
         // windows that close while the buyer is watching (not on every mount).
         const t = Math.floor(Date.now() / 1000);
@@ -190,6 +202,7 @@ export function PurchasedListingsSection() {
                 row={row}
                 now={now}
                 refreshNonce={refreshNonce}
+                rating={ratings.get(row.escrowId.toString())}
               />
             ))}
           </div>
@@ -203,10 +216,13 @@ function PurchasedRow({
   row,
   now,
   refreshNonce,
+  rating,
 }: {
   row: MyPurchaseRow;
   now: number;
   refreshNonce: number;
+  /** The buyer's own 0–10 rating for this escrow (D3), or undefined if unrated. */
+  rating?: number;
 }) {
   const { listingIdx, escrowId, listing, escrow } = row;
   const href = `/listings/${listingIdx.toString()}`;
@@ -255,6 +271,7 @@ function PurchasedRow({
           </h5>
           <div class="text-sm text-base-content/70">
             #{listingIdx.toString()} · {priceLabel}
+            {rating != null && <RatingBadge selfRating={rating} class="ml-2" />}
           </div>
         </div>
         <span class={`badge badge-sm ${statusBadgeClass(status)}`}>
