@@ -28,6 +28,7 @@ import { fmtUsdFromWei, useWeiPerCent } from "@/lib/eth-price";
 import { errMessage, fmtEth } from "@/lib/fmt";
 import type { PurchaseWriteDeps } from "@/lib/purchase/buy";
 import { hasClaimable, readPendingBalance, withdrawFromEscrow } from "@/lib/wallet/withdraw";
+import { withdrawBurnerToWallet } from "@/lib/wallet/withdraw-burner";
 import { BusyButton } from "@/components/ui";
 
 /** Bounded, self-refreshing ETH balance for `address` (M22.7.3 D2). One
@@ -136,12 +137,15 @@ export function FundingSplit() {
 
       {/* Burner — only where one actually exists (Sepolia + derived). */}
       {hasBurner ? (
-        <BalanceRow
-          label="Burner"
-          wei={burnerWei}
-          usd={fmtUsdFromWei(burnerWei ?? 0n, weiPerCent)}
-          role="Routes your publishing writes through its BurnerProxy. Needs ETH for gas on create-listing, juror votes, and stake top-ups."
-        />
+        <div className="flex flex-col gap-1">
+          <BalanceRow
+            label="Burner"
+            wei={burnerWei}
+            usd={fmtUsdFromWei(burnerWei ?? 0n, weiPerCent)}
+            role="Routes your publishing writes through its BurnerProxy. Needs ETH for gas on create-listing, juror votes, and stake top-ups."
+          />
+          <BurnerWithdraw burnerWei={burnerWei} />
+        </div>
       ) : isSupportedChain ? (
         <p className="text-sm text-base-content/60">
           No burner derived yet. Deriving one creates a separate signer that needs its own ETH to
@@ -226,6 +230,53 @@ function ClaimableBalance({ weiPerCent }: { weiPerCent: bigint | null }) {
         <small className="text-base-content/60">Nothing to withdraw.</small>
       )}
     </div>
+  );
+}
+
+/** Burner → wallet sweep action (M25.2 D1). Surfaces under the burner balance
+ *  row so leftover gas-funding ETH isn't stranded. Self-contained like
+ *  `ClaimableBalance`: assembles its deps from `useBurner` (signer) + `useViem`
+ *  (publicClient) + `useChain` (chainId) + `useWallet` (destination). The burner
+ *  signs its own outbound transfer — no proxy/wallet popup. Only rendered inside
+ *  the `hasBurner` branch, so `burner` is present. Balances refresh on the next
+ *  block via `useEthBalance`'s watcher, so no explicit refetch is wired. */
+function BurnerWithdraw({ burnerWei }: { burnerWei: bigint | null }) {
+  const client = useViem();
+  const { address } = useWallet();
+  const { chain } = useChain();
+  const { burner } = useBurner();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Nothing to sweep until there's a positive balance. A sub-gas-reserve dust
+  // balance still shows the button — the lib rejects it with a clear message.
+  if (burnerWei === null || burnerWei <= 0n) return null;
+
+  const onWithdraw = async () => {
+    if (!burner || !address) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await withdrawBurnerToWallet({
+        burner,
+        publicClient: client as unknown as PublicClient,
+        chainId: chain.id,
+        walletAddr: address,
+      });
+    } catch (e) {
+      setError(errMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <BusyButton class="btn-secondary btn-sm self-start" busy={busy} onClick={onWithdraw}>
+        Withdraw to wallet
+      </BusyButton>
+      {error && <small className="text-error">{error}</small>}
+    </>
   );
 }
 
