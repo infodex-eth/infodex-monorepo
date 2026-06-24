@@ -160,6 +160,18 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
           {court.votedThisRound} of 3 jurors have voted — votes are encrypted until the round closes.
         </p>
       )}
+      {inVoting && court.voteDeadline > 0 && (
+        <p class="m-0 text-base-content/70">
+          {now < court.voteDeadline ? (
+            <>
+              Voting window: <span class="font-bold">{formatWindow(court.voteDeadline - now)}</span>{" "}
+              left
+            </>
+          ) : (
+            "Voting window closed — anyone can finalize this round."
+          )}
+        </p>
+      )}
       {court.rulingHistory.length > 0 && (
         <ul class="m-0 list-disc list-inside">
           {court.rulingHistory.map((r) => (
@@ -176,8 +188,10 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
               Appeal window: <span class="font-bold">{formatWindow(court.retrialDeadline - now)}</span>{" "}
               left
             </>
+          ) : court.status === ESCROW_STATUS.AwaitingRetrial ? (
+            "Appeal window closed — the 50/50 split can now be applied."
           ) : (
-            "Appeal window closed."
+            "Appeal window closed — the verdict can now be finalized."
           )}
         </p>
       )}
