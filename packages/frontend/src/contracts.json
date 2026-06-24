@@ -3,7 +3,7 @@
   "chainId": "11155111",
   "contracts": {
     "BurnerProxy": {
-      "address": "0x6e7020104e23F80050721466d90497FFEcA9CC3E",
+      "address": "0xBD4CaA5830ef12aAa53F5d84d8c04cE1A7A233bF",
       "abi": [
         {
           "inputs": [
@@ -71,7 +71,7 @@
       ]
     },
     "BurnerProxyFactory": {
-      "address": "0x28c07e21cbF70eDdd3f50DE00d7b2da2209b0530",
+      "address": "0x200d7C582AefbB0Fb62166cCEDae4c5cEdA7214F",
       "abi": [
         {
           "inputs": [],
@@ -138,7 +138,7 @@
       ]
     },
     "BurnerRegistry": {
-      "address": "0x57EB53662620AbADD0F83960A8590Ca03ff8A8a0",
+      "address": "0x08ef3f006FbD7F95f623aED5bEd4705746DE7992",
       "abi": [
         {
           "inputs": [],
@@ -393,7 +393,7 @@
       ]
     },
     "DoublyLinkedListingsLib": {
-      "address": "0x612E9a7B71c9998bc5a2A4070ad538cd1FCD9c95",
+      "address": "0x55F9eB61E9b186eb65310EB29A2e0Ff241E592F0",
       "abi": [
         {
           "inputs": [],
@@ -423,7 +423,7 @@
       ]
     },
     "EscrowLib": {
-      "address": "0xA433d799D8c55D89812d2093F7c8d0fFf41069b6",
+      "address": "0xe670e9a6AA8A175e2d72066BBc9E735aBd56d2e8",
       "abi": [
         {
           "inputs": [],
@@ -586,7 +586,7 @@
       ]
     },
     "FHEListingsGate": {
-      "address": "0xaa3d7C142AdF852D96948c636c0Ac5198f0b7D4B",
+      "address": "0xCa0c1331cD331806436341B0da75F91d8526a7f0",
       "abi": [
         {
           "inputs": [
@@ -611,9 +611,9 @@
               "type": "uint64"
             },
             {
-              "internalType": "uint256",
-              "name": "_ethPriceUsd8Dec",
-              "type": "uint256"
+              "internalType": "address",
+              "name": "_priceFeed",
+              "type": "address"
             }
           ],
           "stateMutability": "nonpayable",
@@ -699,6 +699,11 @@
         },
         {
           "inputs": [],
+          "name": "DisputeNotLive",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "EmptyEvidence",
           "type": "error"
         },
@@ -745,6 +750,11 @@
         {
           "inputs": [],
           "name": "InvalidManifestId",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidPriceFeed",
           "type": "error"
         },
         {
@@ -857,6 +867,11 @@
         {
           "inputs": [],
           "name": "SentinelIdxOOB",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "StalePriceFeed",
           "type": "error"
         },
         {
@@ -1589,6 +1604,19 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "currentEthPriceUsd8Dec",
+          "outputs": [
+            {
+              "internalType": "uint256",
+              "name": "",
+              "type": "uint256"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint64",
@@ -1646,19 +1674,6 @@
             {
               "internalType": "uint256",
               "name": "disputeIdPlusOne",
-              "type": "uint256"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
-          "name": "ethPriceUsd8Dec",
-          "outputs": [
-            {
-              "internalType": "uint256",
-              "name": "",
               "type": "uint256"
             }
           ],
@@ -2318,6 +2333,19 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "priceFeed",
+          "outputs": [
+            {
+              "internalType": "contract AggregatorV3Interface",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint256",
@@ -2495,19 +2523,6 @@
         {
           "inputs": [
             {
-              "internalType": "uint256",
-              "name": "_ethPriceUsd8Dec",
-              "type": "uint256"
-            }
-          ],
-          "name": "setEthPriceUsd",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
               "internalType": "bytes32",
               "name": "manifestId",
               "type": "bytes32"
@@ -2591,7 +2606,7 @@
       ]
     },
     "JurorCourt": {
-      "address": "0x0B4E14557d13FeF4D4438a94a5FeB25eEeB25d0e",
+      "address": "0xee4a33778B34bDC5F8E72e549deF3ad92985B5a0",
       "abi": [
         {
           "inputs": [
