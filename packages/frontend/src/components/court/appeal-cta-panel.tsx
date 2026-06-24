@@ -97,7 +97,7 @@ export function appealCtaContent({
 export function AppealCtaPanel(props: AppealCtaPanelProps) {
   const c = appealCtaContent(props);
   return (
-    <div class="card bg-base-200 border border-base-300 mt-2">
+    <div class="card bg-base-200 border border-light mt-2">
       <div class="card-body gap-2">
         <h4 class="card-title m-0 text-base">{c.heading}</h4>
         <p class="text-sm text-base-content/80 m-0">{c.voterSet}</p>

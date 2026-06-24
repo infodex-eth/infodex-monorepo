@@ -84,7 +84,7 @@ export function RaiseDisputeModal({
             <span>Deterrence</span>
             <span class="font-mono">{formatEther(snapshotDeterrenceWei)} ETH</span>
           </div>
-          <div class="flex justify-between font-semibold border-t border-base-300 pt-1">
+          <div class="flex justify-between font-semibold border-t border-semi-light pt-1">
             <span>You stake</span>
             <span class="font-mono">{formatEther(total)} ETH</span>
           </div>

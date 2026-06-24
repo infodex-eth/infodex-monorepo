@@ -52,7 +52,7 @@ const LIMITATIONS: readonly Limitation[] = [
 /** Optional `class` (Preact attribute name) lets each mount space itself. */
 export function SecurityLimitations({ class: className = "" }: { class?: string }) {
   return (
-    <div class={`collapse collapse-arrow border border-base-300 rounded-box ${className}`}>
+    <div class={`collapse collapse-arrow border border-light rounded-box ${className}`}>
       <input type="checkbox" aria-label="Toggle v1 security limitations" />
       <div class="collapse-title text-sm font-medium">
         v1 security limitations — what this marketplace does not yet guarantee

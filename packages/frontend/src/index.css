@@ -26,6 +26,19 @@
   --tab-border-color: --alpha(var(--color-base-content) / 35%);
 }
 
+/* Theme-aware border colors. `border-base-300` is nearly invisible against the
+   dark (business) theme's `base-100`, so card/quote/separator borders vanish in
+   dark mode. These derive from `base-content` (the text color) at a low alpha,
+   so they read in BOTH themes. Mirrors the `<Card>` shell + listing-card use of
+   `border-base-content/25`. `border-light` = panels/cards; `border-semi-light` =
+   subtle internal dividers. */
+@utility border-light {
+  border-color: --alpha(var(--color-base-content) / 25%);
+}
+@utility border-semi-light {
+  border-color: --alpha(var(--color-base-content) / 15%);
+}
+
 @layer base {
   /* =============================================
      HEADINGS — Semantic hierarchy (big → small)

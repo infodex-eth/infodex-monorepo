@@ -91,7 +91,7 @@ export function EvidenceList({ escrowId }: { escrowId: bigint }) {
   }, [client, chain.id, escrowId]);
 
   return (
-    <div class="mt-1 flex flex-col gap-1 border-t border-base-300 pt-1">
+    <div class="mt-1 flex flex-col gap-1 border-t border-semi-light pt-1">
       <span class="font-semibold">
         Evidence submitted
         {state.kind === "loading" && (
@@ -110,7 +110,7 @@ export function EvidenceList({ escrowId }: { escrowId: bigint }) {
       {state.kind === "ready" && state.entries.length > 0 && (
         <ul class="m-0 flex flex-col gap-2 list-none p-0">
           {state.entries.map((e, i) => (
-            <li key={i} class="border-l-2 border-base-300 pl-2">
+            <li key={i} class="border-l-2 border-light pl-2">
               <div class="text-sm text-base-content/50 font-mono">{shortAddr(e.party)}</div>
               {e.evidence ? (
                 <>
