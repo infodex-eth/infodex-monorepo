@@ -233,67 +233,33 @@ function Header() {
 function Footer() {
   return (
     <footer className="footer footer-horizontal bg-base-200 text-base-content px-6 py-10 max-w-7xl mx-auto rounded-none xl:rounded-t-xl">
-      {/* Column 1 */}
+      {/* Marketplace */}
       <div>
-        <span className="footer-title">Services</span>
-        <Link to="#" className="link-hover">
-          Branding
+        <span className="footer-title">Marketplace</span>
+        <Link to="/listings" className="link-hover">
+          Listings
         </Link>
-        <Link to="#" className="link-hover">
-          Design
+        <Link to="/publish" className="link-hover">
+          Publish
         </Link>
-        <Link to="#" className="link-hover">
-          Marketing
-        </Link>
-        <Link to="#" className="link-hover">
-          Advertisement
+        <Link to="/account" className="link-hover">
+          Your account
         </Link>
       </div>
 
-      {/* Column 2 */}
+      {/* About */}
       <div>
-        <span className="footer-title">Company (not really)</span>
-        <Link to="#" className="link-hover">
-          About us
+        <span className="footer-title">About</span>
+        <Link to="/notes/about" className="link-hover">
+          About InfoDEX
         </Link>
-        <Link to="#" className="link-hover">
-          Contact
-        </Link>
-        <Link to="#" className="link-hover">
-          Jobs
-        </Link>
-        <Link to="#" className="link-hover">
-          Press kit
-        </Link>
-      </div>
-
-      {/* Column 3 */}
-      <div>
-        <span className="footer-title">Legal</span>
-        <Link to="#" className="link-hover">
+        <Link to="/notes/terms" className="link-hover">
           Terms of use
         </Link>
-        <Link to="#" className="link-hover">
+        <Link to="/notes/privacy" className="link-hover">
           Privacy policy
         </Link>
-        <Link to="#" className="link-hover">
-          Cookie policy
-        </Link>
       </div>
-
-      {/* Social icons – right-aligned on md+ */}
-      <nav className="grid-flow-row justify-self-end gap-4 md:grid-flow-col md:place-self-end-safe">
-        <Link to="#">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            fill="currentColor"
-            className="h-8 w-8"
-            viewBox="0 0 16 16"
-          >
-            <path d="M12.6.75h2.454l-5.36 6.142L16 15.25h-4.937l-3.867-5.07-4.425 5.07H.316l5.733-6.57L0 .75h5.063l3.495 4.633L12.601.75Zm-.86 13.028h1.36L4.323 2.145H2.865z" />
-          </svg>
-        </Link>
-      </nav>
     </footer>
   );
 }
