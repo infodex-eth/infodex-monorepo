@@ -18,7 +18,7 @@ import { parseEther } from "viem";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
-import { BusyButton } from "@/components/ui";
+import { BusyButton, Tooltip } from "@/components/ui";
 import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
 import { useBurner } from "@/lib/burner";
 import { suggestedStakeWei, warmFheInstance, warmTurboSdk } from "@/lib/publish";
@@ -298,7 +298,10 @@ export default function PublishPage() {
           {/* Price */}
           <label class="form-control w-full">
             <div class="label">
-              <span class="label-text">Price (USD)</span>
+              <span class="label-text inline-flex items-center gap-1">
+                Price (USD)
+                <Tooltip tip="The buyer's price. Stored on-chain as USD cents and converted to ETH at the live oracle rate when someone buys." />
+              </span>
               <span class="label-text-alt text-base-content/60">
                 stored on-chain as cents (uint64)
               </span>
@@ -325,7 +328,10 @@ export default function PublishPage() {
           {/* Copies */}
           <label class="form-control w-full">
             <div class="label">
-              <span class="label-text">Copies</span>
+              <span class="label-text inline-flex items-center gap-1">
+                Copies
+                <Tooltip tip="How many copies this listing can sell — a fixed number or unlimited. Each buyer receives their own decryptable copy." />
+              </span>
             </div>
             <select
               class="select select-bordered w-full"
@@ -372,7 +378,10 @@ export default function PublishPage() {
           {/* Release strategy */}
           <label class="form-control w-full">
             <div class="label">
-              <span class="label-text">Release strategy</span>
+              <span class="label-text inline-flex items-center gap-1">
+                Release strategy
+                <Tooltip tip="Controls when a buyer's copy becomes decryptable after purchase — e.g. immediately, or gated until you choose to release." />
+              </span>
             </div>
             <select
               class="select select-bordered w-full"

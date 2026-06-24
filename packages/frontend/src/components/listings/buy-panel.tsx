@@ -19,7 +19,7 @@ import {
 import type { CoverageInfo, ListingRating, RecoveredFile } from "@/lib/purchase";
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 import { fmtEth, trimEth } from "@/lib/fmt";
-import { BusyButton, Card } from "@/components/ui";
+import { BusyButton, Card, Tooltip } from "@/components/ui";
 import MarkdownViewer from "../markdown-viewer";
 import { BuyerDisputeStatus } from "../court/buyer-dispute-status";
 import { RatingBadge } from "./rating-badge";
@@ -95,7 +95,10 @@ function CoverageSection({
             checked={dedicated}
             onChange={(e) => setDedicated((e.target as HTMLInputElement).checked)}
           />
-          <span>Reserve dedicated coverage for my copy</span>
+          <span class="inline-flex items-center gap-1">
+            Reserve dedicated coverage for my copy
+            <Tooltip tip="Reserves part of the seller's stake exclusively for your copy, up to the floor you set, so a later buyer's dispute can't drain the coverage backing you. You still pay only the listing price." />
+          </span>
         </label>
       )}
       {ready && dedicated && (
@@ -326,8 +329,9 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
           <div class="flex flex-col gap-3">
             <PurchasedContent content={phase.content} listingIdx={listingIdx} />
             <div class="flex flex-col gap-2 border-t border-base-300 pt-3">
-              <span class="text-sm font-medium">
+              <span class="text-sm font-medium inline-flex items-center gap-1">
                 Approve delivery to release payment to the seller
+                <Tooltip tip="Your 0–10 rating of this purchase. It's recorded on-chain when you approve and feeds into the seller's public average rating." />
               </span>
               <div class="flex flex-wrap items-center gap-2">
                 <select

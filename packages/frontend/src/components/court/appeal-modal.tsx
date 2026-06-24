@@ -6,7 +6,7 @@
 
 import { formatEther } from "viem";
 
-import { BusyButton } from "@/components/ui";
+import { BusyButton, Tooltip } from "@/components/ui";
 
 import { AppealCtaPanel, type AppellantSide } from "./appeal-cta-panel";
 
@@ -64,7 +64,10 @@ export function AppealModal({
               currentRound={currentRound}
             />
             <div class="text-sm flex items-baseline gap-2 mt-2">
-              <span class="font-semibold">You stake now:</span>
+              <span class="font-semibold inline-flex items-center gap-1">
+                You stake now:
+                <Tooltip tip="The stake to appeal this round. Majority-loser appeals scale to 2× then 4× the court cost; a no-majority appeal is free for the buyer." />
+              </span>
               <span class="font-mono">{formatEther(appealCostWei)} ETH</span>
             </div>
           </>

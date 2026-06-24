@@ -7,7 +7,7 @@
 import { useState } from "preact/hooks";
 import { formatEther } from "viem";
 
-import { BusyButton } from "@/components/ui";
+import { BusyButton, Tooltip } from "@/components/ui";
 import type { SubmitEvidenceInput } from "@/lib/purchase";
 
 export interface RaiseDisputeModalProps {
@@ -77,15 +77,24 @@ export function RaiseDisputeModal({
         </p>
         <div class="bg-base-200 rounded-box p-3 text-sm mt-3 space-y-1">
           <div class="flex justify-between">
-            <span>Court cost</span>
+            <span class="inline-flex items-center gap-1">
+              Court cost
+              <Tooltip tip="Pays the jurors who decide the dispute. You stake the same court cost the publisher committed when they listed." />
+            </span>
             <span class="font-mono">{formatEther(snapshotCourtCostWei)} ETH</span>
           </div>
           <div class="flex justify-between">
-            <span>Deterrence</span>
+            <span class="inline-flex items-center gap-1">
+              Deterrence
+              <Tooltip tip="An extra amount the losing side forfeits — it discourages frivolous disputes and bad listings." />
+            </span>
             <span class="font-mono">{formatEther(snapshotDeterrenceWei)} ETH</span>
           </div>
           <div class="flex justify-between font-semibold border-t border-semi-light pt-1">
-            <span>You stake</span>
+            <span class="inline-flex items-center gap-1">
+              You stake
+              <Tooltip tip="Your total to open the dispute (court cost + deterrence), matched to the publisher's commitment so neither side is favoured." />
+            </span>
             <span class="font-mono">{formatEther(total)} ETH</span>
           </div>
         </div>

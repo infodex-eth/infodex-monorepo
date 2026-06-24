@@ -11,6 +11,7 @@
 import { useMemo } from "preact/hooks";
 import { formatEther, parseEther } from "viem";
 import { suggestedStakeWei } from "@/lib/publish";
+import { Tooltip } from "@/components/ui";
 
 interface Props {
   /** ETH-formatted string the publisher types into the input. */
@@ -62,7 +63,10 @@ export function StakeInput({
   return (
     <div class="form-control w-full">
       <div class="label">
-        <span class="label-text">Stake (ETH)</span>
+        <span class="label-text inline-flex items-center gap-1">
+          Stake (ETH)
+          <Tooltip tip="The ETH you lock to back disputes on this listing — it covers the snapshot court cost plus deterrence. Stake below the recommended amount and the listing lands in the low-trust feed." />
+        </span>
         <span class="label-text-alt text-base-content/60">
           recommended {recommendedEth ?? "…"} ETH (covers snapshot court cost + deterrence)
         </span>

@@ -8,4 +8,6 @@ export { EmptyState } from "./empty-state";
 export type { EmptyStateProps } from "./empty-state";
 export { OverCommitWarning } from "./over-commit-warning";
 export type { OverCommitWarningProps } from "./over-commit-warning";
+export { Tooltip } from "./tooltip";
+export type { TooltipProps, TooltipPosition } from "./tooltip";
 export { uploadPhaseLabel } from "./upload-phase-label";
