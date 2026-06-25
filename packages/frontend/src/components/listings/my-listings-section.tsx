@@ -60,6 +60,7 @@ import {
   stripFileHeader,
   suggestedStakeWei,
   userDecrypt,
+  warmFheInstance,
   type FheSignTypedDataFn,
   type PublishFormInputs,
   type RecoverPrivatePhase,
@@ -76,6 +77,7 @@ import {
   type ListingRating,
 } from "@/lib/purchase";
 import { RatingBadge } from "./rating-badge";
+import { RegisterPublisherButton } from "./register-publisher-button";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
@@ -159,6 +161,18 @@ export function MyListingsSection() {
     () => Object.values(activeByListing).reduce((sum, n) => sum + n, 0),
     [activeByListing]
   );
+
+  // Warm the heavy Zama FHE relayer SDK (WASM + multi-MB key fetch + relayer) on
+  // mount so the recovery `userDecrypt` signature popup (Re-list / Finish-upload)
+  // and the relist `createListing` FHE-encrypt don't pay 10–20s of cold init in
+  // the same gesture as the popup (M25.3). Chain-gated; fire-and-forget — the
+  // real write paths still surface failures, and the warmed worker instance is
+  // reused (memoized per chainId). Mirrors `publish.tsx`'s warm.
+  useEffect(() => {
+    if (!features.fheWritesEnabled) return;
+    const network = rpcUrlsFor(chain.id)[0];
+    if (network) void warmFheInstance({ network, chainId: chain.id }).catch(() => {});
+  }, [chain.id, features.fheWritesEnabled]);
 
   useEffect(() => {
     if (!address) {
@@ -275,7 +289,18 @@ export function MyListingsSection() {
       )}
       {loading && <p class="text-sm">Loading…</p>}
       {!loading && profile.kind !== "error" && rows.length === 0 && (
-        <p class="text-sm text-base-content/70 m-0">You haven't published any listings yet.</p>
+        <div class="flex flex-col gap-2">
+          <p class="text-sm text-base-content/70 m-0">You haven't published any listings yet.</p>
+          {profile.kind === "not-publisher" && features.fheWritesEnabled && (
+            <>
+              <p class="text-sm text-base-content/60 m-0">
+                Register as a publisher to set up your profile before your first listing — publishing
+                a listing also registers you automatically.
+              </p>
+              <RegisterPublisherButton onRegistered={() => setRefreshNonce((n) => n + 1)} />
+            </>
+          )}
+        </div>
       )}
       <div class="flex flex-col gap-3">
         {rows.map((row) => (

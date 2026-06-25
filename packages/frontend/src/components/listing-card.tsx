@@ -165,7 +165,7 @@ export function ListingCard({
         </div>
 
         {/* Right Side: Pricing & Inventory & Trust */}
-        <div class="flex flex-col items-start sm:items-end gap-0.5 sm:gap-1 sm:pl-4 sm:border-l sm:border-base-content/25 w-full sm:w-auto">
+        <div class="flex flex-col items-start sm:items-end gap-0.5 sm:gap-1 sm:pl-4 sm:border-l sm:border-light w-full sm:w-auto">
           <div class="relative z-10">
             <h5 class="text-success font-semibold">{formattedPrice}</h5>
           </div>

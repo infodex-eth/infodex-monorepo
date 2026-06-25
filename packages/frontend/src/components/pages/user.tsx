@@ -32,6 +32,7 @@ import { ArweaveImage } from "@/components/profile/arweave-image";
 import { ProfileEditModal } from "@/components/profile/profile-edit-modal";
 import ListingsGroup from "@/components/listings-group";
 import { RatingBadge } from "@/components/listings/rating-badge";
+import { RegisterPublisherButton } from "@/components/listings/register-publisher-button";
 import { Card, EmptyState } from "@/components/ui";
 
 interface Props {
@@ -156,13 +157,20 @@ export default function UserPage({ params }: Props) {
           title="Not a publisher"
           hint={
             normalized
-              ? `${shortAddr(normalized)} hasn't published any listings, so it has no profile.`
+              ? isOwner
+                ? "You haven't published any listings yet, so you don't have a profile. Register to set one up before your first listing."
+                : `${shortAddr(normalized)} hasn't published any listings, so it has no profile.`
               : "That doesn't look like a valid wallet address."
           }
         >
-          <Link href="/listings" class="btn btn-primary btn-sm">
-            Browse listings
-          </Link>
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            {isOwner && (
+              <RegisterPublisherButton onRegistered={() => setReloadNonce((n) => n + 1)} />
+            )}
+            <Link href="/listings" class="btn btn-primary btn-sm">
+              Browse listings
+            </Link>
+          </div>
         </EmptyState>
       </Card>
     );

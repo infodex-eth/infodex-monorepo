@@ -129,7 +129,7 @@ function FundingPlanBreakdown({ plan }: { plan: FundingPlan }) {
           </>
         )}
         <PlanRow label="Safety buffer" wei={plan.gasBufferWei} />
-        <li class="flex items-baseline justify-between gap-3 border-t border-base-300 pt-1 mt-1 font-semibold">
+        <li class="flex items-baseline justify-between gap-3 border-t border-light pt-1 mt-1 font-semibold">
           <span>Your wallet pays</span>
           <span class="font-mono whitespace-nowrap">{fmtEth(plan.walletTxValue)}</span>
         </li>
@@ -151,7 +151,7 @@ export function StatusPanel({ phase }: Props) {
   const isError = phase.kind === "error";
 
   return (
-    <div class="border border-base-300 rounded-box p-4 bg-base-200/40 flex flex-col gap-3">
+    <div class="border border-semi-light rounded-box p-4 bg-base-200/40 flex flex-col gap-3">
       <ul class="flex flex-col gap-1 text-sm">
         {STEPS.map((step, i) => {
           const isActive = i === activeIdx;

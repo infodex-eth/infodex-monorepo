@@ -15,7 +15,12 @@
 
 import { useEffect, useState } from "preact/hooks";
 
-import { buildProfileManifest, useProfileImageUpload, useSetProfile, type ProfileManifest } from "@/lib/profile";
+import {
+  buildProfileManifest,
+  useProfileImageUpload,
+  useSetProfile,
+  type ProfileManifest,
+} from "@/lib/profile";
 import * as pendingProfileImages from "@/lib/profile/pending-profile-images";
 import type { ProfileImageKind } from "@/lib/profile/pending-profile-images";
 import { useChain } from "@/components/providers/chain-provider";
@@ -143,8 +148,8 @@ export function ProfileEditModal({ current, hasPointer, onSaved, onClose }: Prop
         <h3 class="font-bold text-lg m-0 mb-1">Edit your profile</h3>
         <p class="text-sm text-base-content/70 m-0 mb-4">
           Your profile is public and stored on Arweave. Avatar and backdrop images are uploaded to
-          Arweave (free, gateway-resilient); links must be{" "}
-          <code class="font-mono">http(s)</code> URLs.
+          Arweave (free, gateway-resilient); links must be <code class="font-mono">http(s)</code>{" "}
+          URLs.
         </p>
 
         <div class="flex flex-col gap-3">
@@ -183,7 +188,7 @@ export function ProfileEditModal({ current, hasPointer, onSaved, onClose }: Prop
             </div>
           )}
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 gap-3">
             <div class="flex flex-col gap-2">
               {avatarUrl && (
                 <div class="flex items-center gap-3">
@@ -251,13 +256,16 @@ export function ProfileEditModal({ current, hasPointer, onSaved, onClose }: Prop
           <div class="flex flex-col gap-2">
             <div class="flex items-center justify-between">
               <span class="label-text">Links</span>
-              <button type="button" class="btn btn-ghost btn-sm" disabled={formBusy} onClick={addLink}>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                disabled={formBusy}
+                onClick={addLink}
+              >
                 + Add link
               </button>
             </div>
-            {links.length === 0 && (
-              <p class="text-sm text-base-content/50 m-0">No links yet.</p>
-            )}
+            {links.length === 0 && <p class="text-sm text-base-content/50 m-0">No links yet.</p>}
             {links.map((row, i) => (
               <div key={i} class="flex flex-col sm:flex-row gap-2">
                 <input

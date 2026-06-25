@@ -72,7 +72,7 @@ function CoverageSection({
   if (!coverage) return null;
   const overGrantable = floorWei !== null && floorWei > coverage.grantableWei;
   return (
-    <div class="flex flex-col gap-2 rounded-box border border-base-300 p-3 text-sm">
+    <div class="flex flex-col gap-2 rounded-box border border-light p-3 text-sm">
       <div class="flex flex-wrap gap-x-4 gap-y-1">
         <span>
           Coverage free now:{" "}
@@ -165,12 +165,17 @@ function PurchasedContent({ content, listingIdx }: { content: RecoveredFile; lis
     }
     return text !== null
       ? { downloadName: `purchased-listing-${listingIdx}.md`, blobType: "text/markdown" }
-      : { downloadName: `purchased-listing-${listingIdx}.bin`, blobType: "application/octet-stream" };
+      : {
+          downloadName: `purchased-listing-${listingIdx}.bin`,
+          blobType: "application/octet-stream",
+        };
   }, [content.fileName, content.contentType, bytes, text, listingIdx]);
 
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    const objectUrl = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: blobType }));
+    const objectUrl = URL.createObjectURL(
+      new Blob([bytes as unknown as BlobPart], { type: blobType })
+    );
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [bytes, blobType]);
@@ -193,7 +198,11 @@ function PurchasedContent({ content, listingIdx }: { content: RecoveredFile; lis
         </div>
       )}
       {url && (
-        <a class="btn btn-primary btn-lg no-underline self-start" href={url} download={downloadName}>
+        <a
+          class="btn btn-primary btn-lg no-underline self-start"
+          href={url}
+          download={downloadName}
+        >
           Download
         </a>
       )}
@@ -328,7 +337,7 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
         return (
           <div class="flex flex-col gap-3">
             <PurchasedContent content={phase.content} listingIdx={listingIdx} />
-            <div class="flex flex-col gap-2 border-t border-base-300 pt-3">
+            <div class="flex flex-col gap-2 border-t border-light pt-3">
               <span class="text-sm font-medium inline-flex items-center gap-1">
                 Approve delivery to release payment to the seller
                 <Tooltip tip="Your 0–10 rating of this purchase. It's recorded on-chain when you approve and feeds into the seller's public average rating." />
