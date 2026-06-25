@@ -15,11 +15,7 @@ import { useRef } from "preact/hooks";
 import { useWallet } from "../providers/viem-wallet-provider";
 import { useInjectedProviders } from "@/lib/wallet/eip6963";
 import { isMobile } from "@/lib/wallet/webview";
-import {
-  WALLET_DEEP_LINKS,
-  currentDappUrl,
-  type WalletDeepLink,
-} from "@/lib/wallet/wallet-links";
+import { WALLET_DEEP_LINKS, currentDappUrl, type WalletDeepLink } from "@/lib/wallet/wallet-links";
 import { DeriveBurnerButton } from "./derive-burner-button";
 import { FundingSplit } from "./funding-split";
 
@@ -132,8 +128,7 @@ export function ConnectWallet() {
             /* Mobile, no injected provider: open this dapp in a wallet's browser */
             <div className="space-y-3">
               <p className="text-sm text-base-content/70">
-                No wallet detected in this browser. Open InfoDEX inside your
-                wallet app to connect:
+                No wallet detected in this browser. Open InfoDEX inside your wallet app to connect:
               </p>
               {WALLET_DEEP_LINKS.map((wallet) => (
                 <OpenInWalletButton key={wallet.name} wallet={wallet} />
@@ -150,9 +145,7 @@ export function ConnectWallet() {
             <div className="space-y-3">
               {KNOWN_WALLETS.map((w) => {
                 const detail = providers.find((p) => p.info.rdns === w.rdns);
-                const installed =
-                  !!detail ||
-                  (providers.length === 0 && w.legacy(window.ethereum));
+                const installed = !!detail || (providers.length === 0 && w.legacy(window.ethereum));
                 return (
                   <WalletOption
                     key={w.rdns}

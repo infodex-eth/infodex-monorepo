@@ -9,16 +9,16 @@
 import { formatEther } from "viem";
 
 /** Trim trailing zeros from a `formatEther` result for compact display. */
-export function trimEth(eth: string): string {
+export function trimEth(eth: string, precision: number = 10): string {
   if (!eth.includes(".")) return eth;
   let out = eth.replace(/0+$/, "");
   if (out.endsWith(".")) out += "0";
-  return out;
+  return out.substring(0, out.indexOf(".") + precision);
 }
 
 /** Compact `<wei> ETH` label. */
-export function fmtEth(wei: bigint): string {
-  return `${trimEth(formatEther(wei))} ETH`;
+export function fmtEth(wei: bigint, precision: number = 10): string {
+  return `${trimEth(formatEther(wei), precision)} ETH`;
 }
 
 /** USD-cent price → display string. `0` renders as "Free". Listings are priced

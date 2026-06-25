@@ -124,8 +124,10 @@ export function FundingSplit() {
   if (!address) return null;
 
   return (
-    <div className="rounded-lg border border-base-300 bg-base-100 p-4 space-y-3 text-left">
-      <small className="text-base-content/60 uppercase tracking-wide block">Balances &amp; funding</small>
+    <div className="rounded-lg border border-light bg-base-100 p-4 space-y-3 text-left">
+      <small className="text-base-content/60 uppercase tracking-wide block">
+        Balances &amp; funding
+      </small>
 
       {/* Wallet (EOA) — always present once connected. */}
       <BalanceRow
@@ -206,7 +208,7 @@ function ClaimableBalance({ weiPerCent }: { weiPerCent: bigint | null }) {
   const usd = fmtUsdFromWei(balance ?? 0n, weiPerCent);
 
   return (
-    <div className="flex flex-col gap-1 border-t border-base-300 pt-3">
+    <div className="flex flex-col gap-1 border-t border-light pt-3">
       <div className="flex items-baseline justify-between gap-3">
         <span className="font-medium">Claimable balance</span>
         <span className="font-mono text-sm whitespace-nowrap">

@@ -165,22 +165,21 @@ export function ListingCard({
         </div>
 
         {/* Right Side: Pricing & Inventory & Trust */}
-        <div class="flex flex-row sm:flex-col items-center sm:items-end gap-1 sm:pl-4 sm:border-l sm:border-base-content/25 w-full sm:w-auto">
-          <div class="text-xl font-bold text-success relative z-10">{formattedPrice}</div>
-          <div class="text-sm sm:hidden text-base-content/70 relative z-10 whitespace-nowrap">
-            /
+        <div class="flex flex-col items-start sm:items-end gap-0.5 sm:gap-1 sm:pl-4 sm:border-l sm:border-base-content/25 w-full sm:w-auto">
+          <div class="relative z-10">
+            <h5 class="text-success font-semibold">{formattedPrice}</h5>
           </div>
           <div class="text-sm text-base-content/70 relative z-10 whitespace-nowrap">
             {listing.numCopies.toString()} copies available
           </div>
-          <div class="text-sm relative z-10 flex flex-col items-start sm:items-end gap-0.5">
+          <div class="relative z-10 flex flex-col items-start sm:items-end gap-0.5">
             <span title={trustTitle}>
               {trustPct === null ? (
                 <span class="loading loading-dots loading-xs" aria-label="loading trust value" />
               ) : (
-                <>
-                  Trust: <span class="font-semibold">{trustPct}%</span>
-                </>
+                <small>
+                  Trust: <span class="font-semibold text-base-content">{trustPct}%</span>
+                </small>
               )}
             </span>
             {reserved !== undefined && (
@@ -188,7 +187,7 @@ export function ListingCard({
                 class="text-sm text-base-content/50 whitespace-nowrap"
                 title="Free (unreserved) seller stake backs your copy unless a buyer reserves dedicated coverage. Reserved coverage legitimately lowers the liquid trust shown."
               >
-                {fmtEth(freeStakeWei)} free · {fmtEth(reserved)} reserved
+                {fmtEth(freeStakeWei, 6)} free · {fmtEth(reserved, 6)} reserved
               </span>
             )}
             {noLockedStake && trustPct !== null && (
