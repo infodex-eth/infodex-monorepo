@@ -10,6 +10,8 @@
 // Both are colocated-tested in `publisher.test.ts` (the `labels.ts` /
 // `manage.ts` pure-helper + vitest convention).
 
+import { BaseError, ContractFunctionExecutionError, ContractFunctionRevertedError } from "viem";
+
 import { errMessage } from "@/lib/fmt";
 
 /** `ListingStatus.Active` (0) — the active branch of the enum mapped by
@@ -51,9 +53,25 @@ export function isUnderStaked(listing: UnderStakeFields): boolean {
 }
 
 /** `getPublisherProfile` reverts `NotAPublisher` for any address that never
- *  registered — classify it (regex on the message, the codebase's custom-error
- *  convention) so callers render an empty state instead of surfacing a read
- *  error. Shared by `/user/:address` and `/account/published`. */
+ *  registered — classify it so `/user/:address` and `/account/published` render
+ *  an empty state instead of a scary read error.
+ *
+ *  That read has EXACTLY ONE revert path, so ANY contract revert of it means
+ *  "not a publisher". We walk viem's structured error chain rather than regex the
+ *  message: the decoded custom-error name is NOT in viem's `shortMessage`, and
+ *  some RPCs return empty revert data with no decodable name at all — both cases
+ *  the old `/NotAPublisher/` regex silently missed, surfacing the alert the user
+ *  reported. A network/RPC failure is a different error class (not a
+ *  Contract*Error) and correctly falls through to the regex → error alert.
+ *
+ *  Specific to the single-revert `getPublisherProfile`; do not reuse for reads
+ *  that can revert for more than one reason. */
 export function isNotAPublisher(err: unknown): boolean {
+  if (err instanceof BaseError) {
+    const revert = err.walk(
+      (e) => e instanceof ContractFunctionExecutionError || e instanceof ContractFunctionRevertedError,
+    );
+    if (revert) return true;
+  }
   return /NotAPublisher/i.test(errMessage(err));
 }

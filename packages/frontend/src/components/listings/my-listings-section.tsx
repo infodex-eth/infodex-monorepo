@@ -76,6 +76,7 @@ import {
   type ListingRating,
 } from "@/lib/purchase";
 import { RatingBadge } from "./rating-badge";
+import { RegisterPublisherButton } from "./register-publisher-button";
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
 import { useWallet } from "../providers/viem-wallet-provider";
@@ -275,7 +276,18 @@ export function MyListingsSection() {
       )}
       {loading && <p class="text-sm">Loading…</p>}
       {!loading && profile.kind !== "error" && rows.length === 0 && (
-        <p class="text-sm text-base-content/70 m-0">You haven't published any listings yet.</p>
+        <div class="flex flex-col gap-2">
+          <p class="text-sm text-base-content/70 m-0">You haven't published any listings yet.</p>
+          {profile.kind === "not-publisher" && features.fheWritesEnabled && (
+            <>
+              <p class="text-sm text-base-content/60 m-0">
+                Register as a publisher to set up your profile before your first listing — publishing
+                a listing also registers you automatically.
+              </p>
+              <RegisterPublisherButton onRegistered={() => setRefreshNonce((n) => n + 1)} />
+            </>
+          )}
+        </div>
       )}
       <div class="flex flex-col gap-3">
         {rows.map((row) => (

@@ -17,7 +17,7 @@
 // modal and the home panel.
 
 import { useEffect, useState } from "preact/hooks";
-import type { Address, PublicClient } from "viem";
+import type { Address, Hex, PublicClient } from "viem";
 
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
@@ -249,22 +249,32 @@ function BurnerWithdraw({ burnerWei }: { burnerWei: bigint | null }) {
   const { burner } = useBurner();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sweptHash, setSweptHash] = useState<Hex | null>(null);
 
   // Nothing to sweep until there's a positive balance. A sub-gas-reserve dust
   // balance still shows the button — the lib rejects it with a clear message.
   if (burnerWei === null || burnerWei <= 0n) return null;
 
+  const explorerUrl = chain.blockExplorers?.default?.url;
+
   const onWithdraw = async () => {
-    if (!burner || !address) return;
+    // Never fail silently: the button only renders inside `hasBurner`, so this
+    // guard shouldn't trip — but if it does, say so rather than no-op.
+    if (!burner || !address) {
+      setError("Burner or wallet unavailable — reconnect and re-derive the burner.");
+      return;
+    }
     setError(null);
+    setSweptHash(null);
     setBusy(true);
     try {
-      await withdrawBurnerToWallet({
+      const hash = await withdrawBurnerToWallet({
         burner,
         publicClient: client as unknown as PublicClient,
         chainId: chain.id,
         walletAddr: address,
       });
+      setSweptHash(hash);
     } catch (e) {
       setError(errMessage(e));
     } finally {
@@ -278,6 +288,17 @@ function BurnerWithdraw({ burnerWei }: { burnerWei: bigint | null }) {
         Withdraw to wallet
       </BusyButton>
       {error && <small className="text-error">{error}</small>}
+      {sweptHash &&
+        (explorerUrl ? (
+          <small className="text-success">
+            Swept to wallet ·{" "}
+            <a href={`${explorerUrl}/tx/${sweptHash}`} target="_blank" rel="noreferrer" class="link">
+              view tx
+            </a>
+          </small>
+        ) : (
+          <small className="text-success">Swept to wallet ✓</small>
+        ))}
     </>
   );
 }

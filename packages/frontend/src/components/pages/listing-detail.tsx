@@ -10,7 +10,7 @@ import { RatingBadge } from "../listings/rating-badge";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
 import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
 import { fmtEth, formatPriceUSD, trimEth } from "@/lib/fmt";
-import { Card, OverCommitWarning } from "@/components/ui";
+import { Card, OverCommitWarning, Tooltip } from "@/components/ui";
 
 type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
 
@@ -230,7 +230,9 @@ export default function ListingDetailPage({ params }: Props) {
           <span>on {datePosted}</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <span class="badge badge-ghost badge-sm">Status: {listingStatusLabel(listing.status)}</span>
+          <span class="badge badge-ghost badge-sm">
+            Status: {listingStatusLabel(listing.status)}
+          </span>
           <span class="badge badge-ghost badge-sm">
             {releaseStrategyLabel(listing.releaseStrategy)}
           </span>
@@ -268,15 +270,30 @@ export default function ListingDetailPage({ params }: Props) {
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
           <div>
-            <div class="text-base-content/60">Staked</div>
+            <div class="text-base-content/60">
+              <span class="inline-flex items-center gap-1">
+                Staked
+                <Tooltip tip="The ETH the publisher locks behind this listing. It backs disputes and is slashable if a deal goes wrong — the basis of the trust score." />
+              </span>
+            </div>
             <div class="font-mono">{stakeEth} ETH</div>
           </div>
           <div>
-            <div class="text-base-content/60">Court cost (snapshot)</div>
+            <div class="text-base-content/60">
+              <span class="inline-flex items-center gap-1">
+                Court cost (snapshot)
+                <Tooltip tip="Pays the jurors who decide a dispute. Frozen at the value set when the listing was created, so later fee changes don't move it." />
+              </span>
+            </div>
             <div class="font-mono">{courtEth} ETH</div>
           </div>
           <div>
-            <div class="text-base-content/60">Deterrence (snapshot)</div>
+            <div class="text-base-content/60">
+              <span class="inline-flex items-center gap-1">
+                Deterrence (snapshot)
+                <Tooltip tip="An extra amount the losing side of a dispute forfeits — it discourages frivolous disputes and bad listings. Also frozen at listing time." />
+              </span>
+            </div>
             <div class="font-mono">{deterrenceEth} ETH</div>
           </div>
         </div>
@@ -284,15 +301,30 @@ export default function ListingDetailPage({ params }: Props) {
         {reservedStakeWei !== null && (
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
             <div>
-              <div class="text-base-content/60">Free coverage</div>
+              <div class="text-base-content/60">
+                <span class="inline-flex items-center gap-1">
+                  Free coverage
+                  <Tooltip tip="Unreserved stake still liquid to back a new dispute — total staked minus what's already reserved for live buyers." />
+                </span>
+              </div>
               <div class="font-mono">{fmtEth(freeStakeWei)}</div>
             </div>
             <div>
-              <div class="text-base-content/60">Reserved for buyers</div>
+              <div class="text-base-content/60">
+                <span class="inline-flex items-center gap-1">
+                  Reserved for buyers
+                  <Tooltip tip="Stake set aside for buyers who reserved dedicated coverage, so one buyer's dispute can't drain another's protection. Not extra money — a slice of the staked total above." />
+                </span>
+              </div>
               <div class="font-mono">{fmtEth(reservedStakeWei)}</div>
             </div>
             <div>
-              <div class="text-base-content/60">Publisher locks (cap)</div>
+              <div class="text-base-content/60">
+                <span class="inline-flex items-center gap-1">
+                  Publisher locks (cap)
+                  <Tooltip tip="Total stake this publisher currently locks across all their listings. Trust is capped here — they can't show reputation they no longer back with slashable capital." />
+                </span>
+              </div>
               <div class="font-mono">
                 {publisherLockedStakeWei === null ? "…" : fmtEth(publisherLockedStakeWei)}
               </div>

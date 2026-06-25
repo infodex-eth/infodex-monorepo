@@ -5,7 +5,32 @@
 // `getPublisherProfile` revert message.
 
 import { describe, expect, it } from "vitest";
+import {
+  ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
+  toFunctionSelector,
+} from "viem";
 import { isNotAPublisher, isUnderStaked, type UnderStakeFields } from "./publisher";
+
+// The minimal ABI viem needs to (try to) decode the revert.
+const NOT_A_PUBLISHER_ABI = [{ type: "error", name: "NotAPublisher", inputs: [] }] as const;
+
+/** Build the error a reverted `getPublisherProfile` read actually throws: a
+ *  `ContractFunctionExecutionError` wrapping a `ContractFunctionRevertedError`.
+ *  `data: "0x"` reproduces the empty-revert-data case (no decodable name) some
+ *  RPCs return — the case the old `shortMessage` regex silently missed. */
+function getPublisherProfileRevert(data: `0x${string}` = "0x"): ContractFunctionExecutionError {
+  const reverted = new ContractFunctionRevertedError({
+    abi: NOT_A_PUBLISHER_ABI,
+    data,
+    functionName: "getPublisherProfile",
+  });
+  return new ContractFunctionExecutionError(reverted, {
+    abi: NOT_A_PUBLISHER_ABI,
+    functionName: "getPublisherProfile",
+    args: [],
+  });
+}
 
 // Minimal `Listing`-shaped fixture — only the four fields the predicate reads.
 // Threshold = snapshotCourtCostWei + snapshotDeterrenceWei = 60 wei.
@@ -37,7 +62,21 @@ describe("isUnderStaked", () => {
 });
 
 describe("isNotAPublisher", () => {
-  it("classifies a NotAPublisher revert (any wrapping/casing)", () => {
+  it("classifies the real viem revert with EMPTY data (no decodable name)", () => {
+    // The bug: the decoded error name is absent, so a `shortMessage` regex sees
+    // only "…getPublisherProfile reverted." and returns false. Walking the error
+    // chain catches it because the read has a single revert path.
+    const err = getPublisherProfileRevert("0x");
+    expect(/NotAPublisher/i.test(err.shortMessage)).toBe(false); // why the old regex failed
+    expect(isNotAPublisher(err)).toBe(true);
+  });
+
+  it("classifies the real viem revert with a DECODABLE NotAPublisher name", () => {
+    const err = getPublisherProfileRevert(toFunctionSelector("NotAPublisher()"));
+    expect(isNotAPublisher(err)).toBe(true);
+  });
+
+  it("classifies a NotAPublisher revert string (regex fallback for non-viem shapes)", () => {
     expect(isNotAPublisher(new Error("execution reverted: NotAPublisher()"))).toBe(true);
     expect(isNotAPublisher(new Error("ContractFunctionExecutionError: notapublisher"))).toBe(true);
   });
