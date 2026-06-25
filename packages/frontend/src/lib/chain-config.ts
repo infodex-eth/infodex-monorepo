@@ -68,6 +68,11 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
       // (e.g. a long purchase history that fans out many windowed getLogs)
       // should set VITE_SEPOLIA_RPC_URL to a keyed endpoint to dodge the public
       // 429s — the e2e harness already does this via E2E_SEPOLIA_RPC_URL.
+      // This also drives wallet-popup latency (M25.3): the pre-popup reads — live
+      // price quote, burner getBalance / estimateFeesPerGas, registry — flow
+      // through this list, so a 429-ing public node 0 makes the buy/receive/relist
+      // popup take 10–20s to open. A keyed endpoint here cuts that to ~1–2s; the
+      // public defaults below stay as fallback. See .env.example.
       ...(import.meta.env.VITE_SEPOLIA_RPC_URL ? [import.meta.env.VITE_SEPOLIA_RPC_URL] : []),
       // All browser-CORS-friendly, tried in order via viem fallback() so a down
       // node 0 fails over instead of breaking the money path. (Dropped
