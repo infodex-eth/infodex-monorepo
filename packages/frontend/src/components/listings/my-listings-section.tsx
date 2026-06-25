@@ -60,6 +60,7 @@ import {
   stripFileHeader,
   suggestedStakeWei,
   userDecrypt,
+  warmFheInstance,
   type FheSignTypedDataFn,
   type PublishFormInputs,
   type RecoverPrivatePhase,
@@ -160,6 +161,18 @@ export function MyListingsSection() {
     () => Object.values(activeByListing).reduce((sum, n) => sum + n, 0),
     [activeByListing]
   );
+
+  // Warm the heavy Zama FHE relayer SDK (WASM + multi-MB key fetch + relayer) on
+  // mount so the recovery `userDecrypt` signature popup (Re-list / Finish-upload)
+  // and the relist `createListing` FHE-encrypt don't pay 10–20s of cold init in
+  // the same gesture as the popup (M25.3). Chain-gated; fire-and-forget — the
+  // real write paths still surface failures, and the warmed worker instance is
+  // reused (memoized per chainId). Mirrors `publish.tsx`'s warm.
+  useEffect(() => {
+    if (!features.fheWritesEnabled) return;
+    const network = rpcUrlsFor(chain.id)[0];
+    if (network) void warmFheInstance({ network, chainId: chain.id }).catch(() => {});
+  }, [chain.id, features.fheWritesEnabled]);
 
   useEffect(() => {
     if (!address) {

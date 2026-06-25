@@ -4,12 +4,15 @@ import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
 import { useViem } from "../providers/viem-provider";
+import { useChain } from "../providers/chain-provider";
 import MarkdownViewer from "../markdown-viewer";
 import BuyPanel from "../listings/buy-panel";
 import { RatingBadge } from "../listings/rating-badge";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
+import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
 import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
 import { fmtEth, formatPriceUSD, trimEth } from "@/lib/fmt";
+import { warmFheInstance } from "@/lib/publish";
 import { Card, OverCommitWarning, Tooltip } from "@/components/ui";
 
 type Listing = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -30,8 +33,25 @@ function parseListingIdx(raw: string): bigint | null {
 
 export default function ListingDetailPage({ params }: Props) {
   const client = useViem();
+  const { chain } = useChain();
 
   const listingIdx = parseListingIdx(params.listingIdx);
+
+  // Warm the heavy Zama FHE relayer SDK (WASM compile + multi-MB public-key fetch
+  // + relayer round-trip) the moment the page opens — not when the user clicks
+  // Buy/Receive. This page hosts `BuyPanel`, whose `receive()` builds the
+  // userDecrypt EIP-712 envelope INSIDE the cold worker instance BEFORE the
+  // wallet signature popup, so a cold tab otherwise pays 10–20s of FHE init in
+  // the same gesture as the popup (M25.3). Chain-gated so we never trip the
+  // Sepolia-only FHE guard; fire-and-forget — the real receive path still
+  // surfaces failures, and the warmed worker instance is reused (memoized per
+  // chainId). Mirrors `publish.tsx`'s warm.
+  useEffect(() => {
+    const f = featuresFor(chain.id);
+    if (!f.fheWritesEnabled) return;
+    const network = rpcUrlsFor(chain.id)[0];
+    if (network) void warmFheInstance({ network, chainId: chain.id }).catch(() => {});
+  }, [chain.id]);
 
   const [listing, setListing] = useState<Listing | null>(null);
   const [trustValueBps, setTrustValueBps] = useState<number | null>(null);
