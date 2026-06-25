@@ -93,9 +93,7 @@ export default function UserPage({ params }: Props) {
       } catch (err) {
         if (cancelled) return;
         setState(
-          isNotAPublisher(err)
-            ? { kind: "not-found" }
-            : { kind: "error", message: errMessage(err) }
+          isNotAPublisher(err) ? { kind: "not-found" } : { kind: "error", message: errMessage(err) }
         );
       }
     })();
@@ -217,16 +215,14 @@ export default function UserPage({ params }: Props) {
         {showProfile && manifest?.avatarUrl && (
           <ArweaveImage
             src={manifest.avatarUrl}
-            class="w-20 h-20 rounded-full object-cover border border-base-content/25 shrink-0"
+            class="w-20 h-20 rounded-full object-cover border border-light shrink-0"
           />
         )}
         <div class="flex flex-col gap-1 flex-1 min-w-0">
-          <h3 class="m-0 break-words">
+          <h3 class="m-0 wrap-break-word">
             {showProfile && manifest?.displayName ? manifest.displayName : "Publisher"}
           </h3>
-          {overall !== null && (
-            <RatingBadge rating={{ sum, count }} class="text-sm" />
-          )}
+          {overall !== null && <RatingBadge rating={{ sum, count }} class="text-sm" />}
           {explorerUrl ? (
             <a
               href={`${explorerUrl}/address/${profileAddr}`}
@@ -243,7 +239,9 @@ export default function UserPage({ params }: Props) {
             </span>
           )}
           {showProfile && manifest?.bio && (
-            <p class="text-base-content/80 whitespace-pre-wrap break-words m-0 mt-1">{manifest.bio}</p>
+            <p class="text-base-content/80 whitespace-pre-wrap break-words m-0 mt-1">
+              {manifest.bio}
+            </p>
           )}
         </div>
         {canEdit && (
@@ -258,9 +256,7 @@ export default function UserPage({ params }: Props) {
       </header>
 
       {!hasPointer && (
-        <p class="text-sm text-base-content/60 m-0">
-          This publisher hasn't set up a profile yet.
-        </p>
+        <p class="text-sm text-base-content/60 m-0">This publisher hasn't set up a profile yet.</p>
       )}
 
       {hasPointer && manifestState === "loading" && (
