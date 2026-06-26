@@ -15,11 +15,17 @@
 import { useState } from "preact/hooks";
 import type { PublicClient } from "viem";
 
-import { disputeOutcomeLabel, isAbandonment, readCourtState, type CourtState } from "@/lib/purchase";
+import {
+  disputeOutcomeLabel,
+  isAbandonment,
+  readCourtState,
+  type CourtState,
+} from "@/lib/purchase";
 
 import { useViem } from "@/components/providers/viem-provider";
 import { useChain } from "@/components/providers/chain-provider";
 
+import { ClaimSettlement } from "./claim-settlement";
 import { CourtProgress } from "./court-progress";
 
 export function DisputeHistory({
@@ -78,9 +84,12 @@ export function DisputeHistory({
   return (
     <div class="flex flex-col gap-2">
       {outcome && (
-        <div class="alert alert-info text-sm py-2">
-          <span>{outcome}</span>
-        </div>
+        <>
+          <div class="alert alert-info text-sm py-2">
+            <span>{outcome}</span>
+          </div>
+          <ClaimSettlement />
+        </>
       )}
 
       <button

@@ -23,6 +23,7 @@ import {
 import { SecurityLimitations } from "@/components/disclosure/security-limitations";
 
 import { AppealModal } from "./appeal-modal";
+import { ClaimSettlement } from "./claim-settlement";
 import { CourtProgress } from "./court-progress";
 import { RaiseDisputeModal } from "./raise-dispute-modal";
 import { SubmitEvidenceModal } from "./submit-evidence-modal";
@@ -101,9 +102,12 @@ export function DisputeRowActions({
       {court.disputeId !== null && <CourtProgress court={court} now={now} />}
 
       {outcome && (
-        <div class="alert alert-info text-sm py-2">
-          <span>{outcome}</span>
-        </div>
+        <>
+          <div class="alert alert-info text-sm py-2">
+            <span>{outcome}</span>
+          </div>
+          <ClaimSettlement />
+        </>
       )}
 
       {phaseError && (

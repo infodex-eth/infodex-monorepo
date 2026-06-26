@@ -27,9 +27,10 @@ import { featuresFor } from "@/lib/chain-config";
 import { fmtUsdFromWei, useWeiPerCent } from "@/lib/eth-price";
 import { errMessage, fmtEth } from "@/lib/fmt";
 import type { PurchaseWriteDeps } from "@/lib/purchase/buy";
-import { hasClaimable, readPendingBalance, withdrawFromEscrow } from "@/lib/wallet/withdraw";
+import { hasClaimable, withdrawFromEscrow } from "@/lib/wallet/withdraw";
 import { withdrawBurnerToWallet } from "@/lib/wallet/withdraw-burner";
 import { BusyButton } from "@/components/ui";
+import { usePendingBalance } from "./use-pending-balance";
 
 /** Bounded, self-refreshing ETH balance for `address` (M22.7.3 D2). One
  *  `getBalance` point-read on mount + on each new block (the 3s cache dedupes
@@ -63,51 +64,6 @@ function useEthBalance(address: Address | null | undefined): bigint | null {
   }, [address, client]);
 
   return balance;
-}
-
-/** Bounded, self-refreshing pull-payment balance for `wallet` — the M23.6 read
- *  analog of `useEthBalance`: one `getPendingBalance(wallet)` point-read on mount
- *  + on each new block (the 3s cache dedupes), never a `getLogs`/log scan.
- *  `refetch` forces an immediate FRESH (uncached) read — called post-withdraw so
- *  the row drops to 0 on receipt without waiting for the next block or a manual
- *  reload. `null` until the first read resolves (or while `wallet` is absent). */
-function usePendingBalance(wallet: Address | null | undefined): {
-  balance: bigint | null;
-  refetch: () => void;
-} {
-  const client = useViem();
-  const [balance, setBalance] = useState<bigint | null>(null);
-  const [nonce, setNonce] = useState(0);
-
-  useEffect(() => {
-    if (!wallet) {
-      setBalance(null);
-      return;
-    }
-    let cancelled = false;
-    const read = (fresh: boolean) => {
-      const c = (fresh ? client : client.withCache({ ttlSeconds: 3 })) as unknown as PublicClient;
-      readPendingBalance(c, wallet)
-        .then((b) => {
-          if (!cancelled) setBalance(b);
-        })
-        .catch(console.error);
-    };
-    // A `nonce` bump (refetch) reads fresh — a just-mined withdraw must not be
-    // served the stale non-zero value from the 3s block cache. Mount and
-    // chain-switch reads (nonce 0) go through the cache like the block ticks do.
-    read(nonce > 0);
-    const unwatch = client.watchBlockNumber({
-      onBlockNumber: () => read(false),
-      pollingInterval: 5_000,
-    });
-    return () => {
-      cancelled = true;
-      unwatch();
-    };
-  }, [wallet, client, nonce]);
-
-  return { balance, refetch: () => setNonce((n) => n + 1) };
 }
 
 export function FundingSplit() {
@@ -292,7 +248,12 @@ function BurnerWithdraw({ burnerWei }: { burnerWei: bigint | null }) {
         (explorerUrl ? (
           <small className="text-success">
             Swept to wallet ·{" "}
-            <a href={`${explorerUrl}/tx/${sweptHash}`} target="_blank" rel="noreferrer" class="link">
+            <a
+              href={`${explorerUrl}/tx/${sweptHash}`}
+              target="_blank"
+              rel="noreferrer"
+              class="link"
+            >
               view tx
             </a>
           </small>
