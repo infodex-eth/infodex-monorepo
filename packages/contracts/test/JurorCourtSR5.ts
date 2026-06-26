@@ -497,7 +497,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(await contract.publisherAppealHeldWei(0)).to.eq(3n * cc); // 1C contingent + 2C own
     });
 
-    it("Cap: 3rd appeal attempt reverts AppealRoundsExhausted", async () => {
+    it("Cap: 3rd appeal at the terminal round is rejected (window closed; rounds capped at 2)", async () => {
       await openDispute();
       // Round 0 → 1 → 2 via majority verdicts.
       await ruleMajority(0, 1);
@@ -520,8 +520,12 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         CourtTier.Small,
         4n * cc,
       );
-      await ruleMajority(0, 1);
-      // 3rd appeal attempt — cap hit.
+      await ruleMajority(0, 1); // round 2 (terminal)
+      // 3rd appeal attempt — appeals are capped at 2. The terminal round opens a
+      // 0-length appeal window, so the gate's window guard rejects the attempt
+      // with AppealWindowClosed before the call reaches JurorCourt's
+      // AppealRoundsExhausted backstop (which still guards `appeal` at
+      // appealRound >= 2 as defense-in-depth, e.g. a same-block attempt).
       await expect(
         appealViaProxy(
           contract,
@@ -532,7 +536,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
           CourtTier.Small,
           8n * cc,
         ),
-      ).to.be.revertedWithCustomError(courtContract, "AppealRoundsExhausted");
+      ).to.be.revertedWithCustomError(contract, "AppealWindowClosed");
     });
   });
 
@@ -753,8 +757,8 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // Round 2: seller wins (final). Bob = final loser.
       await ruleMajority(0, 1);
 
-      // 24h appeal window → finalize.
-      await time.increase(24 * 60 * 60 + 10);
+      // Terminal round (appealRound 2): no dead appeal window — finalize
+      // immediately, no time-travel needed.
       await contract.finalizeIfAppealWindowClosed(0);
 
       // Conservation check from game-theory.md:
@@ -839,7 +843,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // Round 2: buyer wins (final). Alice = final loser.
       await ruleMajority(0, 2);
 
-      await time.increase(24 * 60 * 60 + 10);
+      // Terminal round (appealRound 2): immediately finalizable, no dead window.
       await contract.finalizeIfAppealWindowClosed(0);
 
       // Jurors get loser=publisher's court stake = 4C → 2C each.
@@ -919,7 +923,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // Round 2: seller wins (final). Bob = final loser.
       await ruleMajority(0, 1);
 
-      await time.increase(24 * 60 * 60 + 10);
+      // Terminal round (appealRound 2): immediately finalizable, no dead window.
       await contract.finalizeIfAppealWindowClosed(0);
 
       // Per game-theory.md: buyer's contingent contribs across both rounds
@@ -968,7 +972,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
   });
 
   describe("Final 50/50 fallback (executeAppealFallback)", () => {
-    it("2 rounds of no-majority + 24h → splits price 50/50, refunds all stakes, platform unchanged", async () => {
+    it("2 rounds of no-majority → terminal round splits 50/50 with no dead window, refunds all stakes, platform unchanged", async () => {
       await openDispute();
       // Round 0: no-majority.
       await ruleNoMajority(0);
@@ -997,8 +1001,8 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       // Round 2: no-majority a third time.
       await ruleNoMajority(0);
 
-      // 24h appeal window then fallback.
-      await time.increase(24 * 60 * 60 + 10);
+      // Terminal round (appealRound 2): no dead appeal window — the fallback
+      // runs immediately, no time-travel needed.
       await expect(contract.executeAppealFallback(0))
         .to.emit(contract, "FallbackSettled")
         .withArgs(0n, 0n);
@@ -1041,9 +1045,12 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       );
     });
 
-    it("executeAppealFallback before 24h appeal window expires reverts AppealWindowStillOpen", async () => {
+    it("executeAppealFallback before the appeal window expires reverts AppealWindowStillOpen (non-terminal round)", async () => {
       await openDispute();
-      // Bring dispute to round-2 no-majority via tie-appeals.
+      // Round-1 no-majority (one tie-appeal) is NON-terminal, so it still opens
+      // the full 24h appeal window — calling the fallback before it closes must
+      // revert. (The terminal round 2 carries a 0-length window by design; see
+      // the "Terminal round has no dead appeal window" suite.)
       await ruleNoMajority(0);
       await appealViaProxy(
         contract,
@@ -1054,17 +1061,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         CourtTier.Small,
         0n,
       );
-      await ruleNoMajority(0);
-      await appealViaProxy(
-        contract,
-        contractAddress,
-        bobProxy,
-        signers.bobBurner,
-        0,
-        CourtTier.Small,
-        0n,
-      );
-      await ruleNoMajority(0);
+      await ruleNoMajority(0); // round 1 → AwaitingRetrial, retrialDeadline = now + 24h
       // Window NOT yet closed.
       await expect(contract.executeAppealFallback(0)).to.be.revertedWithCustomError(
         contract,
@@ -1106,6 +1103,80 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       await expect(contract.finalizeIfAppealWindowClosed(0)).to.be.revertedWithCustomError(
         contract,
         "NotInAppealableState",
+      );
+    });
+  });
+
+  // ────────────────────────────────────────────────────────────────────
+  // Terminal-round fix — appeals cap at appealRound == 2, so after the
+  // terminal round NO appeal can succeed. The gate passes a 0-length appeal
+  // window for that round (retrialDeadline == block.timestamp) and the
+  // terminators use a strict `<` window guard, so the verdict is finalizable
+  // immediately — no dead 24h wait. Non-terminal rounds (0, 1) keep the full
+  // window. Settlement stays deferred + permissionless (M16: no funds in rule()).
+  // ────────────────────────────────────────────────────────────────────
+  describe("Terminal round has no dead appeal window", () => {
+    const bobAppeal = (value: bigint) =>
+      appealViaProxy(
+        contract,
+        contractAddress,
+        bobProxy,
+        signers.bobBurner,
+        0,
+        CourtTier.Small,
+        value,
+      );
+
+    it("terminal majority verdict is finalizable immediately — no time-travel", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // round 0
+      await bobAppeal(2n * cc);
+      await ruleMajority(0, 1); // round 1
+      await bobAppeal(4n * cc);
+      await ruleMajority(0, 1); // round 2 (terminal)
+
+      // The terminal verdict opened a 0-length window: retrialDeadline is not in
+      // the future (it equals the verdict block timestamp).
+      const escrow = await contract.getEscrow(0);
+      expect(escrow.status).to.eq(EscrowStatus.AwaitingFinalization);
+      expect(escrow.retrialDeadline).to.be.lte(BigInt(await time.latest()));
+
+      // No time-travel: finalize settles in the next block.
+      await expect(contract.finalizeIfAppealWindowClosed(0)).to.not.be.reverted;
+      expect((await contract.getEscrow(0)).status).to.eq(EscrowStatus.DisputeEndedPublisherWon);
+    });
+
+    it("terminal no-majority tie is finalizable immediately via executeAppealFallback — no time-travel", async () => {
+      await openDispute();
+      await ruleNoMajority(0); // round 0
+      await bobAppeal(0n);
+      await ruleNoMajority(0); // round 1
+      await bobAppeal(0n);
+      await ruleNoMajority(0); // round 2 (terminal)
+
+      const escrow = await contract.getEscrow(0);
+      expect(escrow.status).to.eq(EscrowStatus.AwaitingRetrial);
+      expect(escrow.retrialDeadline).to.be.lte(BigInt(await time.latest()));
+
+      await expect(contract.executeAppealFallback(0)).to.not.be.reverted;
+      expect(await contract.wasFallback(0)).to.eq(true);
+    });
+
+    it("non-terminal rounds (0 and 1) STILL impose the appeal window", async () => {
+      await openDispute();
+      await ruleMajority(0, 1); // round 0 (non-terminal) → full 24h window
+      expect((await contract.getEscrow(0)).retrialDeadline).to.be.gt(BigInt(await time.latest()));
+      await expect(contract.finalizeIfAppealWindowClosed(0)).to.be.revertedWithCustomError(
+        contract,
+        "AppealWindowStillOpen",
+      );
+
+      await bobAppeal(2n * cc);
+      await ruleMajority(0, 1); // round 1 (non-terminal) → still a full 24h window
+      expect((await contract.getEscrow(0)).retrialDeadline).to.be.gt(BigInt(await time.latest()));
+      await expect(contract.finalizeIfAppealWindowClosed(0)).to.be.revertedWithCustomError(
+        contract,
+        "AppealWindowStillOpen",
       );
     });
   });
@@ -1238,8 +1309,9 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
         CourtTier.Small,
         0n,
       );
-      await ruleNoMajority(0); // appealRound = 2
-      await time.increase(24 * 60 * 60 + 10);
+      // appealRound = 2 (terminal) → 0-length appeal window, so no time-travel
+      // is needed for the triggerDefaultFinalization revert or the fallback.
+      await ruleNoMajority(0);
 
       await expect(contract.triggerDefaultFinalization(0)).to.be.revertedWithCustomError(
         contract,

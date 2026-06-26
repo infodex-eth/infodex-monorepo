@@ -9,6 +9,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { PublicClient } from "viem";
 
 import {
+  canStillAppeal,
   ESCROW_STATUS,
   readDisputeEvidence,
   type CourtState,
@@ -146,6 +147,12 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
   const hasWindow =
     court.status === ESCROW_STATUS.AwaitingFinalization ||
     court.status === ESCROW_STATUS.AwaitingRetrial;
+  // A window can be open while NO appeal is possible: after the terminal round
+  // (appealRound 2) the verdict is final and the open window is just a
+  // finalization wait, not an appeal window. Mirror availableAction's
+  // `canStillAppeal` so the window copy and the appeal button can't drift.
+  const appealPossible = canStillAppeal(court.appealRound);
+  const isTie = court.status === ESCROW_STATUS.AwaitingRetrial;
 
   return (
     <div class="bg-base-200 rounded-box p-3 text-sm flex flex-col gap-1">
@@ -174,20 +181,31 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
         </p>
       )}
 
-      {hasWindow && (
-        <p class="p-0">
-          {appealWindowOpen ? (
-            <>
+      {hasWindow &&
+        (appealWindowOpen ? (
+          appealPossible ? (
+            <p class="p-0">
               Appeal window:{" "}
               <span class="font-bold">{formatWindow(court.retrialDeadline - now)}</span> left
-            </>
-          ) : court.status === ESCROW_STATUS.AwaitingRetrial ? (
-            "Appeal window closed — the 50/50 split can now be applied."
+            </p>
           ) : (
-            "Appeal window closed — the verdict can now be finalized."
-          )}
-        </p>
-      )}
+            <>
+              <p class="p-0">
+                Final verdict — settles when this window closes (
+                <span class="font-bold">{formatWindow(court.retrialDeadline - now)}</span>). No
+                further appeal is possible (2 appeals max).
+              </p>
+              <p class="p-0 text-base-content/60">
+                Once it closes, anyone can finalize {isTie ? "the 50/50 split" : "the verdict"}; the
+                winner then withdraws.
+              </p>
+            </>
+          )
+        ) : isTie ? (
+          <p class="p-0">Appeal window closed — the 50/50 split can now be applied.</p>
+        ) : (
+          <p class="p-0">Appeal window closed — the verdict can now be finalized.</p>
+        ))}
 
       {court.rulingHistory.length > 0 && (
         <>

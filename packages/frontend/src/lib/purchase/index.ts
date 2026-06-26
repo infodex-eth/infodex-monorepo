@@ -56,6 +56,7 @@ export {
   readCourtState,
   readDisputeEvidence,
   availableAction,
+  canStillAppeal,
   canSubmitEvidence,
   appealValueFor,
   disputeOutcomeLabel,

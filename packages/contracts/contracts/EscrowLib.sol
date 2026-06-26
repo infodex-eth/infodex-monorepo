@@ -205,7 +205,11 @@ library EscrowLib {
     // `finalizeIfAppealWindowClosed` settles the ruling). M16.1: a library
     // can't hold immutables, so the gate threads its deploy-configured
     // `appealWindow` (production default 24h per game-theory.md §"Appeals")
-    // in via `_appealWindow` rather than a hardcoded literal.
+    // in via `_appealWindow` rather than a hardcoded literal. Terminal-round
+    // fix: the gate passes `_appealWindow == 0` for the terminal round
+    // (appealRound == 2) — no appeal can survive there, so the window would be
+    // dead time; `retrialDeadline == block.timestamp` then lets the gate's
+    // `<`-guarded terminators settle immediately.
     function resolveDispute(
         State storage self,
         uint256 _escrowId,

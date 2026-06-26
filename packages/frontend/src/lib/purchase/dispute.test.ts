@@ -9,6 +9,7 @@ import { ESCROW_STATUS } from "./escrow";
 import {
   appealValueFor,
   availableAction,
+  canStillAppeal,
   canSubmitEvidence,
   CourtTier,
   disputeOutcomeLabel,
@@ -214,6 +215,14 @@ describe("availableAction — seller (publisher) role", () => {
 
   it("InDispute → none (voting; evidence is the only — secondary — option)", () => {
     expect(availableAction(input({ status: ESCROW_STATUS.InDispute, ...asSeller }))).toBe("none");
+  });
+});
+
+describe("canStillAppeal — the rounds-left rule shared by the CTA guard and CourtProgress copy", () => {
+  it("true while appeals remain (rounds 0, 1), false at the terminal round (2)", () => {
+    expect(canStillAppeal(0)).toBe(true);
+    expect(canStillAppeal(1)).toBe(true);
+    expect(canStillAppeal(2)).toBe(false);
   });
 });
 

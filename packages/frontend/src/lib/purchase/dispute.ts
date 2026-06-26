@@ -701,6 +701,17 @@ export interface AvailableActionInput {
   readonly isSeller: boolean;
 }
 
+/** Whether any appeal round remains. A dispute allows max 2 appeals = 3 rounds
+ *  (`appealRound` 0,1,2); the terminal round (2) is final — `JurorCourt.appeal`
+ *  reverts `AppealRoundsExhausted` at `appealRound >= 2`. Single source of truth
+ *  shared by the `availableAction` CTA guard and the read-only `CourtProgress`
+ *  window wording, so the button and the window copy can't drift (that drift is
+ *  exactly what mislabeled a terminal-round finalization wait as an "appeal
+ *  window"). */
+export function canStillAppeal(appealRound: number): boolean {
+  return appealRound < 2;
+}
+
 /** Pure derivation of the primary CTA. Encodes the SR4/SR5 contract guards so
  *  no offered action can revert (wrong role, closed/open window, exhausted
  *  rounds, winner-self-appeal, wrong appealRound for the terminator). */
@@ -718,7 +729,7 @@ export function availableAction(input: AvailableActionInput): DisputeAction {
     isSeller,
   } = input;
   const appealWindowOpen = nowSec <= retrialDeadline;
-  const canStillAppeal = appealRound < 2;
+  const canAppeal = canStillAppeal(appealRound);
 
   switch (status) {
     case ESCROW_STATUS.AwaitingBuyerDecision:
@@ -747,7 +758,7 @@ export function availableAction(input: AvailableActionInput): DisputeAction {
       // LOSER of the round may appeal (`OnlyLosingPartyMayAppeal`); the winner
       // self-appealing would revert, so it is never offered.
       if (!appealWindowOpen) return "finalize";
-      if (!canStillAppeal) return "none";
+      if (!canAppeal) return "none";
       // ruling 1 = seller wins → buyer is the loser and may appeal.
       // ruling 2 = buyer wins → publisher (= seller) is the loser, `loser =
       //   listing.publisher`, and may appeal (burner-routed, 2×/4× courtCost).
@@ -758,7 +769,7 @@ export function availableAction(input: AvailableActionInput): DisputeAction {
     case ESCROW_STATUS.AwaitingRetrial:
       // A no-majority round. Buyer-only free appeal while the window is open.
       if (appealWindowOpen) {
-        return canStillAppeal && isBuyer ? "appealTieBuyer" : "none";
+        return canAppeal && isBuyer ? "appealTieBuyer" : "none";
       }
       // Window closed without a further appeal. H3 / M22.2b widened the
       // `executeAppealFallback` round guard to "revert only when appealRound

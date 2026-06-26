@@ -1126,7 +1126,19 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         // M16.1: thread the deploy-configured appeal window (a library can't
         // hold immutables) into the holding-state transition.
-        escrowState.resolveDispute(escrowId, msg.sender, _ruling, appealWindow);
+        //
+        // Terminal-round fix: appeals cap at appealRound == 2 (JurorCourt.appeal
+        // reverts AppealRoundsExhausted at >= 2), so after the terminal round NO
+        // appeal can succeed and the usual 24h window is pure dead-wait that
+        // delays the winner's payout/refund. Pass a 0-length window at the
+        // terminal round → resolveDispute writes retrialDeadline == block.timestamp
+        // and the `<`-guarded terminators (finalizeIfAppealWindowClosed /
+        // executeAppealFallback) settle in the same block. Settlement stays
+        // deferred + permissionless (M16: no funds move in rule()) — only the
+        // dead wait is removed. getAppealRound returns the just-decided round here
+        // (appeal() bumps it on filing; rule()/finalize don't change it).
+        uint48 window = _disputeAppealRound(_disputeID) >= 2 ? uint48(0) : appealWindow;
+        escrowState.resolveDispute(escrowId, msg.sender, _ruling, window);
 
         // No-majority verdict → escrow lands in AwaitingRetrial (EscrowLib
         // .resolveDispute), opening the 24h retrial / tie-appeal window.
@@ -1247,7 +1259,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         if (escrowPre.status != EscrowLib.Status.AwaitingFinalization)
             revert NotInAppealableState();
-        if (block.timestamp <= escrowPre.retrialDeadline) revert AppealWindowStillOpen();
+        // `<` not `<=`: the terminal round (appealRound == 2) sets retrialDeadline
+        // == block.timestamp (rule() passed a 0-length window), so the verdict is
+        // finalizable in the same block — no dead 24h wait. Non-terminal rounds
+        // set retrialDeadline = now + appealWindow, so this still blocks for the
+        // full window.
+        if (block.timestamp < escrowPre.retrialDeadline) revert AppealWindowStillOpen();
 
         uint256 disputeID = _disputeIdForEscrow(escrowId);
         uint256 ruling = arbitratorContract.currentRuling(disputeID);
@@ -1298,7 +1315,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // `finalRound = _disputeAppealRound`, so round 1 drains the per-escrow
         // `publisherAppealHeldWei` bucket identically to round 2.
         if (_disputeAppealRound(disputeID) == 0) revert NotAtFallbackTrigger();
-        if (block.timestamp <= escrow.retrialDeadline) revert AppealWindowStillOpen();
+        // `<` not `<=`: mirrors finalizeIfAppealWindowClosed. A terminal
+        // no-majority (appealRound == 2) carries retrialDeadline == block.timestamp
+        // (0-length window from rule()), so the 50/50 fallback runs in the verdict
+        // block — no dead wait. Round 1 (H3/M22.2b) still sets a full 24h window
+        // and still blocks here. Round 0 is excluded above (NotAtFallbackTrigger).
+        if (block.timestamp < escrow.retrialDeadline) revert AppealWindowStillOpen();
 
         // Walk contingent contributions: refund each appellant's contingent
         // contribution from the opposing side back to them. The all-tie path
