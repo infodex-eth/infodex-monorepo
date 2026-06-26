@@ -417,6 +417,29 @@ describe("friendlyDisputeError", () => {
   it("passes an unrecognised message through", () => {
     expect(friendlyDisputeError(new Error("boom"))).toBe("boom");
   });
+
+  it("maps a Turbo evidence-upload failure to retry-oriented copy", () => {
+    expect(
+      friendlyDisputeError(
+        new Error(
+          "Turbo upload https://upload.ardrive.io/v1/tx/ethereum -> HTTP 200 but no valid data-item id in response body: Data item ... is not valid"
+        )
+      )
+    ).toMatch(/retry in a moment/i);
+    expect(
+      friendlyDisputeError(
+        new Error("Turbo upload https://upload.ardrive.io/v1/tx/ethereum -> HTTP 402: insufficient balance")
+      )
+    ).toMatch(/retry in a moment/i);
+  });
+
+  it("does NOT map the Turbo credit-timeout message to the upload copy", () => {
+    expect(
+      friendlyDisputeError(
+        new Error("Turbo credit didn't arrive in time — the top-up is on-chain; retry the upload shortly.")
+      )
+    ).toMatch(/credit didn't arrive/i);
+  });
 });
 
 // ---------------------------------------------------------------------------

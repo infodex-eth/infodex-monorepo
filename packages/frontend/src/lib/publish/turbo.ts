@@ -275,8 +275,12 @@ const UPLOAD_SERVICE_URL = "https://upload.ardrive.io";
  *  headers mirror @ardrive/turbo-sdk's TurboUnauthenticatedUploadService. */
 export async function uploadDataItem({
   signedBytes,
+  label = "",
 }: {
   signedBytes: Uint8Array;
+  /** Optional caller tag (e.g. "evidence-artifact") surfaced in failure logs so
+   *  a rejected upload can be traced to the item it came from. */
+  label?: string;
 }): Promise<{ id: string; winc: string; dataCaches: string[]; fastFinalityIndexes: string[] }> {
   const endpoint = `${UPLOAD_SERVICE_URL}/v1/tx/${TURBO_TOKEN}`;
   // `new Uint8Array(...)` re-wraps the bytes in a plain ArrayBuffer-backed view
@@ -297,27 +301,87 @@ export async function uploadDataItem({
         body,
       });
     } catch (e) {
+      console.error("[turbo] uploadDataItem network error", {
+        label,
+        attempt: attempt + 1,
+        endpoint,
+        requestBytes: signedBytes.byteLength,
+        error: e,
+      });
       lastErr = e; // network blip — retry
       continue;
     }
     if (resp.ok) {
-      const data = (await resp.json()) as {
-        id: string;
-        winc: string;
-        dataCaches: string[];
-        fastFinalityIndexes: string[];
-      };
-      // `dataCaches` / `fastFinalityIndexes` name the gateways that already hold
-      // this item for fast finality (serve-by-id) — the read side uses them to
-      // resolve a fresh upload before arweave.net has propagated it.
-      return {
-        id: data.id,
-        winc: data.winc,
-        dataCaches: data.dataCaches,
-        fastFinalityIndexes: data.fastFinalityIndexes,
-      };
+      // Turbo's optimistic cache occasionally returns a 2xx whose body is a
+      // PLAIN-TEXT rejection (e.g. "Data item ... is not valid") during warm-up,
+      // not the JSON envelope. A blind `resp.json()` here throws a cryptic
+      // `SyntaxError: Unexpected token 'D'` that escapes the retry loop and
+      // crashes the upload. Read once as text and parse defensively; treat an
+      // unparseable / id-less 2xx as transient (like a 503) so the retry
+      // self-heals, and on exhaustion throw a clear error carrying the real body.
+      const text = await resp.text().catch(() => "");
+      let parsed:
+        | { id?: unknown; winc?: unknown; dataCaches?: unknown; fastFinalityIndexes?: unknown }
+        | undefined;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = undefined;
+      }
+      if (parsed && typeof parsed.id === "string" && parsed.id.length > 0) {
+        // `dataCaches` / `fastFinalityIndexes` name the gateways that already
+        // hold this item for fast finality (serve-by-id) — the read side uses
+        // them to resolve a fresh upload before arweave.net has propagated it.
+        // Both may be absent on a minimal 2xx body; default to [] (as the SDK
+        // does) so the return shape always holds.
+        return {
+          id: parsed.id,
+          winc: typeof parsed.winc === "string" ? parsed.winc : "0",
+          dataCaches: Array.isArray(parsed.dataCaches) ? (parsed.dataCaches as string[]) : [],
+          fastFinalityIndexes: Array.isArray(parsed.fastFinalityIndexes)
+            ? (parsed.fastFinalityIndexes as string[])
+            : [],
+        };
+      }
+      // Turbo replies 202 + plain text "Data item with ID <id> has already been
+      // uploaded to this service!" when the SAME (deterministic) data item was
+      // already uploaded — re-submitting identical evidence, or a retry after a
+      // prior success. The item IS on the service, so this is success, not a
+      // failure. Recover the id from the message: `runUploads` consumes the
+      // returned id; the evidence flow ignores it (it uses its locally-computed
+      // id). A genuine rejection ("Data item ... is not valid") won't match.
+      const dup = text.match(/Data item with ID (\S+) has already been uploaded/i);
+      if (dup) {
+        return { id: dup[1], winc: "0", dataCaches: [], fastFinalityIndexes: [] };
+      }
+      // 2xx but no usable `id` → transient junk body: record a clear error
+      // (truncated body) and retry, mirroring the 503 warm-up path above.
+      console.error("[turbo] uploadDataItem failed", {
+        label,
+        attempt: attempt + 1,
+        endpoint,
+        status: resp.status,
+        ok: resp.ok,
+        contentType: resp.headers?.get("content-type") ?? null,
+        body: text,
+        requestBytes: signedBytes.byteLength,
+      });
+      lastErr = new Error(
+        `Turbo upload ${endpoint} -> HTTP ${resp.status} but no valid data-item id in response body: ${text.slice(0, 300)}`
+      );
+      continue;
     }
     const detail = await resp.text().catch(() => resp.statusText);
+    console.error("[turbo] uploadDataItem failed", {
+      label,
+      attempt: attempt + 1,
+      endpoint,
+      status: resp.status,
+      ok: resp.ok,
+      contentType: resp.headers?.get("content-type") ?? null,
+      body: detail,
+      requestBytes: signedBytes.byteLength,
+    });
     lastErr = new Error(`Turbo upload ${endpoint} -> HTTP ${resp.status}: ${detail}`);
     if (resp.status >= 400 && resp.status < 500) break; // client error — don't retry
   }

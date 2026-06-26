@@ -212,6 +212,10 @@ export function useDisputeFlow({
   }, [refreshNonce, refresh]);
 
   const fail = useCallback((err: unknown, court: CourtState) => {
+    // Log the raw error so the real cause (e.g. Turbo's full upload-rejection
+    // body) is recoverable from the console even though the UI shows the
+    // friendly, masked message.
+    console.error("[dispute] flow error:", err);
     setPhase({ kind: "error", message: friendlyDisputeError(err), recover: { kind: "ready", court } });
   }, []);
 

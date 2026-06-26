@@ -399,8 +399,8 @@ export async function uploadEvidenceArtifact(
   }
 
   onPhase("uploading");
-  await uploadDataItem({ signedBytes: artifact.signedBytes });
-  await uploadDataItem({ signedBytes: evidenceItem.signedBytes });
+  await uploadDataItem({ signedBytes: artifact.signedBytes, label: "evidence-artifact" });
+  await uploadDataItem({ signedBytes: evidenceItem.signedBytes, label: "evidence-json" });
 
   return { evidenceURI, fileURI };
 }
@@ -910,6 +910,9 @@ export function friendlyDisputeError(err: unknown): string {
   }
   if (/UnsupportedTierInV1/i.test(msg)) return "Only the Small court tier is available in v1.";
   if (/NotAParty/i.test(msg)) return "Only the buyer or seller of this escrow can submit evidence.";
+  if (/Turbo upload\b|no valid data-item id|upload\.ardrive\.io/i.test(msg)) {
+    return "Couldn't upload your evidence to Arweave — please retry in a moment.";
+  }
   if (/BurnerNotRegistered/i.test(msg)) {
     return "Your burner isn't registered yet — finish burner setup and retry.";
   }

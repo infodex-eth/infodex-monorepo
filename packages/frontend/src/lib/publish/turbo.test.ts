@@ -353,12 +353,13 @@ describe("uploadDataItem", () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({
-        id: "data-item-id",
-        winc: "42",
-        dataCaches: ["https://turbo-gateway.com"],
-        fastFinalityIndexes: ["https://arweave.net"],
-      }),
+      text: async () =>
+        JSON.stringify({
+          id: "data-item-id",
+          winc: "42",
+          dataCaches: ["https://turbo-gateway.com"],
+          fastFinalityIndexes: ["https://arweave.net"],
+        }),
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -392,13 +393,61 @@ describe("uploadDataItem", () => {
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ id: "id2", winc: "1", dataCaches: [], fastFinalityIndexes: [] }),
+        text: async () =>
+          JSON.stringify({ id: "id2", winc: "1", dataCaches: [], fastFinalityIndexes: [] }),
       });
     vi.stubGlobal("fetch", fetchMock);
 
     const out = await uploadDataItem({ signedBytes: new Uint8Array([9]) });
     expect(out.id).toBe("id2");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a 2xx whose body is a plain-text rejection, then throws a clear error (not a SyntaxError)", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, status: 200, text: async () => "Data item 0xabc is not valid" });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promise = uploadDataItem({ signedBytes: new Uint8Array([9]) });
+    // The whole point of the fix: a clear error, NOT the cryptic V8 SyntaxError.
+    await expect(promise).rejects.toThrow(/no valid data-item id/i);
+    await expect(promise).rejects.not.toThrow(/Unexpected token|is not valid JSON/);
+    // The clear error carries the server's actual body for diagnostics.
+    await expect(promise).rejects.toThrow(/Data item 0xabc is not valid/);
+    // A 2xx-junk body is treated as transient, so all 3 attempts are made.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("recovers when a 2xx-junk first attempt is followed by a valid 2xx", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, text: async () => "Data item ... is not valid" })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({ id: "id-ok", winc: "1", dataCaches: [], fastFinalityIndexes: [] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await uploadDataItem({ signedBytes: new Uint8Array([9]) });
+    expect(out.id).toBe("id-ok");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats a 202 'already uploaded' duplicate as success, returning the id from the message", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 202,
+      text: async () => "Data item with ID abc-123_XYZ has already been uploaded to this service!",
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await uploadDataItem({ signedBytes: new Uint8Array([9]) });
+    expect(out).toEqual({ id: "abc-123_XYZ", winc: "0", dataCaches: [], fastFinalityIndexes: [] });
+    // A duplicate is a terminal success — no retry.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does NOT retry on a 4xx (e.g. insufficient balance) and throws with the status", async () => {
