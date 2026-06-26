@@ -91,16 +91,16 @@ export function EvidenceList({ escrowId }: { escrowId: bigint }) {
   }, [client, chain.id, escrowId]);
 
   return (
-    <div class="mt-1 flex flex-col gap-1 border-t border-semi-light pt-4">
-      <span class="font-semibold">
-        Evidence submitted
+    <div class="flex flex-col gap-1">
+      <div class="mb-2">
+        <h6>Evidence submitted</h6>
         {state.kind === "loading" && (
           <span
-            class="loading loading-dots loading-xs ml-2 align-middle"
+            class="loading loading-dots loading-xs align-middle"
             aria-label="loading evidence"
           />
         )}
-      </span>
+      </div>
       {state.kind === "error" && (
         <p class="m-0 text-base-content/60">Couldn't load evidence — try refreshing.</p>
       )}
@@ -149,20 +149,20 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
 
   return (
     <div class="bg-base-200 rounded-box p-3 text-sm flex flex-col gap-1">
-      <div class="flex items-center justify-between">
-        <span class="font-semibold">Court · round {court.appealRound + 1}</span>
-        {court.disputeId !== null && (
-          <span class="text-sm text-base-content/50">dispute #{court.disputeId.toString()}</span>
-        )}
+      <div class="flex items-center justify-between mb-1">
+        <h6>Court · round {court.appealRound + 1}</h6>
+        {court.disputeId !== null && <small>dispute #{court.disputeId.toString()}</small>}
       </div>
+
       {inVoting && (
-        <p class="m-0 text-base-content/70">
+        <p class="p-0">
           {court.votedThisRound} of 3 jurors have voted — votes are encrypted until the round
           closes.
         </p>
       )}
+
       {inVoting && court.voteDeadline > 0 && (
-        <p class="m-0 text-base-content/70">
+        <p class="p-0">
           {now < court.voteDeadline ? (
             <>
               Voting window: <span class="font-bold">{formatWindow(court.voteDeadline - now)}</span>{" "}
@@ -173,17 +173,9 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
           )}
         </p>
       )}
-      {court.rulingHistory.length > 0 && (
-        <ul class="m-0 list-disc list-inside">
-          {court.rulingHistory.map((r) => (
-            <li key={r.round}>
-              Round {r.round + 1}: {rulingLabel(r.ruling)}
-            </li>
-          ))}
-        </ul>
-      )}
+
       {hasWindow && (
-        <p class="m-0 text-base-content/70">
+        <p class="p-0">
           {appealWindowOpen ? (
             <>
               Appeal window:{" "}
@@ -196,6 +188,22 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
           )}
         </p>
       )}
+
+      {court.rulingHistory.length > 0 && (
+        <>
+          <p class="p-0">History:</p>
+          <ul class="m-0">
+            {court.rulingHistory.map((r) => (
+              <li key={r.round}>
+                Round {r.round + 1}: {rulingLabel(r.ruling)}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      <hr />
+
       <EvidenceList escrowId={court.escrowId} />
     </div>
   );

@@ -99,20 +99,20 @@ export function AppealCtaPanel(props: AppealCtaPanelProps) {
   return (
     <div class="card bg-base-200 border border-light mt-2">
       <div class="card-body gap-2">
-        <h4 class="card-title m-0 text-base">{c.heading}</h4>
-        <p class="text-sm text-base-content/80 m-0">{c.voterSet}</p>
-        <div class="text-sm flex items-baseline gap-2">
-          <span class="font-semibold">{c.roundCostLabel}:</span>
+        <h4 class="card-title m-0">{c.heading}</h4>
+        <p>{c.voterSet}</p>
+        <div class="text-base flex items-baseline gap-2">
+          <span>{c.roundCostLabel}:</span>
           <span class="font-mono">{c.roundCostEth} ETH</span>
         </div>
-        <ul class="text-sm list-disc list-inside m-0 space-y-1">
+        <ul>
           <li>{c.ownTopUpExplainer}</li>
           <li>{c.contingentExplainer}</li>
         </ul>
-        <div class="alert alert-warning text-sm">
+        <div class="alert alert-warning text-sm mb-4">
           <span>{c.winningNotEnoughWarning}</span>
         </div>
-        <p class="text-sm text-base-content/70 m-0">{c.tieAppealNote}</p>
+        <small>{c.tieAppealNote}</small>
       </div>
     </div>
   );

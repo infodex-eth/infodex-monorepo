@@ -8,7 +8,7 @@ export default function AccountPageLayout({ children }: { children: ComponentChi
   return (
     <div class="flex flex-col gap-4">
       <div class="flex items-center justify-between gap-3">
-        <h1 class="m-0">Account</h1>
+        <h2 class="m-0">Account</h2>
         {isConnected && address && (
           <Link href={`/user/${address}`} class="btn btn-sm btn-secondary no-underline">
             View my page

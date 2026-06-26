@@ -41,48 +41,48 @@ export function AppealModal({
 }: AppealModalProps) {
   return (
     <div class="modal modal-open">
-      <div class="modal-box max-w-xl">
-        <h3 class="font-bold text-lg m-0">{isTie ? "Appeal the tie" : "Appeal the verdict"}</h3>
+      <div class="modal-box max-w-2xl">
+        <h5 class="mb-2">{isTie ? "Appeal the tie" : "Appeal the verdict"}</h5>
         {isTie ? (
-          <div class="alert alert-info text-sm mt-3">
-            <span>
+          <div class="alert alert-info mt-3">
+            <small>
               This round reached no majority. As the buyer you can re-open it for a fresh vote at no
               extra stake — your prior court cost carries over. A second no-majority routes to a
               50/50 split.
-            </span>
+            </small>
           </div>
         ) : (
-          <>
-            <p class="text-sm text-base-content/80 mt-2">
+          <div class="flex flex-col gap-1">
+            <small>
               You lost this round. Appealing re-polls the court for another round. Appeals route
               through your burner proxy — if this is your first one, you'll confirm a quick one-time
               setup before the stake.
-            </p>
+            </small>
             <AppealCtaPanel
               snapshotCourtCostWei={snapshotCourtCostWei}
               appellantSide={appellantSide}
               currentRound={currentRound}
             />
-            <div class="text-sm flex items-baseline gap-2 mt-2">
-              <span class="font-semibold inline-flex items-center gap-1">
+            <div class="flex items-baseline gap-2 mt-2">
+              <span class="inline-flex items-center gap-1">
                 You stake now:
                 <Tooltip tip="The stake to appeal this round. Majority-loser appeals scale to 2× then 4× the court cost; a no-majority appeal is free for the buyer." />
               </span>
               <span class="font-mono">{formatEther(appealCostWei)} ETH</span>
             </div>
-          </>
+          </div>
         )}
         {busy && phaseLabel && (
-          <div class="alert alert-info text-sm mt-3">
-            <span>
+          <div class="alert alert-info mt-3">
+            <small>
               <span class="loading loading-spinner loading-xs mr-2" />
               {phaseLabel}
-            </span>
+            </small>
           </div>
         )}
         {error && (
-          <div class="alert alert-error text-sm mt-2">
-            <span>{error}</span>
+          <div class="alert alert-error mt-2">
+            <small>{error}</small>
           </div>
         )}
         <div class="modal-action">

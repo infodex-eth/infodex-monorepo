@@ -266,7 +266,7 @@ export default function PublishPage() {
 
   return (
     <div class="max-w-2xl">
-      <h3>Publish a listing</h3>
+      <h2>Publish a listing</h2>
 
       <div class="relative">
         <BurnerGate />
