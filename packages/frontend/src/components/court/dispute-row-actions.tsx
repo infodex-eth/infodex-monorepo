@@ -71,7 +71,9 @@ export function DisputeRowActions({
   const raiseBusy =
     phase.kind === "onboarding" || phase.kind === "uploading" || phase.kind === "raising";
   const evidenceBusy =
-    phase.kind === "onboarding" || phase.kind === "uploading" || phase.kind === "submittingEvidence";
+    phase.kind === "onboarding" ||
+    phase.kind === "uploading" ||
+    phase.kind === "submittingEvidence";
   const appealBusy = phase.kind === "onboarding" || phase.kind === "appealing";
   const inFlightLabel =
     "label" in phase
@@ -203,7 +205,7 @@ export function DisputeRowActions({
           {showEvidence && (
             <button
               type="button"
-              class="btn btn-neutral btn-sm"
+              class="btn btn-secondary btn-sm"
               onClick={() => setModal("evidence")}
               disabled={inFlight}
             >

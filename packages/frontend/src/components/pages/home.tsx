@@ -1,6 +1,6 @@
 import { Link } from "wouter-preact";
 import { Card, EmptyState } from "@/components/ui";
-import ListingsGroup from "@/components/listings-group";
+import ListingsGroup, { ListingsGroupSkeleton } from "@/components/listings-group";
 import { useListings, type GetListingsReturn } from "@/lib/listings/use-listings";
 
 // Show only the first few listings on the landing; "View all" routes to the
@@ -9,7 +9,7 @@ import { useListings, type GetListingsReturn } from "@/lib/listings/use-listings
 const PREVIEW_COUNT = 4;
 
 export default function HomePage() {
-  const { listings, trustValuesBps, reservedStakeWei, publisherLockedStakeWei, ratings } =
+  const { listings, trustValuesBps, reservedStakeWei, publisherLockedStakeWei, ratings, loading } =
     useListings();
 
   // Slice the `[objs, idxs]` tuple to a preview subset; the aggregate Maps stay
@@ -54,6 +54,8 @@ export default function HomePage() {
             publisherLockedStakeWei={publisherLockedStakeWei}
             ratings={ratings}
           />
+        ) : loading ? (
+          <ListingsGroupSkeleton count={PREVIEW_COUNT} />
         ) : (
           <Card class="p-4">
             <EmptyState

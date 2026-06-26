@@ -250,13 +250,13 @@ export default function ListingDetailPage({ params }: Props) {
           <span>on {datePosted}</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <span class="badge badge-ghost badge-sm">
+          <span class="badge badge-info badge-sm">
             Status: {listingStatusLabel(listing.status)}
           </span>
-          <span class="badge badge-ghost badge-sm">
+          <span class="badge badge-info badge-sm">
             {releaseStrategyLabel(listing.releaseStrategy)}
           </span>
-          <span class="badge badge-ghost badge-sm">{copiesLabel(listing.copies)}</span>
+          <span class="badge badge-info badge-sm">{copiesLabel(listing.copies)}</span>
         </div>
       </header>
 

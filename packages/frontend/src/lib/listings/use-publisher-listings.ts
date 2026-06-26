@@ -68,9 +68,23 @@ export function usePublisherListings(
   // doesn't re-fire the read every render.
   const idxKey = listingsIdxs.join(",");
 
+  // Identity of the inputs the feed should reflect. The effect that resolves it
+  // runs AFTER render, so on the render where the inputs just changed (e.g. the
+  // first render after `getPublisherProfile` hands back the idx list) the feed
+  // still holds the previous result. Comparing `wantKey` to the key the feed was
+  // last resolved FOR (`doneKey`) makes `loading` correct from that very render,
+  // so callers don't briefly paint a stale / "no listings" state before the
+  // fetch has even started.
+  const wantKey =
+    publisher && listingsIdxs.length > 0
+      ? `${publisher}:${idxKey}:${String(reloadKey)}`
+      : "empty";
+  const [doneKey, setDoneKey] = useState<string | null>(null);
+
   useEffect(() => {
     if (!publisher || listingsIdxs.length === 0) {
       setFeed(EMPTY_FEED);
+      setDoneKey("empty");
       return;
     }
     let cancelled = false;
@@ -157,9 +171,13 @@ export function usePublisherListings(
           ratings: rating,
           loading: false,
         });
+        setDoneKey(wantKey);
       } catch (err) {
         console.error("usePublisherListings read failed:", err);
-        if (!cancelled) setFeed(EMPTY_FEED);
+        if (!cancelled) {
+          setFeed(EMPTY_FEED);
+          setDoneKey(wantKey);
+        }
       }
     }
 
@@ -170,5 +188,8 @@ export function usePublisherListings(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, publisher, idxKey, reloadKey]);
 
-  return feed;
+  // `loading` stays true until the feed has been resolved for the CURRENT inputs
+  // (see `wantKey`/`doneKey`) — so it's accurate on the first render after the
+  // idx list changes, not one render late.
+  return { ...feed, loading: doneKey !== wantKey };
 }

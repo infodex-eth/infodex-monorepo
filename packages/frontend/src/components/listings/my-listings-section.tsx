@@ -261,7 +261,11 @@ export function MyListingsSection() {
             </span>
           )}
         </div>
-        <BusyButton busy={loading} class="btn-sm" onClick={() => setRefreshNonce((n) => n + 1)}>
+        <BusyButton
+          busy={loading}
+          class="btn-sm btn-secondary"
+          onClick={() => setRefreshNonce((n) => n + 1)}
+        >
           Refresh
         </BusyButton>
       </div>
@@ -290,13 +294,13 @@ export function MyListingsSection() {
       {loading && <p class="text-sm">Loading…</p>}
       {!loading && profile.kind !== "error" && rows.length === 0 && (
         <div class="flex flex-col gap-2">
-          <p class="text-sm text-base-content/70 m-0">You haven't published any listings yet.</p>
+          <small>You haven't published any listings yet.</small>
           {profile.kind === "not-publisher" && features.fheWritesEnabled && (
             <>
-              <p class="text-sm text-base-content/60 m-0">
-                Register as a publisher to set up your profile before your first listing — publishing
-                a listing also registers you automatically.
-              </p>
+              <small>
+                Register as a publisher to set up your profile before your first listing —
+                publishing a listing also registers you automatically.
+              </small>
               <RegisterPublisherButton onRegistered={() => setRefreshNonce((n) => n + 1)} />
             </>
           )}
@@ -501,10 +505,7 @@ function OwnedListingRow({
   }
 
   return (
-    <Card
-      class="p-3 flex flex-col gap-2"
-      data-testid={`listing-row-${listingIdx.toString()}`}
-    >
+    <Card class="p-3 flex flex-col gap-2" data-testid={`listing-row-${listingIdx.toString()}`}>
       <div class="flex items-start justify-between gap-2">
         <div>
           <h5 class="m-0">
@@ -519,7 +520,7 @@ function OwnedListingRow({
             #{listingIdx.toString()} · stake {stakeEth} ETH · {listing.liveEscrowCount.toString()}{" "}
             live escrow{listing.liveEscrowCount === 1 ? "" : "s"}
             {!isActive && (
-              <span class="badge badge-ghost badge-sm ml-2">
+              <span class="badge badge-info badge-sm ml-2">
                 {listingStatusLabel(Number(listing.status))}
               </span>
             )}
@@ -710,7 +711,12 @@ interface ListingDisputesProps {
  *  has neither. The `DisputeRowActions` each derive `isSeller` and offer only the
  *  seller-permitted actions (evidence wallet-direct; appeal on a BuyerWins
  *  majority). */
-function ListingDisputes({ listingIdx, listing, refreshNonce, onActiveDisputes }: ListingDisputesProps) {
+function ListingDisputes({
+  listingIdx,
+  listing,
+  refreshNonce,
+  onActiveDisputes,
+}: ListingDisputesProps) {
   const { chain } = useChain();
   const publicClient = useViem();
   const features = featuresFor(chain.id);
@@ -775,7 +781,14 @@ function ListingDisputes({ listingIdx, listing, refreshNonce, onActiveDisputes }
     return () => {
       cancelled = true;
     };
-  }, [listingIdx, publicClient, chain.id, features.fheWritesEnabled, refreshNonce, onActiveDisputes]);
+  }, [
+    listingIdx,
+    publicClient,
+    chain.id,
+    features.fheWritesEnabled,
+    refreshNonce,
+    onActiveDisputes,
+  ]);
 
   if (!features.fheWritesEnabled) return null;
   if (groups.active.length === 0 && groups.resolved.length === 0) {
@@ -788,7 +801,9 @@ function ListingDisputes({ listingIdx, listing, refreshNonce, onActiveDisputes }
     <div class="border-t border-base-content/15 pt-2 mt-1 flex flex-col gap-2">
       {groups.active.length > 0 && (
         <>
-          <h6 class="m-0 text-sm font-semibold">Disputes on this listing ({groups.active.length})</h6>
+          <h6 class="m-0 text-sm font-semibold">
+            Disputes on this listing ({groups.active.length})
+          </h6>
           <p class="text-sm text-base-content/60 m-0">
             Submitting evidence is a direct wallet action; appealing a buyer-win verdict routes
             through your burner proxy — keep the burner funded.
@@ -1220,11 +1235,9 @@ function RecoverUploadModal({
           await decryptPrivate({ key, blob })
         );
         setPrivateFile(
-          new File(
-            [bytes as unknown as BlobPart],
-            fileName ?? `listing-${listingIdx}.bin`,
-            { type: contentType ?? "application/octet-stream" }
-          )
+          new File([bytes as unknown as BlobPart], fileName ?? `listing-${listingIdx}.bin`, {
+            type: contentType ?? "application/octet-stream",
+          })
         );
       } catch {
         // private.enc not on Arweave yet — manual re-supply below.
@@ -1385,7 +1398,11 @@ function RecoverUploadModal({
               class="btn-primary"
               spinnerClass="loading-sm"
             >
-              {busy ? (uploadPhase ? uploadPhaseLabel(uploadPhase) : "Finishing…") : "Finish upload"}
+              {busy
+                ? uploadPhase
+                  ? uploadPhaseLabel(uploadPhase)
+                  : "Finishing…"
+                : "Finish upload"}
             </BusyButton>
           </div>
         </form>

@@ -171,7 +171,7 @@ export function PurchasedListingsSection() {
       <div class="flex items-center justify-between gap-2 mb-2">
         <h4 class="m-0">Purchased listings</h4>
         {features.fheWritesEnabled && (
-          <BusyButton busy={loading} class="btn-sm" onClick={refetch}>
+          <BusyButton busy={loading} class="btn-sm btn-secondary" onClick={refetch}>
             Refresh
           </BusyButton>
         )}
@@ -258,10 +258,7 @@ function PurchasedRow({
   const resolved = isResolvedDispute(status);
 
   return (
-    <Card
-      class="p-3 flex flex-col gap-2"
-      data-testid={`purchased-row-${escrowId.toString()}`}
-    >
+    <Card class="p-3 flex flex-col gap-2" data-testid={`purchased-row-${escrowId.toString()}`}>
       <div class="flex items-start justify-between gap-2">
         <div>
           <h5 class="m-0">
@@ -309,9 +306,7 @@ function PurchasedRow({
 
       {showDispute && <DisputeRowActions row={row} now={now} refreshNonce={refreshNonce} />}
 
-      {resolved && (
-        <DisputeHistory escrowId={row.escrowId} status={status} isBuyer now={now} />
-      )}
+      {resolved && <DisputeHistory escrowId={row.escrowId} status={status} isBuyer now={now} />}
     </Card>
   );
 }

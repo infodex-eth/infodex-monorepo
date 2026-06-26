@@ -1,6 +1,6 @@
 import { BusyButton } from "@/components/ui";
 import { useListings } from "@/lib/listings/use-listings";
-import ListingsGroup from "../listings-group";
+import ListingsGroup, { ListingsGroupSkeleton } from "../listings-group";
 
 export default function ListingsPage() {
   const {
@@ -19,14 +19,21 @@ export default function ListingsPage() {
 
   return (
     <div>
-      <h3>Unsold Listings</h3>
-      <ListingsGroup
-        listings={listings}
-        trustValuesBps={trustValuesBps}
-        reservedStakeWei={reservedStakeWei}
-        publisherLockedStakeWei={publisherLockedStakeWei}
-        ratings={ratings}
-      />
+      <h3 class="mb-4">Unsold Listings</h3>
+      {/* Initial load (empty + fetching) → skeleton grid instead of a blank
+          area; once any page lands we show the real group. A `loadMore` fetch
+          keeps the "Load more" BusyButton spinner, so it never hits this. */}
+      {loading && loadedCount === 0 ? (
+        <ListingsGroupSkeleton />
+      ) : (
+        <ListingsGroup
+          listings={listings}
+          trustValuesBps={trustValuesBps}
+          reservedStakeWei={reservedStakeWei}
+          publisherLockedStakeWei={publisherLockedStakeWei}
+          ratings={ratings}
+        />
+      )}
       {/* Linked-list pagination (M24.5 + M24.7): "showing X of Y" (Y =
           sentinelLength(0), the unsold count; absent → just "showing X") above
           the "Load more" button, which appends the next page until a short page

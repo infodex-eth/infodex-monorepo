@@ -91,7 +91,7 @@ export function EvidenceList({ escrowId }: { escrowId: bigint }) {
   }, [client, chain.id, escrowId]);
 
   return (
-    <div class="mt-1 flex flex-col gap-1 border-t border-semi-light pt-1">
+    <div class="mt-1 flex flex-col gap-1 border-t border-semi-light pt-4">
       <span class="font-semibold">
         Evidence submitted
         {state.kind === "loading" && (
@@ -157,7 +157,8 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
       </div>
       {inVoting && (
         <p class="m-0 text-base-content/70">
-          {court.votedThisRound} of 3 jurors have voted — votes are encrypted until the round closes.
+          {court.votedThisRound} of 3 jurors have voted — votes are encrypted until the round
+          closes.
         </p>
       )}
       {inVoting && court.voteDeadline > 0 && (
@@ -185,8 +186,8 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
         <p class="m-0 text-base-content/70">
           {appealWindowOpen ? (
             <>
-              Appeal window: <span class="font-bold">{formatWindow(court.retrialDeadline - now)}</span>{" "}
-              left
+              Appeal window:{" "}
+              <span class="font-bold">{formatWindow(court.retrialDeadline - now)}</span> left
             </>
           ) : court.status === ESCROW_STATUS.AwaitingRetrial ? (
             "Appeal window closed — the 50/50 split can now be applied."

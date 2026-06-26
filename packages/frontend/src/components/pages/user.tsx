@@ -31,6 +31,7 @@ import { useWallet } from "@/components/providers/viem-wallet-provider";
 import { ArweaveImage } from "@/components/profile/arweave-image";
 import { ProfileEditModal } from "@/components/profile/profile-edit-modal";
 import ListingsGroup from "@/components/listings-group";
+import { UserPageSkeleton } from "./user-skeleton";
 import { RatingBadge } from "@/components/listings/rating-badge";
 import { RegisterPublisherButton } from "@/components/listings/register-publisher-button";
 import { Card, EmptyState } from "@/components/ui";
@@ -63,6 +64,14 @@ function normalizeAddress(raw: string): Address | null {
 const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 export default function UserPage({ params }: Props) {
+  // Remount on address change. The profile read, manifest fetch, and gallery
+  // feed each live in this component's state; without a fresh key, navigating
+  // A→B would briefly paint A's content (and its half-finished skeleton timing)
+  // under B before B's reads supersede it. A new key = a clean load every time.
+  return <UserPageInner key={params.address} params={params} />;
+}
+
+function UserPageInner({ params }: Props) {
   const client = useViem();
   const { address: connected } = useWallet();
   const { chain } = useChain();
@@ -147,7 +156,7 @@ export default function UserPage({ params }: Props) {
   const canEdit = isOwner && featuresFor(chain.id).fheWritesEnabled;
 
   if (state.kind === "loading") {
-    return <div class="loading loading-spinner" aria-label="loading profile" />;
+    return <UserPageSkeleton />;
   }
 
   if (state.kind === "not-found") {
@@ -193,10 +202,21 @@ export default function UserPage({ params }: Props) {
     );
   }
 
-  // state.kind === "ok"
+  // state.kind === "ok" — the on-chain read resolved. Hold the full-page
+  // skeleton until the page's OTHER async sources (the Arweave manifest and the
+  // gallery feed) have ALSO settled for this profile, then paint everything in
+  // a single render. Painting each as it arrived made the page reflow several
+  // times (backdrop, avatar, bio, rating, cards appearing out of order). A
+  // non-null manifest ⇒ resolved; a zero pointer or a fetch error counts as
+  // settled too. `feed.loading` is now accurate from the first render.
+  const hasPointer = state.profileManifestId !== zeroHash;
+  const manifestSettled = !hasPointer || manifest !== null || manifestState === "error";
+  if (!manifestSettled || feed.loading) {
+    return <UserPageSkeleton />;
+  }
+
   const profileAddr = normalized ?? state.selfAddress;
   const explorerUrl = chain.blockExplorers?.default?.url;
-  const hasPointer = state.profileManifestId !== zeroHash;
   const showProfile = manifest !== null && !isEmptyProfile(manifest);
 
   // Client-derived overall rating across the gallery (Σsum / Σcount) — a
@@ -267,10 +287,6 @@ export default function UserPage({ params }: Props) {
         <p class="text-sm text-base-content/60 m-0">This publisher hasn't set up a profile yet.</p>
       )}
 
-      {hasPointer && manifestState === "loading" && (
-        <p class="text-sm text-base-content/60 m-0">Loading profile…</p>
-      )}
-
       {manifestState === "error" && (
         <div class="alert alert-info text-sm">
           <span>
@@ -300,8 +316,6 @@ export default function UserPage({ params }: Props) {
         <h4 class="m-0">Listings ({galleryIdxs.length})</h4>
         {galleryIdxs.length === 0 ? (
           <EmptyState title="No listings yet" hint="This publisher hasn't posted any listings." />
-        ) : feed.loading ? (
-          <div class="loading loading-spinner" aria-label="loading listings" />
         ) : feed.listings[0].length === 0 ? (
           <EmptyState
             title="Listings unavailable"

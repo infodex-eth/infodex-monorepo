@@ -15,6 +15,7 @@ import { useEffect, useState } from "preact/hooks";
 
 import { fetchByIdRaw, isPermawebUrl, parseArweaveId } from "@/lib/arweave/fetch";
 import { SERVE_BY_ID_GATEWAYS } from "@/lib/arweave/gateways";
+import { Skeleton } from "@/components/ui";
 
 interface Props {
   src: string;
@@ -75,7 +76,11 @@ export function ArweaveImage({ src, alt = "", class: className }: Props) {
     return <img src={src} alt={alt} class={className} onError={hideOnError} />;
   }
 
-  // Permaweb URL still resolving via the gateway race.
-  if (!objectUrl) return null;
+  // Permaweb URL still resolving via the gateway race. Reserve the FINAL box
+  // (sized by `className`) with a skeleton placeholder instead of rendering
+  // nothing, so the late-arriving blob fills a pre-existing slot rather than
+  // popping in and shoving its neighbours. The page gate can't cover this: the
+  // byte-fetch only starts once this mounts — after the page has painted.
+  if (!objectUrl) return <Skeleton class={className} />;
   return <img src={objectUrl} alt={alt} class={className} />;
 }

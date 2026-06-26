@@ -9,6 +9,7 @@
 // signal it is.
 
 import { listingRatingAverage, type ListingRating } from "@/lib/purchase";
+import { Skeleton } from "@/components/ui";
 
 /** Two modes (D3):
  *  - `selfRating` set ⇒ the connected buyer's OWN 0–10 rating for one purchase
@@ -35,7 +36,13 @@ export function RatingBadge({
     );
   }
   if (rating === undefined) {
-    return <span class={`loading loading-dots loading-xs ${cls}`} aria-label="loading rating" />;
+    // Wrap in the same `text-sm` span the resolved aggregate uses (via `cls`),
+    // so the 20px line-box matches → no shift when the rating arrives.
+    return (
+      <span class={cls}>
+        <Skeleton tag="span" class="inline-block h-[1em] w-[8rem] align-middle" />
+      </span>
+    );
   }
   const avg = listingRatingAverage(rating);
   if (avg === null) {

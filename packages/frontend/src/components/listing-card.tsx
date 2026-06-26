@@ -4,7 +4,7 @@ import { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
 import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
 import { fmtEth, trimEth } from "@/lib/fmt";
-import { Card, OverCommitWarning } from "@/components/ui";
+import { Card, OverCommitWarning, Skeleton } from "@/components/ui";
 import { RatingBadge } from "./listings/rating-badge";
 
 type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.abi, "getListings">;
@@ -152,20 +152,20 @@ export function ListingCard({
             {!listing.exists && (
               <span class="badge badge-error badge-sm relative z-10">Unavailable</span>
             )}
-            <span class="badge badge-ghost badge-sm relative z-10" title="Status">
+            <span class="badge badge-info badge-sm relative z-10" title="Status">
               Status: {listingStatusLabel(listing.status)}
             </span>
-            <span class="badge badge-ghost badge-sm relative z-10" title="Release strategy">
+            <span class="badge badge-info badge-sm relative z-10" title="Release strategy">
               {releaseStrategyLabel(listing.releaseStrategy)}
             </span>
-            <span class="badge badge-ghost badge-sm relative z-10" title="Copies">
+            <span class="badge badge-info badge-sm relative z-10" title="Copies">
               {copiesLabel(listing.copies)}
             </span>
           </div>
         </div>
 
         {/* Right Side: Pricing & Inventory & Trust */}
-        <div class="flex flex-col items-start sm:items-end gap-0.5 sm:gap-1 sm:pl-4 sm:border-l sm:border-light w-full sm:w-auto">
+        <div class="flex flex-col items-start sm:items-end gap-0.5 sm:pl-4 sm:border-l sm:border-light w-full sm:w-auto">
           <div class="relative z-10">
             <h5 class="text-success font-semibold">{formattedPrice}</h5>
           </div>
@@ -175,14 +175,26 @@ export function ListingCard({
           <div class="relative z-10 flex flex-col items-start sm:items-end gap-0.5">
             <span title={trustTitle}>
               {trustPct === null ? (
-                <span class="loading loading-dots loading-xs" aria-label="loading trust value" />
+                // Same `<small>` wrapper as the resolved value, so the 21px
+                // line-box (text-sm + leading-normal) is identical → no shift.
+                <small>
+                  <Skeleton tag="span" class="inline-block h-[1em] w-22 align-middle" />
+                </small>
               ) : (
                 <small>
                   Trust: <span class="font-semibold text-base-content">{trustPct}%</span>
                 </small>
               )}
             </span>
-            {reserved !== undefined && (
+            {reserved === undefined ? (
+              // Reserve this row while the batched read is in flight — the
+              // figure renders for every loaded listing, so omitting it now and
+              // adding it later would shove the rating down. Same text-sm
+              // line-box as the resolved row ⇒ no shift when it fills in.
+              <span class="text-sm whitespace-nowrap">
+                <Skeleton tag="span" class="inline-block h-[1em] w-44 align-middle" />
+              </span>
+            ) : (
               <span
                 class="text-sm text-base-content/50 whitespace-nowrap"
                 title="Free (unreserved) seller stake backs your copy unless a buyer reserves dedicated coverage. Reserved coverage legitimately lowers the liquid trust shown."
@@ -206,6 +218,62 @@ export function ListingCard({
       {overCommitted && (
         <OverCommitWarning liveEscrowCount={listing.liveEscrowCount} class="w-full relative z-10" />
       )}
+    </Card>
+  );
+}
+
+/**
+ * Layout-matched placeholder for `<ListingCard>`. Mirrors the card's outer shell,
+ * two-column flex, gaps and paddings so swapping a real card for a skeleton (or
+ * vice-versa) produces no layout shift. Bar heights track the resolved
+ * line-boxes: h5 title/price = 1.75rem (`text-xl`), byline/copies/rating =
+ * 1.25rem (`text-sm`), Trust = 1.3125rem (`<small>` + `leading-normal`), badge
+ * row = 1.25rem (`badge-sm`). Decorative — the surrounding region (group / page
+ * skeleton) owns the aria semantics, so no per-bar labels.
+ *
+ * A single representative card can't match every real card's variable height
+ * (the conditional "free · reserved" / "no locked stake" / over-commit lines, or
+ * a wrapped title) — the goal is removing the bulk pop-in and stabilizing the
+ * grid columns, both of which this achieves.
+ */
+export function ListingCardSkeleton() {
+  return (
+    <Card class="relative flex flex-col gap-2 p-2">
+      <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+        {/* Left column — mirrors `flex flex-col flex-1 gap-1` */}
+        <div class="flex flex-col flex-1 gap-1 w-full">
+          {/* h5 title: text-xl line-box = 1.75rem */}
+          <Skeleton class="h-7 w-3/4 max-w-[16rem]" />
+          {/* byline row: text-sm line-box = 1.25rem (mt-1 like the real byline) */}
+          <Skeleton class="h-5 w-1/2 max-w-48 mt-1" />
+          {/* badges row: badge-sm height = 1.25rem, three pills + gap-2, mt-1 */}
+          <div class="flex flex-wrap items-center gap-2 mt-1">
+            <Skeleton class="h-5 w-20" />
+            <Skeleton class="h-5 w-28" />
+            <Skeleton class="h-5 w-16" />
+          </div>
+        </div>
+
+        {/* Right column — mirrors the real card's pricing/trust column exactly */}
+        <div class="flex flex-col items-start sm:items-end gap-0.5 sm:gap-1 sm:pl-4 sm:border-l sm:border-light w-full sm:w-auto">
+          {/* price h5: text-xl line-box = 1.75rem */}
+          <Skeleton class="h-7 w-20" />
+          {/* "N copies available": text-sm line-box = 1.25rem */}
+          <Skeleton class="h-5 w-32" />
+          {/* trust + free/reserved + rating stack — mirrors the inner `flex-col
+              gap-0.5`. The "free · reserved" line renders whenever reserved
+              stake is known (effectively always, once loaded), so the resolved
+              card is 5 rows tall on the right — match it to avoid a shift. */}
+          <div class="flex flex-col items-start sm:items-end gap-0.5">
+            {/* Trust <small> line-box = 1.3125rem (21px) */}
+            <Skeleton class="h-5 w-24" />
+            {/* "X free · Y reserved": text-sm line-box = 1.25rem (20px) */}
+            <Skeleton class="h-5 w-44" />
+            {/* rating text-sm line-box = 1.25rem (20px) */}
+            <Skeleton class="h-5 w-32" />
+          </div>
+        </div>
+      </div>
     </Card>
   );
 }

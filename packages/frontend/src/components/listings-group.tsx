@@ -1,6 +1,6 @@
 import type { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
-import { ListingCard } from "./listing-card";
+import { ListingCard, ListingCardSkeleton } from "./listing-card";
 import type { ReadContractReturnType } from "viem";
 
 export default function ListingsGroup({
@@ -41,6 +41,23 @@ export default function ListingsGroup({
           />
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * Grid-matched placeholder for `<ListingsGroup>`: the SAME grid classes as the
+ * real group, filled with `count` card skeletons so listings don't pop in in
+ * bulk and shift the page. Used while the initial feed read is in flight
+ * (`/user` gallery, `/listings`, home preview). `count` defaults to 4.
+ */
+export function ListingsGroupSkeleton({ count = 4 }: { count?: number }) {
+  // Static list (never reordered/filtered) → index keys are safe here.
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-2" aria-hidden="true">
+      {Array.from({ length: count }, (_, i) => (
+        <ListingCardSkeleton key={i} />
+      ))}
     </div>
   );
 }
