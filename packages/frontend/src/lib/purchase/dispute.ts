@@ -293,6 +293,11 @@ async function fundBurnerTurbo(
   onPhase: (p: EvidenceUploadPhase) => void
 ): Promise<void> {
   const burnerPrivateKeyHex = deps.burner.privateKeyHex;
+  // Fund toward the buffered target but gate the exits on the UN-buffered
+  // `neededWinc`: the credited balance lands a few winc short of the buffer
+  // (lossy winc→wei→winc round-trip at Turbo's server rate), yet still covers
+  // the real cost. Gating on `targetWinc` is what hard-locked the credit poll.
+  // Mirrors the publish path (`publish/upload.ts`).
   const targetWinc = (neededWinc * 11n + 9n) / 10n;
 
   const { winc: balanceWinc } = await getBalance({
@@ -300,7 +305,7 @@ async function fundBurnerTurbo(
     burnerPrivateKeyHex,
     chainId: deps.chainId,
   });
-  if (balanceWinc >= targetWinc) return;
+  if (balanceWinc >= neededWinc) return;
 
   const amountWei = await wincToWei({
     winc: targetWinc - balanceWinc,
@@ -353,7 +358,7 @@ async function fundBurnerTurbo(
       burnerPrivateKeyHex,
       chainId: deps.chainId,
     });
-    if (winc >= targetWinc) return;
+    if (winc >= neededWinc) return;
     await sleep(TURBO_CREDIT_POLL_INTERVAL_MS);
   }
   throw new Error(

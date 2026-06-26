@@ -2,7 +2,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeFunctionData, type PublicClient } from "viem";
 
 import { FHEListingsGate } from "@/contracts";
-import { buildEvidence, evidenceToBytes } from "@/lib/publish";
+import {
+  buildEvidence,
+  buildTopUpTx,
+  evidenceToBytes,
+  getBalance,
+  getCost,
+  getTurboPaymentWallet,
+  signSingleDataItem,
+  submitFundTransaction,
+  uploadDataItem,
+  wincToWei,
+} from "@/lib/publish";
+import { createBurnerBroadcaster } from "@/lib/burner";
 import { fetchEvidence } from "@/lib/arweave/fetch";
 
 import { ESCROW_STATUS } from "./escrow";
@@ -19,8 +31,11 @@ import {
   isResolvedDispute,
   readDisputeEvidence,
   RULING,
+  uploadEvidenceArtifact,
   type AbandonmentInput,
   type AvailableActionInput,
+  type BurnerUploadDeps,
+  type UploadEvidenceArgs,
 } from "./dispute";
 
 // `readDisputeEvidence` resolves each evidence URI via `fetchEvidence` (Arweave);
@@ -30,6 +45,29 @@ import {
 vi.mock("@/lib/arweave/fetch", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/arweave/fetch")>();
   return { ...actual, fetchEvidence: vi.fn() };
+});
+
+// `uploadEvidenceArtifact` funds the burner's Turbo balance and uploads via the
+// real `@/lib/publish` network seams; stub just those (keep `buildEvidence` /
+// `evidenceToBytes` real so their unit tests above still hit the real impl).
+vi.mock("@/lib/publish", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/publish")>();
+  return {
+    ...actual,
+    getCost: vi.fn(),
+    getBalance: vi.fn(),
+    wincToWei: vi.fn(),
+    getTurboPaymentWallet: vi.fn(),
+    buildTopUpTx: vi.fn(),
+    submitFundTransaction: vi.fn(),
+    signSingleDataItem: vi.fn(),
+    uploadDataItem: vi.fn(),
+  };
+});
+
+vi.mock("@/lib/burner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/burner")>();
+  return { ...actual, createBurnerBroadcaster: vi.fn() };
 });
 
 // Shared clock for the guard table. `open` windows expire in the future,
@@ -439,6 +477,90 @@ describe("friendlyDisputeError", () => {
         new Error("Turbo credit didn't arrive in time — the top-up is on-chain; retry the upload shortly.")
       )
     ).toMatch(/credit didn't arrive/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// uploadEvidenceArtifact — the credit-wait exits on the UN-buffered cost.
+// Regression: the poll used to gate on the +10% buffered `targetWinc`. Turbo
+// credits back at its own server rate (a lossy winc→wei→winc round-trip), so the
+// balance settles in [neededWinc, targetWinc) — it covers the real cost but
+// never reaches the buffer. Pre-fix this looped 48× and threw "Turbo credit
+// didn't arrive in time"; post-fix it exits on the first poll. Mirrors the
+// publish path (`publish/upload.ts`).
+// ---------------------------------------------------------------------------
+
+describe("uploadEvidenceArtifact — credit-wait exits on the un-buffered cost", () => {
+  const getCostMock = vi.mocked(getCost);
+  const getBalanceMock = vi.mocked(getBalance);
+  const wincToWeiMock = vi.mocked(wincToWei);
+  const getTurboPaymentWalletMock = vi.mocked(getTurboPaymentWallet);
+  const buildTopUpTxMock = vi.mocked(buildTopUpTx);
+  const submitFundTransactionMock = vi.mocked(submitFundTransaction);
+  const signSingleDataItemMock = vi.mocked(signSingleDataItem);
+  const uploadDataItemMock = vi.mocked(uploadDataItem);
+  const createBurnerBroadcasterMock = vi.mocked(createBurnerBroadcaster);
+
+  const ADDR = "0x1111111111111111111111111111111111111111" as const;
+
+  function makeDeps(): BurnerUploadDeps {
+    return {
+      burner: { address: ADDR, privateKeyHex: "0xabc", ethereumSigner: {} },
+      chainId: SEPOLIA,
+      walletAddr: ADDR,
+      walletChain: {},
+      walletClient: { sendTransaction: vi.fn() },
+      publicClient: {
+        estimateFeesPerGas: vi.fn(async () => ({ maxFeePerGas: 1n })),
+        // Plenty of burner ETH → the wallet→burner L1 top-up branch is skipped.
+        getBalance: vi.fn(async () => 10n ** 18n),
+        waitForTransactionReceipt: vi.fn(async () => ({})),
+      },
+    } as unknown as BurnerUploadDeps;
+  }
+
+  const args: UploadEvidenceArgs = {
+    fileBytes: new Uint8Array([4, 5, 6]),
+    fileName: "receipt.pdf",
+    contentType: "application/pdf",
+    statement: "item never arrived",
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // neededWinc = 1000 → targetWinc = ceil(1000 × 1.1) = 1100.
+    getCostMock.mockResolvedValue({ winc: 1000n });
+    // 1st read = pre-fund (empty → funds); poll reads land in [1000, 1100):
+    // covers the cost, short of the buffer. The OLD gate (≥ 1100) never exits.
+    getBalanceMock.mockResolvedValueOnce({ winc: 0n }).mockResolvedValue({ winc: 1050n });
+    wincToWeiMock.mockResolvedValue(10n);
+    getTurboPaymentWalletMock.mockResolvedValue({ ethereum: ADDR } as never);
+    buildTopUpTxMock.mockReturnValue({ to: ADDR, value: 10n, data: "0x" } as never);
+    submitFundTransactionMock.mockResolvedValue(undefined as never);
+    signSingleDataItemMock.mockResolvedValue({
+      id: "DATA_ITEM_ID",
+      byteCount: 200_000,
+      signedBytes: new Uint8Array([1, 2, 3]),
+    } as never);
+    uploadDataItemMock.mockResolvedValue({
+      id: "DATA_ITEM_ID",
+      winc: "0",
+      dataCaches: [],
+      fastFinalityIndexes: [],
+    } as never);
+    createBurnerBroadcasterMock.mockResolvedValue({
+      send: vi.fn(async () => ({ hash: "0xhash" })),
+    } as never);
+  });
+
+  it("resolves once the credit covers neededWinc, without waiting for the buffer", async () => {
+    await expect(uploadEvidenceArtifact(args, makeDeps())).resolves.toMatchObject({
+      evidenceURI: expect.stringContaining("DATA_ITEM_ID"),
+    });
+    // Both data items (artifact + evidence JSON) reached the uploader.
+    expect(uploadDataItemMock).toHaveBeenCalledTimes(2);
+    // The poll exited on its first balance read (1050 ≥ 1000) — no spin.
+    expect(getBalanceMock).toHaveBeenCalledTimes(2); // pre-fund check + one poll
   });
 });
 
