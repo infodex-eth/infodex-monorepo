@@ -1,6 +1,7 @@
 import { useWallet } from "../providers/viem-wallet-provider";
 import type { ComponentChildren } from "preact";
 import { Link } from "wouter-preact";
+import { Tooltip } from "@/components/ui";
 
 export default function AccountPageLayout({ children }: { children: ComponentChildren }) {
   const { initializing, isConnected, address } = useWallet();
@@ -35,6 +36,18 @@ export default function AccountPageLayout({ children }: { children: ComponentChi
         >
           Purchased
         </Link>
+
+        <span role="tab" aria-disabled="true" class="tab tab-disabled no-underline">
+          Chats
+        </span>
+        <span class="self-center pl-1">
+          <Tooltip
+            tip="E2EE chats between publisher and buyer are coming in a future release."
+            position="bottom"
+            label="About Chats"
+          />
+        </span>
+
       </div>
 
       {children}
