@@ -381,7 +381,7 @@ export default function ListingDetailPage({ params }: Props) {
       )}
 
       <section class="flex flex-col gap-2">
-        <h2>Description</h2>
+        <h2 class="underline decoration-accent">Description</h2>
         {offchainState === "loading" && (
           <div class="loading loading-spinner" aria-label="loading public content" />
         )}

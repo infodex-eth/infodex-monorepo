@@ -166,7 +166,7 @@
   }
 
   cite {
-    @apply text-sm text-base-content/60 not-italic block mt-2 mb-6;
+    @apply text-sm text-base-content/75 not-italic block mt-2 mb-6;
   }
 
   code {

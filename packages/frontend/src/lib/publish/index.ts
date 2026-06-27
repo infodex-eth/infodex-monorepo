@@ -68,6 +68,7 @@ export {
   metaEvidenceToBytes,
   buildEvidence,
   evidenceToBytes,
+  parseEvidence,
   META_EVIDENCE_FILENAME,
   PRIVATE_ENC_FILENAME,
   PUBLIC_MD_FILENAME,

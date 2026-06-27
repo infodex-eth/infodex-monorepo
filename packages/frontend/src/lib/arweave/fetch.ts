@@ -24,6 +24,7 @@
 
 import { hexToBytes } from "viem";
 import {
+  parseEvidence,
   PRIVATE_ENC_FILENAME,
   PUBLIC_MD_FILENAME,
   type Evidence,
@@ -299,7 +300,11 @@ export async function fetchEvidence(uri: string): Promise<Evidence> {
     const res = await Promise.any(
       SERVE_BY_ID_GATEWAYS.map((gateway) => fetchByIdRaw(id, { gateway, signal: ctl.signal }))
     );
-    return (await res.json()) as Evidence;
+    // Sanitise the untrusted JSON: cap lengths, drop a non-Arweave `fileURI`.
+    // `res.json()` still THROWS on a non-JSON body BEFORE we get here, so
+    // `readDisputeEvidence`'s catch keeps its raw-URI fallback for malformed
+    // evidence — only valid JSON objects are sanitised.
+    return parseEvidence(await res.json());
   } finally {
     ctl.abort();
   }

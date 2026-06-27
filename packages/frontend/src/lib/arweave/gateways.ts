@@ -56,6 +56,13 @@ export const PRIMARY_ARWEAVE_GATEWAY = "https://arweave.net";
  *  omitted — add more here once they prove reliable. */
 export const SERVE_BY_ID_GATEWAYS = ["https://turbo-gateway.com", "https://arweave.net"] as const;
 
+/** The Turbo bundler's ar.io gateway (= `SERVE_BY_ID_GATEWAYS[0]`). Single-sourced
+ *  here so the court's instant evidence link — `${TURBO_GATEWAY}/raw/<id>`, which
+ *  resolves within seconds of an upload while the canonical `arweave.net` link
+ *  still 404s during the propagation window — points at the same host the read
+ *  race already uses. */
+export const TURBO_GATEWAY = SERVE_BY_ID_GATEWAYS[0];
+
 /** Per-attempt fetch timeout (ms) before a gateway request is aborted. Bounds
  *  a hung gateway so the raced legs still get a chance.
  *  From my tests: immediately after an upload resolves in under 8s. */

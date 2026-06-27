@@ -1,7 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
+  buildEvidence,
   buildMetaEvidence,
+  evidenceToBytes,
   metaEvidenceToBytes,
+  parseEvidence,
   ERC1497_INFODEX_QUESTION,
   ERC1497_INFODEX_RULING_TITLES,
   META_EVIDENCE_FILENAME,
@@ -87,5 +90,72 @@ describe("metaEvidenceToBytes", () => {
     const parsed = JSON.parse(text);
     expect(parsed.infodex.title).toBe("Acme guide");
     expect(parsed.rulingOptions.titles).toHaveLength(2);
+  });
+});
+
+describe("parseEvidence (untrusted-JSON sanitiser)", () => {
+  it("keeps a well-formed object and caps over-long name/description", () => {
+    const ev = parseEvidence({
+      name: "x".repeat(500),
+      description: "y".repeat(10_000),
+      fileURI: "https://arweave.net/abc123",
+    });
+    expect(ev.name).toHaveLength(120);
+    expect(ev.description).toHaveLength(4000);
+    expect(ev.fileURI).toBe("https://arweave.net/abc123");
+  });
+
+  it("accepts an arweave.net or turbo-gateway.com fileURI", () => {
+    expect(parseEvidence({ fileURI: "https://arweave.net/abc" }).fileURI).toBe(
+      "https://arweave.net/abc"
+    );
+    expect(parseEvidence({ fileURI: "https://turbo-gateway.com/raw/abc" }).fileURI).toBe(
+      "https://turbo-gateway.com/raw/abc"
+    );
+  });
+
+  it("drops a non-Arweave / javascript: / relative / ar:// fileURI", () => {
+    expect(parseEvidence({ fileURI: "https://evil.example/x" }).fileURI).toBeUndefined();
+    expect(parseEvidence({ fileURI: "javascript:alert(1)" }).fileURI).toBeUndefined();
+    expect(parseEvidence({ fileURI: "/local/path" }).fileURI).toBeUndefined();
+    // `ar://` is permaweb but not http(s) — evidence links must be clickable URLs.
+    expect(parseEvidence({ fileURI: "ar://abc" }).fileURI).toBeUndefined();
+  });
+
+  it("coerces garbage / non-object input to a safe empty object", () => {
+    for (const bad of [null, undefined, 42, "str", [], true]) {
+      const ev = parseEvidence(bad);
+      expect(ev.name).toBeUndefined();
+      expect(ev.description).toBeUndefined();
+      expect(ev.fileURI).toBeUndefined();
+    }
+  });
+
+  it("tolerates partial objects and non-string fields", () => {
+    const ev = parseEvidence({ name: "only a name", description: 123, fileURI: {} });
+    expect(ev.name).toBe("only a name");
+    expect(ev.description).toBeUndefined();
+    expect(ev.fileURI).toBeUndefined();
+  });
+
+  it("never throws on null/garbage/prototype-less input", () => {
+    expect(() => parseEvidence(null)).not.toThrow();
+    expect(() => parseEvidence(Object.create(null))).not.toThrow();
+    expect(() => parseEvidence("nonsense")).not.toThrow();
+  });
+});
+
+describe("buildEvidence / evidenceToBytes (write path unchanged)", () => {
+  it("emits all three keys in stable order", () => {
+    const e = buildEvidence({ name: "n", description: "d", fileURI: "https://arweave.net/x" });
+    const text = new TextDecoder().decode(evidenceToBytes(e));
+    expect(text).toBe('{"name":"n","description":"d","fileURI":"https://arweave.net/x"}');
+  });
+
+  it("is byte-identical for identical inputs", () => {
+    const args = { name: "n", description: "d", fileURI: "https://arweave.net/x" };
+    expect(Array.from(evidenceToBytes(buildEvidence(args)))).toEqual(
+      Array.from(evidenceToBytes(buildEvidence(args)))
+    );
   });
 });

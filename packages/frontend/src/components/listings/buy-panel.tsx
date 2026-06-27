@@ -22,6 +22,7 @@ import { fmtEth, trimEth } from "@/lib/fmt";
 import { BusyButton, Card, Tooltip } from "@/components/ui";
 import MarkdownViewer from "../markdown-viewer";
 import { BuyerDisputeStatus } from "../court/buyer-dispute-status";
+import { RaiseDisputeButton } from "../court/raise-dispute-button";
 import { RatingBadge } from "./rating-badge";
 
 type ListingData = ReadContractReturnType<typeof FHEListingsGate.abi, "getListing">;
@@ -365,6 +366,14 @@ export default function BuyPanel({ listing, listingIdx, listingRating }: Props) 
                 </button>
               </div>
             </div>
+            {/* Item 1 — dispute the delivery instead of approving. Same decision
+                window + machinery as the Purchased tab; hidden off-Sepolia and
+                once the raise window lapses (gated on `availableAction`). */}
+            <RaiseDisputeButton
+              escrowId={phase.escrowId}
+              snapshotCourtCostWei={listing.snapshotCourtCostWei}
+              snapshotDeterrenceWei={listing.snapshotDeterrenceWei}
+            />
           </div>
         );
       case "settling":

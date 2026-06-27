@@ -1,38 +1,37 @@
 import { useRef, useEffect, useState } from "preact/hooks";
 import { Link } from "wouter-preact";
 
-// Sample data for the tags
-const FRUITS = [
-  "Apple",
-  "Banana",
-  "Orange",
-  "Mango",
-  "Pineapple",
-  "Strawberry",
-  "Grape",
-  "Watermelon",
-  "Peach",
-  "Pear",
-  "Cherry",
-  "Blueberry",
-  "Raspberry",
-  "Kiwi",
-  "Lemon",
-  "Lime",
-  "Coconut",
+// Marketplace categories shown as selectable tags in the (placeholder) search.
+const CATEGORIES = [
+  "Reports",
+  "Datasets",
+  "Research",
+  "Trading Signals",
+  "Crypto",
+  "Finance",
+  "Guides",
+  "Tutorials",
+  "Source Code",
+  "Templates",
+  "Leaks",
+  "Credentials",
+  "Security",
+  "Legal",
+  "Media",
+  "Databases",
 ];
 
-// Sample data for results
+// Placeholder result rows (search is not wired yet — see the tooltip copy).
 const SAMPLE_RESULTS = [
-  { id: 1, title: "How to peel a Pineapple", category: "Guide" },
-  { id: 2, title: "Best Apple Pie Recipes", category: "Recipe" },
-  { id: 3, title: "Order Fresh Bananas", category: "Store" },
-  { id: 4, title: "How to peel a Pineapple", category: "Guide" },
-  { id: 5, title: "Best Apple Pie Recipes", category: "Recipe" },
-  { id: 6, title: "Order Fresh Bananas", category: "Store" },
-  { id: 7, title: "How to peel a Pineapple", category: "Guide" },
-  { id: 8, title: "Best Apple Pie Recipes", category: "Recipe" },
-  { id: 9, title: "Order Fresh Bananas", category: "Store" },
+  { id: 1, title: "Q2 DeFi Market Report", category: "Reports" },
+  { id: 2, title: "On-chain Whale Wallet Dataset", category: "Datasets" },
+  { id: 3, title: "Solidity Audit Checklist", category: "Guides" },
+  { id: 4, title: "ETH/USD Momentum Signals", category: "Trading Signals" },
+  { id: 5, title: "Zero-Knowledge Proofs Explained", category: "Research" },
+  { id: 6, title: "NFT Mint Bot Source", category: "Source Code" },
+  { id: 7, title: "Cold Storage Setup Tutorial", category: "Tutorials" },
+  { id: 8, title: "Smart Contract Template Pack", category: "Templates" },
+  { id: 9, title: "Threat Intel Feed Sample", category: "Security" },
 ];
 
 export default function SearchBar() {
@@ -96,38 +95,48 @@ export default function SearchBar() {
 
       {/* 2. Desktop View: Expandable Input */}
       <div className="hidden lg:flex flex-col w-full relative group">
-        {/* Search Input Label */}
-        <label
-          className={`input input-bordered flex items-center gap-2 w-full focus-within:outline-none
-            ${isFocused ? "rounded-b-none border-b-transparent shadow-sm z-50" : ""}
-          `}
+        {/* Tooltip flags the placeholder status; it also surfaces on hover, since
+            the box is keyboard-only (a mouse click no longer focuses/opens it). */}
+        <div
+          className="tooltip tooltip-bottom w-full"
+          data-tip="Search is coming in a future release"
         >
-          <svg
-            className="h-[1.125em] opacity-70"
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
+          {/* Keyboard-only: `onMouseDown` preventDefault cancels pointer focus so a
+              mouse click can't open the dropdown; the `/` shortcut still focuses
+              programmatically. (Trade-off: no mouse caret placement in the input.) */}
+          <label
+            onMouseDown={(e) => e.preventDefault()}
+            className={`input input-bordered flex items-center gap-2 w-full focus-within:outline-none
+              ${isFocused ? "rounded-b-none border-b-transparent shadow-sm z-50" : ""}
+            `}
           >
-            <g
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              strokeWidth="2.5"
-              fill="none"
-              stroke="currentColor"
+            <svg
+              className="h-[1.125em] opacity-70"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
             >
-              <circle cx="11" cy="11" r="8"></circle>
-              <path d="m21 21-4.3-4.3"></path>
-            </g>
-          </svg>
-          <input
-            ref={inputRef}
-            type="search"
-            className="grow"
-            placeholder="What would you like to buy?"
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
-          />
-          <kbd className="kbd kbd-sm opacity-70">/</kbd>
-        </label>
+              <g
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                strokeWidth="2.5"
+                fill="none"
+                stroke="currentColor"
+              >
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </g>
+            </svg>
+            <input
+              ref={inputRef}
+              type="search"
+              className="grow"
+              placeholder="What would you like to buy?"
+              onFocus={() => setIsFocused(true)}
+              onBlur={() => setIsFocused(false)}
+            />
+            <kbd className="kbd kbd-sm opacity-70">/</kbd>
+          </label>
+        </div>
 
         {/* Dropdown / Extension */}
         {isFocused && (
@@ -141,17 +150,16 @@ export default function SearchBar() {
               <div className="flex flex-col space-y-2">
                 <span className="footer-title text-sm">Popular Tags</span>
                 <div className="flex flex-wrap gap-2">
-                  {FRUITS.map((fruit) => (
+                  {CATEGORIES.map((category) => (
                     <button
-                      key={fruit}
+                      key={category}
                       className="badge badge-outline hover:badge-accent cursor-pointer transition-colors"
                       onClick={() => {
-                        // Handle tag click (e.g., set input value)
-                        if (inputRef.current) inputRef.current.value = fruit;
-                        // Optional: keep focus or submit
+                        // Placeholder: fill the input with the clicked category.
+                        if (inputRef.current) inputRef.current.value = category;
                       }}
                     >
-                      {fruit}
+                      {category}
                     </button>
                   ))}
                 </div>

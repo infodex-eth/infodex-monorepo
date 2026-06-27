@@ -16,7 +16,8 @@ import {
   type DisputeEvidenceEntry,
 } from "@/lib/purchase";
 
-import { safeHttpUrl } from "@/lib/url";
+import { parseArweaveId } from "@/lib/arweave/fetch";
+import { isPermawebUrl, PRIMARY_ARWEAVE_GATEWAY, TURBO_GATEWAY } from "@/lib/arweave/gateways";
 
 import { useViem } from "@/components/providers/viem-provider";
 import { useChain } from "@/components/providers/chain-provider";
@@ -36,34 +37,63 @@ function shortAddr(addr: string): string {
   return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
 }
 
-/** Render an evidence URI as a clickable link ONLY when it is a safe http(s)
- *  URL; otherwise show the raw URI as inert, escaped text. Evidence URIs are
- *  attacker-controlled (a disputant pastes `evidenceURI`, or `fileURI` comes
- *  from raw-cast Arweave JSON), so a `javascript:`/`data:` URI must never become
- *  a live `<a href>` a juror or counterparty can click. Preact escapes the JSX
- *  text child, so showing the raw URI is safe. */
+/** Render an attacker-controlled evidence URI. Court evidence is Arweave-only, so
+ *  we linkify ONLY a permaweb URI (`arweave.net` / `turbo-gateway.com` / `ar://`)
+ *  — anything else (now reachable only via a direct contract call, since the
+ *  paste inputs gate to Arweave) renders as inert, escaped text, so a
+ *  `javascript:`/`data:`/arbitrary URI can never become a live `<a href>`.
+ *
+ *  For a permaweb URI we emit TWO same-id links: the canonical
+ *  `arweave.net/<id>` (permanent, but 404s until the bundle propagates) AND a
+ *  `turbo-gateway.com/raw/<id>` instant link (resolves within seconds of upload),
+ *  plus an untrusted-attachment warning — it opens off-site (cross-origin, so it
+ *  can't XSS the app; the residual risk is malware/phishing on click). */
 function EvidenceLink({ uri, label }: { uri: string; label?: string }) {
-  const href = safeHttpUrl(uri);
-  if (href) {
-    return (
-      <a
-        href={href}
-        target="_blank"
-        rel="noreferrer noopener"
-        class="link link-info text-sm break-all"
-      >
-        {label ?? uri}
-      </a>
-    );
+  const id = isPermawebUrl(uri) ? parseArweaveId(uri) : "";
+  if (!id) {
+    return <small class="break-all">{uri}</small>;
   }
-  return <span class="text-sm text-base-content/60 break-all">{uri}</span>;
+  return (
+    <div class="flex flex-col gap-0.5">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+        <a
+          href={`${PRIMARY_ARWEAVE_GATEWAY}/${id}`}
+          target="_blank"
+          rel="noreferrer noopener"
+          class="link link-info text-sm break-all"
+        >
+          {label ?? "View artifact (Arweave)"}
+        </a>
+        <a
+          href={`${TURBO_GATEWAY}/raw/${id}`}
+          target="_blank"
+          rel="noreferrer noopener"
+          class="link link-secondary text-sm break-all"
+        >
+          via Turbo - available immediately after upload
+        </a>
+      </div>
+      <span class="text-sm text-base-content/75">
+        Party-submitted attachment - opens off-site in a new tab. Don't trust it blindly.
+      </span>
+    </div>
+  );
 }
 
 /** The escrow's ERC-1497 evidence trail (the at-raise claim + any later
  *  submissions). Owns its own loading/empty/error state via a lazy
  *  `readDisputeEvidence` — a BOUNDED, escrow-scoped log scan + Arweave fetch kept
- *  out of `readCourtState`'s getter path. Shared buyer + publisher surface. */
-export function EvidenceList({ escrowId }: { escrowId: bigint }) {
+ *  out of `readCourtState`'s getter path. Shared buyer + publisher surface.
+ *  `refreshNonce` (the account tabs' Refresh button) is in the fetch effect's
+ *  deps so a refresh re-runs the scan and surfaces evidence the counterparty
+ *  submitted after mount — `client`/`chainId`/`escrowId` are all stable across one. */
+export function EvidenceList({
+  escrowId,
+  refreshNonce,
+}: {
+  escrowId: bigint;
+  refreshNonce?: number;
+}) {
   const client = useViem();
   const { chain } = useChain();
   const [state, setState] = useState<
@@ -89,11 +119,11 @@ export function EvidenceList({ escrowId }: { escrowId: bigint }) {
     return () => {
       cancelled = true;
     };
-  }, [client, chain.id, escrowId]);
+  }, [client, chain.id, escrowId, refreshNonce]);
 
   return (
     <div class="flex flex-col gap-1">
-      <div class="mb-2">
+      <div>
         <h6>Evidence submitted</h6>
         {state.kind === "loading" && (
           <span
@@ -109,25 +139,27 @@ export function EvidenceList({ escrowId }: { escrowId: bigint }) {
         <p class="m-0 text-base-content/60">No evidence submitted yet.</p>
       )}
       {state.kind === "ready" && state.entries.length > 0 && (
-        <ul class="m-0 flex flex-col gap-2 list-none p-0">
+        <ul class="m-0 flex flex-col list-none p-0">
           {state.entries.map((e, i) => (
-            <li key={i} class="border-l-2 border-light pl-2">
-              <div class="text-sm text-base-content/50 font-mono">{shortAddr(e.party)}</div>
-              {e.evidence ? (
-                <>
-                  {e.evidence.name && <div class="font-medium">{e.evidence.name}</div>}
-                  {e.evidence.description && (
-                    <p class="m-0 text-base-content/70 whitespace-pre-wrap break-words">
-                      {e.evidence.description}
-                    </p>
-                  )}
-                  {e.evidence.fileURI && (
-                    <EvidenceLink uri={e.evidence.fileURI} label="View attached artifact" />
-                  )}
-                </>
-              ) : (
-                <EvidenceLink uri={e.evidenceURI} />
-              )}
+            <li key={i}>
+	      <blockquote class="not-italic">
+                {e.evidence ? (
+                  <>
+                    {e.evidence.description && (
+                      <p class="m-0 whitespace-pre-wrap break-words">
+                        <i>{e.evidence.description}</i>
+                      </p>
+                    )}
+                    {e.evidence.name && <div class="font-medium">{e.evidence.name}</div>}
+                    {e.evidence.fileURI && (
+                      <EvidenceLink uri={e.evidence.fileURI} label="View attached artifact" />
+                    )}
+                  </>
+                ) : (
+                  <EvidenceLink uri={e.evidenceURI} />
+                )}
+	      </blockquote>
+              <cite class="font-mono mb-0">- {shortAddr(e.party)}</cite>
             </li>
           ))}
         </ul>
@@ -140,8 +172,18 @@ export function EvidenceList({ escrowId }: { escrowId: bigint }) {
  *  live participation (while voting), the decrypted per-round ruling history, an
  *  appeal-window countdown (while one is open), and the evidence trail. Pure over
  *  `court`; `now` drives the countdown. Shared by the live path
- *  (`DisputeRowActions`) and the terminal path (`DisputeHistory`). */
-export function CourtProgress({ court, now }: { court: CourtState; now: number }) {
+ *  (`DisputeRowActions`) and the terminal path (`DisputeHistory`).
+ *  `refreshNonce` is forwarded to `EvidenceList` so a live-path Refresh re-reads
+ *  the evidence trail; the terminal path omits it (resolved evidence is immutable). */
+export function CourtProgress({
+  court,
+  now,
+  refreshNonce,
+}: {
+  court: CourtState;
+  now: number;
+  refreshNonce?: number;
+}) {
   const appealWindowOpen = now <= court.retrialDeadline;
   const inVoting = court.status === ESCROW_STATUS.InDispute;
   const hasWindow =
@@ -222,7 +264,7 @@ export function CourtProgress({ court, now }: { court: CourtState; now: number }
 
       <hr />
 
-      <EvidenceList escrowId={court.escrowId} />
+      <EvidenceList escrowId={court.escrowId} refreshNonce={refreshNonce} />
     </div>
   );
 }

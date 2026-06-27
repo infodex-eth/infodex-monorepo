@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { Address, PublicClient } from "viem";
 
 import { featuresFor } from "@/lib/chain-config";
+import { isPermawebUrl } from "@/lib/arweave/gateways";
 import {
   ensureBurnerStack,
   useBurner,
@@ -240,6 +241,17 @@ export function useDisputeFlow({
         // court + deterrence) — only the optional upload routes through the burner.
         let evidenceURI: string;
         if (sub.kind === "uri") {
+          // Defence-in-depth: a bypassed/old modal could still hand us a
+          // non-Arweave URI. Court evidence is Arweave-only — reject before the
+          // on-chain write rather than persist a dead/unsafe link.
+          if (!isPermawebUrl(sub.evidenceURI)) {
+            setPhase({
+              kind: "error",
+              message: "Evidence must be an Arweave link (arweave.net or turbo-gateway.com).",
+              recover: { kind: "ready", court },
+            });
+            return false;
+          }
           evidenceURI = sub.evidenceURI;
         } else {
           setPhase({ kind: "onboarding", court, label: "Preparing your burner…" });
@@ -290,6 +302,16 @@ export function useDisputeFlow({
       try {
         let evidenceURI: string;
         if (sub.kind === "uri") {
+          // Defence-in-depth (see `raise`): reject a non-Arweave URI before the
+          // on-chain write — court evidence is Arweave-only.
+          if (!isPermawebUrl(sub.evidenceURI)) {
+            setPhase({
+              kind: "error",
+              message: "Evidence must be an Arweave link (arweave.net or turbo-gateway.com).",
+              recover: { kind: "ready", court },
+            });
+            return false;
+          }
           evidenceURI = sub.evidenceURI;
         } else {
           setPhase({ kind: "onboarding", court, label: "Preparing your burner…" });

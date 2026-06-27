@@ -8,6 +8,7 @@
 import { useState } from "preact/hooks";
 
 import { BusyButton } from "@/components/ui";
+import { isPermawebUrl } from "@/lib/arweave/gateways";
 import { safeHttpUrl } from "@/lib/url";
 import type { SubmitEvidenceInput } from "@/lib/purchase";
 
@@ -34,16 +35,18 @@ export function SubmitEvidenceModal({
 
   const working = busy || reading;
   // Pasted evidence URIs are written verbatim on-chain and later rendered as a
-  // link, so only an http(s) URL may be submitted (blocks `javascript:`/`data:`
-  // at the write boundary; the render side gates again as defence-in-depth).
+  // link. Court evidence is Arweave-only (permanent + immutable), so only a safe
+  // http(s) Arweave URL may be submitted — this blocks `javascript:`/`data:` AND
+  // non-Arweave hosts at the write boundary; the render side gates again.
   const safeUri = safeHttpUrl(uri);
-  const canSubmit = uriMode ? safeUri !== undefined : statement.trim().length > 0 && file !== null;
+  const arweaveUri = safeUri && isPermawebUrl(safeUri) ? safeUri : undefined;
+  const canSubmit = uriMode ? arweaveUri !== undefined : statement.trim().length > 0 && file !== null;
 
   async function submit() {
     if (working || !canSubmit) return;
     if (uriMode) {
-      if (!safeUri) return;
-      onSubmit({ kind: "uri", evidenceURI: safeUri });
+      if (!arweaveUri) return;
+      onSubmit({ kind: "uri", evidenceURI: arweaveUri });
       return;
     }
     if (!file) return;
@@ -120,8 +123,10 @@ export function SubmitEvidenceModal({
                 placeholder="https://arweave.net/…"
               />
             </label>
-            {uri.trim().length > 0 && !safeUri && (
-              <p class="text-error text-sm mt-1 m-0">Enter an http(s) link.</p>
+            {uri.trim().length > 0 && !arweaveUri && (
+              <p class="text-error text-sm mt-1 m-0">
+                Enter an Arweave link — arweave.net or turbo-gateway.com.
+              </p>
             )}
             <button
               type="button"

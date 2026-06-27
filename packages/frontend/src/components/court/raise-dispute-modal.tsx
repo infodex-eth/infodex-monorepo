@@ -8,6 +8,8 @@ import { useState } from "preact/hooks";
 import { formatEther } from "viem";
 
 import { BusyButton, Tooltip } from "@/components/ui";
+import { isPermawebUrl } from "@/lib/arweave/gateways";
+import { safeHttpUrl } from "@/lib/url";
 import type { SubmitEvidenceInput } from "@/lib/purchase";
 
 export interface RaiseDisputeModalProps {
@@ -42,12 +44,20 @@ export function RaiseDisputeModal({
   const [reading, setReading] = useState(false);
 
   const working = busy || reading;
-  const canSubmit = uriMode ? uri.trim().length > 0 : statement.trim().length > 0 && file !== null;
+  // Pasted evidence is Arweave-only (court evidence must be permanent + immutable,
+  // and the URI is rendered as a clickable link): only a safe http(s) Arweave URL
+  // may be submitted. This closes a pre-existing hole where the paste track
+  // validated nothing — a `javascript:`/arbitrary URI could be written on-chain.
+  // The render side + `use-dispute-flow` gate again as defence-in-depth.
+  const safeUri = safeHttpUrl(uri);
+  const arweaveUri = safeUri && isPermawebUrl(safeUri) ? safeUri : undefined;
+  const canSubmit = uriMode ? arweaveUri !== undefined : statement.trim().length > 0 && file !== null;
 
   async function confirm() {
     if (working || !canSubmit) return;
     if (uriMode) {
-      onConfirm({ kind: "uri", evidenceURI: uri.trim() });
+      if (!arweaveUri) return;
+      onConfirm({ kind: "uri", evidenceURI: arweaveUri });
       return;
     }
     if (!file) return;
@@ -156,6 +166,11 @@ export function RaiseDisputeModal({
                   placeholder="https://arweave.net/…"
                 />
               </label>
+              {uri.trim().length > 0 && !arweaveUri && (
+                <p class="text-error text-sm mt-1 m-0">
+                  Enter an Arweave link — arweave.net or turbo-gateway.com.
+                </p>
+              )}
               <button
                 type="button"
                 class="btn btn-link text-info px-0 mt-1"

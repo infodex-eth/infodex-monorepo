@@ -99,7 +99,7 @@ export function DisputeRowActions({
 
   return (
     <div class="flex flex-col gap-2">
-      {court.disputeId !== null && <CourtProgress court={court} now={now} />}
+      {court.disputeId !== null && <CourtProgress court={court} now={now} refreshNonce={refreshNonce} />}
 
       {outcome && (
         <>

@@ -14,6 +14,9 @@
 // inputs produce byte-identical bytes — which is what M15 cross-device
 // recovery and M8's `manifestId` determinism both lean on.
 
+import { isPermawebUrl } from "@/lib/arweave/gateways";
+import { safeHttpUrl } from "@/lib/url";
+
 export const META_EVIDENCE_FILENAME = "metaEvidence.json";
 export const PRIVATE_ENC_FILENAME = "private.enc";
 export const PUBLIC_MD_FILENAME = "public.md";
@@ -123,11 +126,12 @@ export function metaEvidenceToBytes(me: MetaEvidence): Uint8Array {
  *  attached artifact. B3's buyer dispute flow builds it. */
 export interface Evidence {
   /** Short label shown in the evidence list. */
-  readonly name: string;
+  readonly name?: string;
   /** Free-text statement the submitter wants the jurors to weigh. */
-  readonly description: string;
-  /** URI to the attached artifact (an `https://arweave.net/<id>` upload). */
-  readonly fileURI: string;
+  readonly description?: string;
+  /** URI to the attached artifact. Always a safe Arweave permaweb http(s) URL
+   *  post-`parseEvidence` (or `undefined`). */
+  readonly fileURI?: string;
 }
 
 export interface BuildEvidenceArgs {
@@ -150,4 +154,42 @@ export function buildEvidence(args: BuildEvidenceArgs): Evidence {
  *  ANS-104 evidence data item is built from. */
 export function evidenceToBytes(e: Evidence): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(e));
+}
+
+/** Lengths beyond which untrusted evidence text is truncated (mirrors the caps
+ *  in `lib/profile/manifest.ts`). */
+const EVIDENCE_MAX = {
+  name: 120,
+  description: 4000,
+} as const;
+
+function cappedString(v: unknown, max: number): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  return s ? s.slice(0, max) : undefined;
+}
+
+/** Accept an evidence `fileURI` only if it is a safe http(s) URL AND an Arweave
+ *  permaweb URL — mirrors `manifest.ts`'s `safePermawebUrl`. Court evidence must
+ *  be permanent + immutable and the link is rendered for jurors/parties to click,
+ *  so a non-Arweave host or a `javascript:`/`data:` URI is dropped to `undefined`. */
+function safeEvidenceFileUri(u: unknown): string | undefined {
+  const s = safeHttpUrl(u);
+  return s && isPermawebUrl(s) ? s : undefined;
+}
+
+/** Sanitise an UNTRUSTED evidence object — JSON fetched from an
+ *  attacker-controlled `evidenceURI` — into a safe `Evidence`. Mirrors
+ *  `parseProfileManifest`: caps `name`/`description`, drops a non-permaweb
+ *  `fileURI`, and never throws (a `null`/garbage input yields an empty-but-valid
+ *  object). The render site (`court-progress.tsx`) guards each field, so all
+ *  three are optional. The write path (`buildEvidence`) is unchanged — it still
+ *  emits all three keys in stable order, preserving byte-stability. */
+export function parseEvidence(raw: unknown): Evidence {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    name: cappedString(o.name, EVIDENCE_MAX.name),
+    description: cappedString(o.description, EVIDENCE_MAX.description),
+    fileURI: safeEvidenceFileUri(o.fileURI),
+  };
 }
