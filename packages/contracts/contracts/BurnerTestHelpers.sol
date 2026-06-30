@@ -53,3 +53,49 @@ contract ReentrancyAttacker {
         proxy.executeBatch(inner);
     }
 }
+
+/// @notice M26.0 (C1): a NON-canonical "burner proxy" used by `test/Burner.ts`
+///         to exercise the unauthenticated-`_resolveWallet` impersonation hole.
+///         It mimics `BurnerProxy.burner()` by returning an arbitrary,
+///         constructor-set EOA (a victim publisher's / juror's burner read off
+///         the public `BurnerRegistered` logs), but it is a plain contract
+///         deployed at its OWN address — never the canonical CREATE2 address
+///         `BurnerProxyFactory.predictProxyAddress(burnerEOA)`. `forward` lets
+///         the attacker originate a call to the gate / court so the callee sees
+///         `msg.sender == this` while `burner()` reports the victim's EOA.
+///         Pre-fix this drains the victim's listing stake (`delistListing`) or
+///         seizes a juror's ballot (`castVote`); post-fix both callees
+///         authenticate the caller and revert `NotCanonicalProxy`.
+contract ImpersonatorProxy {
+    /// @notice The victim/juror burner EOA this proxy falsely claims to own.
+    address public immutable burnerEOA;
+
+    constructor(address _burnerEOA) {
+        burnerEOA = _burnerEOA;
+    }
+
+    /// @notice Mirrors `BurnerProxy.burner()` — the self-reported burner that
+    ///         `_resolveWallet` (pre-fix) trusts without authenticating the
+    ///         caller as the canonical proxy.
+    function burner() external view returns (address) {
+        return burnerEOA;
+    }
+
+    /// @notice Forward an arbitrary call (e.g. `gate.delistListing` /
+    ///         `court.castVote`) so the callee sees `msg.sender == this`.
+    ///         Bubbles the inner revert data unchanged so a callee custom error
+    ///         (`NotCanonicalProxy`) stays inspectable by the test.
+    function forward(address target, bytes calldata data) external payable returns (bytes memory) {
+        (bool ok, bytes memory ret) = target.call{value: msg.value}(data);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
+        return ret;
+    }
+
+    /// @notice Accept the drained stake refund — `delistListing` refunds
+    ///         `stakedWei` to `msg.sender` (the impersonator, pre-fix).
+    receive() external payable {}
+}

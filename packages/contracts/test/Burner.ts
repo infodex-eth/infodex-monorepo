@@ -7,13 +7,35 @@ import {
   BurnerRegistry__factory,
   EthRejector,
   EthRejector__factory,
+  FHEListingsGate,
+  ImpersonatorProxy,
+  ImpersonatorProxy__factory,
+  JurorCourt,
+  JurorCourt__factory,
   ReentrancyAttacker,
   ReentrancyAttacker__factory,
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
-import { ethers } from "hardhat";
-import { signRegisterBurner } from "./helpers";
+import { ethers, fhevm } from "hardhat";
+import {
+  CourtVoters,
+  CreateListingArgs,
+  TEST_IV,
+  TEST_MANIFEST_ID,
+  TEST_WINDOWS,
+  castVoteViaProxy,
+  createListingViaProxy,
+  deployBurnerStack,
+  deployGateFactory,
+  deployMockAggregator,
+  gateCtorArgs,
+  setupBurnerProxy,
+  setupCourtVoters,
+  signRegisterBurner,
+  wireBurnerProxyFactory,
+  wireBurnerRegistry,
+} from "./helpers";
 
 // Signer assignments deliberately use indices well above the range consumed
 // by the other suites in this directory (`FHEListingsGate.ts`,
@@ -82,9 +104,7 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
   describe("BurnerRegistry.fundAndRegister (sig-gated)", () => {
     it("Should register the burner on first call and emit BurnerRegistered", async () => {
       const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
-      await expect(
-        registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig),
-      )
+      await expect(registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig))
         .to.emit(registry, "BurnerRegistered")
         .withArgs(signers.burner.address, signers.alice.address);
 
@@ -152,9 +172,7 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
       const balanceBefore = await ethers.provider.getBalance(signers.burner.address);
 
       const sig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
-      await registry
-        .connect(signers.alice)
-        .fundAndRegister(signers.burner.address, sig, { value });
+      await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sig, { value });
 
       const balanceAfter = await ethers.provider.getBalance(signers.burner.address);
       // Delta-only check — `signers.burner` does not pay gas in this tx
@@ -228,11 +246,7 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
       //      victim's burner key.
       // The attacker CAN register an unrelated burner address they DO
       // control, but that doesn't impact the victim.
-      const victimSig = await signRegisterBurner(
-        signers.burner,
-        registry,
-        signers.alice.address,
-      );
+      const victimSig = await signRegisterBurner(signers.burner, registry, signers.alice.address);
 
       // Scenario 1: attacker copies sig verbatim.
       await expect(
@@ -294,11 +308,7 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
     });
 
     it("Should structurally prevent cross-wallet re-registration after revoke without the burner key", async () => {
-      const sigAlice = await signRegisterBurner(
-        signers.burner,
-        registry,
-        signers.alice.address,
-      );
+      const sigAlice = await signRegisterBurner(signers.burner, registry, signers.alice.address);
       await registry.connect(signers.alice).fundAndRegister(signers.burner.address, sigAlice);
       await registry.connect(signers.alice).revokeBurner(signers.burner.address);
 
@@ -354,10 +364,7 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
       const code = await ethers.provider.getCode(predictedForBurner);
       expect(code).to.not.eq("0x");
 
-      const proxy = (await ethers.getContractAt(
-        "BurnerProxy",
-        predictedForBurner,
-      )) as BurnerProxy;
+      const proxy = (await ethers.getContractAt("BurnerProxy", predictedForBurner)) as BurnerProxy;
       // Critical: even though `attacker` deployed it, the `burner` slot points
       // at the canonical burner EOA, so only the canonical burner can use it.
       expect(await proxy.burner()).to.eq(signers.burner.address);
@@ -379,21 +386,19 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
     beforeEach(async () => {
       await factory.connect(signers.alice).deployProxy(signers.burner.address);
       proxyAddr = await factory.predictProxyAddress(signers.burner.address);
-      proxy = (await ethers.getContractAt(
-        "BurnerProxy",
-        proxyAddr,
-        signers.burner,
-      )) as BurnerProxy;
+      proxy = (await ethers.getContractAt("BurnerProxy", proxyAddr, signers.burner)) as BurnerProxy;
     });
 
     it("Should revert with NotBurner when called by anyone other than the burner", async () => {
-      await expect(
-        proxy.connect(signers.alice).executeBatch([]),
-      ).to.be.revertedWithCustomError(proxy, "NotBurner");
+      await expect(proxy.connect(signers.alice).executeBatch([])).to.be.revertedWithCustomError(
+        proxy,
+        "NotBurner",
+      );
 
-      await expect(
-        proxy.connect(signers.attacker).executeBatch([]),
-      ).to.be.revertedWithCustomError(proxy, "NotBurner");
+      await expect(proxy.connect(signers.attacker).executeBatch([])).to.be.revertedWithCustomError(
+        proxy,
+        "NotBurner",
+      );
     });
 
     it("Should execute a batch of value transfers from the burner", async () => {
@@ -433,10 +438,11 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
       // sub-call. The proxy's assembly `revert(add(ret, 32), mload(ret))` must
       // forward those bytes unchanged so the wallet sees the inner reason.
       await expect(
-        proxy.connect(signers.burner).executeBatch(
-          [{ to: rejectorAddr, value: ethers.parseEther("0.1"), data: "0x" }],
-          { value: ethers.parseEther("0.1") },
-        ),
+        proxy
+          .connect(signers.burner)
+          .executeBatch([{ to: rejectorAddr, value: ethers.parseEther("0.1"), data: "0x" }], {
+            value: ethers.parseEther("0.1"),
+          }),
       ).to.be.revertedWithCustomError(rejector, "RejectsEth");
     });
 
@@ -484,10 +490,7 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
       const otherBurner = signers.attacker;
       await factory.connect(signers.alice).deployProxy(otherBurner.address);
       const otherProxyAddr = await factory.predictProxyAddress(otherBurner.address);
-      const otherProxy = (await ethers.getContractAt(
-        "BurnerProxy",
-        otherProxyAddr,
-      )) as BurnerProxy;
+      const otherProxy = (await ethers.getContractAt("BurnerProxy", otherProxyAddr)) as BurnerProxy;
 
       const callData = otherProxy.interface.encodeFunctionData("executeBatch", [[]]);
 
@@ -546,6 +549,226 @@ describe("Burner contracts (Registry + Proxy + Factory)", () => {
       expect((await ethers.provider.getBalance(signers.sink.address)) - sinkBefore).to.eq(payload);
       // factoryAddr is asserted not to receive ETH along the path.
       expect(await ethers.provider.getBalance(factoryAddr)).to.eq(0n);
+    });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// M26.0 (C1) — canonical-proxy authentication for `_resolveWallet`.
+//
+// `FHEListingsGate._resolveWallet` and `JurorCourt._resolveWallet` read the
+// self-reported `BurnerProxy(msg.sender).burner()` and trust it. Without
+// authenticating that `msg.sender` is the CANONICAL proxy for that burner
+// (`BurnerProxyFactory.predictProxyAddress(burnerEOA)`), any contract that
+// returns a victim's / juror's burner EOA impersonates that wallet — draining
+// listing stake via `delistListing` (Exploit A) or seizing the 2-of-3 court
+// quorum via `castVote` (Exploit B). These negatives stand up the full
+// gate+court+burner stack on dedicated signer indices (20..26) and assert the
+// post-fix `NotCanonicalProxy` revert on both paths; a control proves the
+// canonical proxy still resolves. (Pre-fix, the impersonator drained the stake
+// / cast the juror's ballot — the red state, captured in the M26.0 commit.)
+// ─────────────────────────────────────────────────────────────────────────
+describe("FHEListingsGate / JurorCourt — C1 canonical-proxy auth (M26.0)", () => {
+  // ETH/USD + court-cost math, mirrored from the integration suites so the
+  // victim listing carries a meaningful, asserted stake.
+  const ETH_PRICE_IN_USD_8_DECIMALS = 2000_00000000n;
+  const WEI_PER_CENT = (1n * 10n ** 24n) / ETH_PRICE_IN_USD_8_DECIMALS;
+  const BASE_COURT_COST_WEI = 25n * 10n ** 14n; // 0.0025 ether
+  const PRICE_CENTS = 100_00n; // $100
+  const courtCostWei = BASE_COURT_COST_WEI + ((PRICE_CENTS * 3n) / 100n) * WEI_PER_CENT;
+  const deterrenceWei = ((PRICE_CENTS * 10n) / 100n) * WEI_PER_CENT;
+  const STAKE = courtCostWei + deterrenceWei;
+  const COURT_TIER_SMALL = 0; // CourtTier.Small — the only v1-supported tier
+
+  let c1: {
+    deployer: HardhatEthersSigner; // OG (gate) + admin (court)
+    victim: HardhatEthersSigner; // publisher whose stake is the target
+    victimBurner: HardhatEthersSigner;
+    ai1: HardhatEthersSigner;
+    ai1Burner: HardhatEthersSigner;
+    ai2: HardhatEthersSigner;
+    ai2Burner: HardhatEthersSigner;
+    adminBurner: HardhatEthersSigner;
+  };
+
+  let gate: FHEListingsGate;
+  let gateAddr: string;
+  let court: JurorCourt;
+  let courtAddr: string;
+  let c1Registry: BurnerRegistry;
+  let c1Factory: BurnerProxyFactory;
+  let voters: CourtVoters;
+  let victimProxy: BurnerProxy;
+  let victimProxyAddr: string;
+
+  before(async () => {
+    const s = await ethers.getSigners();
+    // Dedicated indices 20..26 — Burner.ts runs first (alphabetical), so these
+    // never collide with the integration suites (0..19). `count` bumped to 28.
+    c1 = {
+      deployer: s[0],
+      victim: s[20],
+      victimBurner: s[21],
+      ai1: s[22],
+      ai1Burner: s[23],
+      ai2: s[24],
+      ai2Burner: s[25],
+      adminBurner: s[26],
+    };
+  });
+
+  beforeEach(async () => {
+    const gateFactory = await deployGateFactory(c1.deployer);
+    const priceFeed = await deployMockAggregator(c1.deployer);
+    gate = (await gateFactory.deploy(
+      ...gateCtorArgs(await priceFeed.getAddress()),
+    )) as FHEListingsGate;
+    gateAddr = await gate.getAddress();
+
+    const courtFactory = (await ethers.getContractFactory(
+      "JurorCourt",
+      c1.deployer,
+    )) as JurorCourt__factory;
+    court = (await courtFactory.deploy(TEST_WINDOWS.voteWindow)) as JurorCourt;
+    courtAddr = await court.getAddress();
+    await gate.connect(c1.deployer).setArbitrator(courtAddr);
+
+    ({ registry: c1Registry, factory: c1Factory } = await deployBurnerStack(c1.deployer));
+    await wireBurnerRegistry(c1.deployer, c1Registry, gate, court);
+    await wireBurnerProxyFactory(c1.deployer, c1Factory, gate, court);
+
+    // admin == deployer; stand up the three v1 juror proxies + wire AI voters.
+    voters = await setupCourtVoters(
+      c1Registry,
+      c1Factory,
+      court,
+      c1.deployer,
+      c1.adminBurner,
+      c1.ai1,
+      c1.ai1Burner,
+      c1.ai2,
+      c1.ai2Burner,
+    );
+
+    // The victim's canonical burner proxy.
+    ({ proxy: victimProxy, proxyAddr: victimProxyAddr } = await setupBurnerProxy(
+      c1Registry,
+      c1Factory,
+      c1.victim,
+      c1.victimBurner,
+    ));
+  });
+
+  /// Build a `createListing` args tuple encrypted against `victimProxyAddr`
+  /// (the `msg.sender` of `createListing` when routed through the proxy).
+  async function makeVictimArgs(): Promise<CreateListingArgs> {
+    const enc = await fhevm
+      .createEncryptedInput(gateAddr, victimProxyAddr)
+      .add128(0xabcn)
+      .encrypt();
+    return [
+      ethers.encodeBytes32String("VictimItem"),
+      PRICE_CENTS,
+      2, // NumCopiesCategory.Infinite
+      0, // ReleaseStrategy.SoftFinality
+      0n, // numCopies (0 for Infinite)
+      enc.handles[0] as unknown as string,
+      enc.inputProof as unknown as string,
+      TEST_IV,
+      TEST_MANIFEST_ID,
+      "ipfs://victim",
+    ];
+  }
+
+  describe("Exploit A — gate.delistListing stake theft", () => {
+    beforeEach(async () => {
+      // Victim creates + stakes listing 0 through their CANONICAL proxy. (That
+      // this succeeds post-fix proves the canonical create path still resolves.)
+      await createListingViaProxy(gate, victimProxy, c1.victimBurner, await makeVictimArgs(), {
+        value: STAKE,
+      });
+      const listing = await gate.listings(0);
+      expect(listing.publisher).to.eq(c1.victim.address);
+      expect(listing.stakedWei).to.eq(STAKE);
+    });
+
+    it("control: the canonical victim proxy delists and reclaims its own stake", async () => {
+      const before = await ethers.provider.getBalance(victimProxyAddr);
+      const delistData = gate.interface.encodeFunctionData("delistListing", [0n]);
+      await victimProxy
+        .connect(c1.victimBurner)
+        .executeBatch([{ to: gateAddr, value: 0n, data: delistData }]);
+      // Refund routes to the proxy (the documented relist-funding exception).
+      expect((await ethers.provider.getBalance(victimProxyAddr)) - before).to.eq(STAKE);
+      expect((await gate.listings(0)).stakedWei).to.eq(0n);
+    });
+
+    it("a non-canonical ImpersonatorProxy reverts NotCanonicalProxy (pre-fix it drained the victim's stake)", async () => {
+      const impFactory = (await ethers.getContractFactory(
+        "ImpersonatorProxy",
+        c1.deployer,
+      )) as ImpersonatorProxy__factory;
+      const imp = (await impFactory.deploy(c1.victimBurner.address)) as ImpersonatorProxy;
+      const impAddr = await imp.getAddress();
+
+      // It spoofs the victim's burner but is NOT the canonical proxy for it —
+      // its own deploy address ≠ predictProxyAddress(victimBurner).
+      expect(await imp.burner()).to.eq(c1.victimBurner.address);
+      expect(impAddr).to.not.eq(await c1Factory.predictProxyAddress(c1.victimBurner.address));
+
+      const delistData = gate.interface.encodeFunctionData("delistListing", [0n]);
+      await expect(
+        imp.connect(c1.deployer).forward(gateAddr, delistData),
+      ).to.be.revertedWithCustomError(gate, "NotCanonicalProxy");
+
+      // Victim's stake is untouched; nothing leaked to the impersonator.
+      expect((await gate.listings(0)).stakedWei).to.eq(STAKE);
+      expect(await ethers.provider.getBalance(impAddr)).to.eq(0n);
+    });
+  });
+
+  describe("Exploit B — court.castVote quorum seizure", () => {
+    beforeEach(async () => {
+      // Open dispute 0 directly on the court (createDispute is unauthenticated
+      // until M26.1 — orthogonal to this fix). Small tier, 2 choices.
+      const extraData = ethers.AbiCoder.defaultAbiCoder().encode(
+        ["uint256", "uint8"],
+        [courtCostWei, COURT_TIER_SMALL],
+      );
+      await court.connect(c1.deployer).createDispute(2n, extraData);
+    });
+
+    it("control: a canonical juror proxy casts a ballot", async () => {
+      await castVoteViaProxy(court, courtAddr, voters.ai1, 0n, 1n);
+      expect(await court.hasVoted(0n, 0, voters.ai1.wallet)).to.eq(true);
+    });
+
+    it("a non-canonical ImpersonatorProxy reverts NotCanonicalProxy (pre-fix it cast a juror's ballot)", async () => {
+      const impFactory = (await ethers.getContractFactory(
+        "ImpersonatorProxy",
+        c1.deployer,
+      )) as ImpersonatorProxy__factory;
+      // Spoof juror ai1's burner EOA → _resolveWallet would return ai1's wallet.
+      const imp = (await impFactory.deploy(c1.ai1Burner.address)) as ImpersonatorProxy;
+      const impAddr = await imp.getAddress();
+      expect(impAddr).to.not.eq(await c1Factory.predictProxyAddress(c1.ai1Burner.address));
+
+      // A real encrypted ballot bound to the impersonator (the castVote
+      // msg.sender). Post-fix `_resolveWallet` reverts before the FHE input is
+      // verified, but the calldata must still be well-formed.
+      const enc = await fhevm.createEncryptedInput(courtAddr, impAddr).add128(2n).encrypt();
+      const castData = court.interface.encodeFunctionData("castVote", [
+        0n,
+        enc.handles[0] as unknown as string,
+        enc.inputProof as unknown as string,
+      ]);
+
+      await expect(
+        imp.connect(c1.deployer).forward(courtAddr, castData),
+      ).to.be.revertedWithCustomError(court, "NotCanonicalProxy");
+
+      // The spoofed juror never voted.
+      expect(await court.hasVoted(0n, 0, c1.ai1.address)).to.eq(false);
     });
   });
 });

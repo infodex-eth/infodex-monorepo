@@ -247,6 +247,24 @@ export async function wireBurnerRegistry(
   await jurorCourt.connect(deployer).setBurnerRegistry(registryAddr);
 }
 
+/// M26.0 (C1): wire the same `BurnerProxyFactory` into both gate contracts
+/// (mirrors `wireBurnerRegistry` and the `deploy.ts` linkage). `_resolveWallet`
+/// reverts `NotCanonicalProxy` unless the factory is wired, so suites that route
+/// `createListing` / `castVote` / `delistListing` through a proxy must call this
+/// alongside `wireBurnerRegistry`. The deployer must be the OG (gate) / admin
+/// (court); `setBurnerProxyFactory` is one-shot, so this is only safe on freshly
+/// deployed gate contracts.
+export async function wireBurnerProxyFactory(
+  deployer: HardhatEthersSigner,
+  factory: BurnerProxyFactory,
+  listingsGate: FHEListingsGate,
+  jurorCourt: JurorCourt,
+): Promise<void> {
+  const factoryAddr = await factory.getAddress();
+  await listingsGate.connect(deployer).setBurnerProxyFactory(factoryAddr);
+  await jurorCourt.connect(deployer).setBurnerProxyFactory(factoryAddr);
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // M16.0 — trustless court finalization helpers.
 //

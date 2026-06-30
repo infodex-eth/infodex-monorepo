@@ -24,6 +24,7 @@ import {
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
+  wireBurnerProxyFactory,
   wireBurnerRegistry,
 } from "./helpers";
 import { fhevm } from "hardhat";
@@ -139,6 +140,7 @@ describe("JurorCourt & Escrow Integration (Economics & Slashing) — SR1 per-lis
     } = await deploy(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    await wireBurnerProxyFactory(signers.deployer, factory, contract, courtContract);
     // M16.0: wire the v1 fast-lane AI voters + stand up the three juror burner
     // proxies so disputes finalize via the real encrypted-ballot + public-
     // decryption path (admin is the deployer).

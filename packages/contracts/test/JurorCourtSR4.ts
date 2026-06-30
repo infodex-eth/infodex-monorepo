@@ -23,6 +23,7 @@ import {
   gateCtorArgs,
   ruleViaCourt,
   setupBurnerProxy,
+  wireBurnerProxyFactory,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -175,6 +176,7 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
     courtAddress = await courtContract.getAddress();
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    await wireBurnerProxyFactory(signers.deployer, factory, contract, courtContract);
     ({ proxy: aliceProxy, proxyAddr: aliceProxyAddr } = await setupBurnerProxy(
       registry,
       factory,

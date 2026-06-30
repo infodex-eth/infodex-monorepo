@@ -25,6 +25,7 @@ import {
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
+  wireBurnerProxyFactory,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -276,6 +277,7 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     } = await deployGate(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    await wireBurnerProxyFactory(signers.deployer, factory, contract, courtContract);
     voters = await setupCourtVoters(
       registry,
       factory,

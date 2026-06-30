@@ -31,6 +31,7 @@ import {
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
+  wireBurnerProxyFactory,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -182,6 +183,7 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     } = await deploy(signers.deployer));
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    await wireBurnerProxyFactory(signers.deployer, factory, contract, courtContract);
     // M16.0: wire the v1 fast-lane AI voters + stand up the three juror burner
     // proxies so disputes finalize via the real encrypted-ballot + public-
     // decryption path (admin is the deployer).

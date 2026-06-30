@@ -26,6 +26,7 @@ import {
   ruleViaCourt,
   setupBurnerProxy,
   setupCourtVoters,
+  wireBurnerProxyFactory,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -175,6 +176,7 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
     courtAddress = await courtContract.getAddress();
     ({ registry, factory } = await deployBurnerStack(signers.deployer));
     await wireBurnerRegistry(signers.deployer, registry, contract, courtContract);
+    await wireBurnerProxyFactory(signers.deployer, factory, contract, courtContract);
     // M16.0: wire AI voters + stand up the three juror burner proxies so
     // disputes finalize via the real encrypted-ballot + public-decryption path.
     voters = await setupCourtVoters(
