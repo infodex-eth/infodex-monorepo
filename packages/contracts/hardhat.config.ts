@@ -76,7 +76,12 @@ const config: HardhatUserConfig = {
         // proxies for the three v1 jurors in addition to the publisher/buyer
         // burners, so a few suites need signer slots past 19. Bumping the
         // count only exposes new high indices; addresses 0..19 are unchanged.
-        count: 25,
+        // M26.0 (C1): 28 — the canonical-proxy impersonation suite in
+        // `test/Burner.ts` stands up its own gate+court+voters+victim stack on
+        // dedicated indices 20..26 (Burner.ts runs first, so these never
+        // collide with the integration suites' 0..19). Same invariant: only new
+        // high indices are added; 0..24 are unchanged.
+        count: 28,
       },
       chainId: 31337,
     },
@@ -116,22 +121,29 @@ const config: HardhatUserConfig = {
       },
       // Disable the optimizer when debugging
       // https://hardhat.org/hardhat-network/#solidity-optimizer-support
-      // M22.2c: restored to 800 (the M22.2b stopgap had lowered 800 -> 200 to
-      // claw back ~400B after the EIP-170 breach). EscrowLib + DoublyLinkedListingsLib
-      // are now external (delegatecall-linked) libraries instead of inlined
-      // `internal` code, which lifts ~1.3KB out of FHEListingsGate's deployed
-      // bytecode AT runs=800 (the inlined footprint the optimizer unrolls grows
-      // with runs, so externalizing saves more here than at runs=200). Net:
-      // FHEListingsGate 24586 -> 23309 bytes at runs=800 (~1267B headroom under
-      // the 24576 limit) WITH the runtime-gas of runs=800 recovered. The
-      // `contractSizer.strict` tripwire above now fails the build if any
-      // contract crosses 24576, so a future regression surfaces at compile time
-      // (not at deploy). If the M22.3/M22.4 additions erode the headroom, the
-      // in-reserve lever is extracting the dispute-settlement math into a third
-      // external library (see milestone-feedback/M22.2c.md).
+      // History: M22.2b lowered 800 -> 200 to claw back ~400B after an EIP-170
+      // breach; M22.2c externalized EscrowLib + DoublyLinkedListingsLib
+      // (delegatecall-linked) and restored 800 (FHEListingsGate 24586 -> 23309
+      // bytes, ~1267B headroom). The M22.3/M22.4 additions then eroded that to
+      // ~162B (gate 24414 bytes at runs=800).
+      //
+      // M26.0 (C1): the canonical-proxy auth fix (`burnerProxyFactory` slot +
+      // one-shot setter + the `_resolveWallet` `predictProxyAddress` gate in
+      // BOTH contracts) adds ~353B to the gate, crossing the EIP-170 wall at
+      // runs=800 (24766 bytes, 190B over). Lowered 800 -> 400, the MEASURED size
+      // sweet spot for the gate under viaIR: 24523 bytes (53B headroom). NB the
+      // relationship is NON-monotonic — runs=200 is WORSE (24568 bytes) than 400
+      // for this contract. Runtime-gas impact is negligible for the Sepolia
+      // testnet launch, and this is reversible before the single M26.2 redeploy.
+      // Headroom is now thin: the durable in-reserve lever (extract the
+      // dispute-settlement math into a third external library, per
+      // milestone-feedback/M22.2c.md) is what M26.0b (C2) / M26.1 should reach
+      // for if their gate additions erode the remaining ~53B. The
+      // `contractSizer.strict` tripwire above fails the build the moment any
+      // contract crosses 24576, so the wall is hit at compile time, not deploy.
       optimizer: {
         enabled: true,
-        runs: 800,
+        runs: 400,
       },
       evmVersion: "cancun",
     },

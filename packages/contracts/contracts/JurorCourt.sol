@@ -7,6 +7,7 @@ import {FHE, euint128, externalEuint128} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {BurnerProxy} from "./BurnerProxy.sol";
+import {BurnerProxyFactory} from "./BurnerProxyFactory.sol";
 import {BurnerRegistry} from "./BurnerRegistry.sol";
 
 contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient {
@@ -102,6 +103,17 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         stake) replaces this gate as §5 outstanding work (M19+).
     BurnerRegistry public burnerRegistry;
 
+    /// @notice M26.0 (C1): canonical-proxy authenticator for `_resolveWallet`.
+    ///         Without it, any contract returning a juror's burner EOA could
+    ///         impersonate that juror and cast their ballot — a full takeover of
+    ///         the 2-of-3 fast-lane quorum. `predictProxyAddress(burnerEOA)` is
+    ///         the deterministic CREATE2 address the canonical `BurnerProxy`
+    ///         must live at; gating `msg.sender` against it rejects any
+    ///         non-canonical caller. Wired one-shot by `setBurnerProxyFactory`
+    ///         (admin-gated, mirroring `setBurnerRegistry`), appended at the END
+    ///         of storage to preserve the existing layout.
+    BurnerProxyFactory public burnerProxyFactory;
+
     // --- Errors ---
     error InsufficientFee();
     error OnlyAdmin();
@@ -131,6 +143,20 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         non-upgradeable anchor that protects the FHE ACL recipient
     ///         from a compromised admin key.
     error RegistryAlreadySet();
+    /// @notice M26.0 (C1): reverted by `setBurnerProxyFactory` once the factory
+    ///         pointer is wired. One-shot for the same reason as
+    ///         `RegistryAlreadySet` — the factory is the `_resolveWallet` auth
+    ///         anchor; a hot swap would re-point the canonical-proxy gate.
+    error FactoryAlreadySet();
+    /// @notice M26.0 (C1): reverted by `setBurnerProxyFactory` on a zero
+    ///         address — the factory is mandatory for the canonical-proxy gate.
+    error InvalidBurnerProxyFactory();
+    /// @notice M26.0 (C1): reverted by `_resolveWallet` when `msg.sender` is not
+    ///         the canonical `BurnerProxy` for the burner it self-reports
+    ///         (`msg.sender != burnerProxyFactory.predictProxyAddress(burner())`).
+    ///         Closes the juror-impersonation hole — any contract could
+    ///         otherwise return a juror's burner EOA and seize the 2-of-3 quorum.
+    error NotCanonicalProxy();
     /// @notice Reverted by `arbitrationCost` / `createDispute` when extraData
     ///         carries a `CourtTier` other than `Small`. v1 only routes the
     ///         fast-lane; `Medium` / `Large` unlock with the juror pool in
@@ -197,6 +223,20 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         if (address(burnerRegistry) != address(0)) revert RegistryAlreadySet();
         if (_registry == address(0)) revert InvalidBurnerRegistry();
         burnerRegistry = BurnerRegistry(_registry);
+    }
+
+    /// @notice M26.0 (C1): wire the `BurnerProxyFactory` that `_resolveWallet`
+    ///         uses to authenticate the calling proxy as canonical. Admin-gated
+    ///         and ONE-SHOT — subsequent calls revert `FactoryAlreadySet`,
+    ///         mirroring `setBurnerRegistry`. The factory address is part of
+    ///         every proxy's CREATE2 prediction, so it is the non-upgradeable
+    ///         auth anchor; a hot swap would re-point the canonical-proxy gate.
+    /// @param  _factory The deployed `BurnerProxyFactory` singleton.
+    function setBurnerProxyFactory(address _factory) external {
+        if (msg.sender != admin) revert OnlyAdmin();
+        if (address(burnerProxyFactory) != address(0)) revert FactoryAlreadySet();
+        if (_factory == address(0)) revert InvalidBurnerProxyFactory();
+        burnerProxyFactory = BurnerProxyFactory(_factory);
     }
 
     /// @notice Wire the two automated AI oracle voters that complete the v1
@@ -318,6 +358,11 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         BurnerRegistry registry = burnerRegistry;
         if (address(registry) == address(0)) revert BurnerNotRegistered();
         address burnerEOA = BurnerProxy(payable(msg.sender)).burner();
+        // M26.0 (C1): authenticate the caller as the CANONICAL proxy for the
+        // burner it self-reports. Without this, any contract returning a
+        // juror's burner EOA seizes that juror's ballot (2-of-3 quorum takeover).
+        if (msg.sender != burnerProxyFactory.predictProxyAddress(burnerEOA))
+            revert NotCanonicalProxy();
         wallet = registry.burnerOwner(burnerEOA);
         if (wallet == address(0)) revert BurnerNotRegistered();
     }

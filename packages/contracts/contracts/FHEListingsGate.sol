@@ -12,6 +12,7 @@ import {IArbitrable} from "./IArbitrable.sol";
 import {IArbitrator} from "./IArbitrator.sol";
 import {JurorCourt} from "./JurorCourt.sol";
 import {BurnerProxy} from "./BurnerProxy.sol";
+import {BurnerProxyFactory} from "./BurnerProxyFactory.sol";
 import {BurnerRegistry} from "./BurnerRegistry.sol";
 
 interface IJurorCourt is IArbitrator {
@@ -249,6 +250,19 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         `LISTING_FLOW_ROADMAP.md`.
     BurnerRegistry public burnerRegistry;
 
+    /// @notice M26.0 (C1): canonical-proxy authenticator for `_resolveWallet`.
+    ///         `_resolveWallet` reads the self-reported `burner()` off
+    ///         `msg.sender`, so without this check ANY contract that returns a
+    ///         victim's burner EOA could impersonate that wallet and drain its
+    ///         listing stake (`delistListing`). The factory's
+    ///         `predictProxyAddress(burnerEOA)` is the deterministic CREATE2
+    ///         address the canonical `BurnerProxy` must live at; gating
+    ///         `msg.sender` against it rejects any non-canonical caller. Wired
+    ///         one-shot by `setBurnerProxyFactory` (OG-gated, mirroring
+    ///         `setBurnerRegistry`), appended at the END of storage to preserve
+    ///         the existing layout.
+    BurnerProxyFactory public burnerProxyFactory;
+
     /// @notice M25.0: live ETH/USD price source — a Chainlink `AggregatorV3`
     ///         feed (8-decimal USD per ETH), read on every `createListing`
     ///         (create-time snapshot) and `buyListing` (live price). Replaces
@@ -373,6 +387,22 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         non-upgradeable anchor that protects the FHE ACL recipient
     ///         from a compromised OG key.
     error RegistryAlreadySet();
+    /// @notice M26.0 (C1): reverted by `setBurnerProxyFactory` once the factory
+    ///         pointer is wired. One-shot for the same reason as
+    ///         `RegistryAlreadySet` — the factory is the auth anchor for
+    ///         `_resolveWallet`, so a hot swap would let a compromised OG key
+    ///         re-point the canonical-proxy check.
+    error FactoryAlreadySet();
+    /// @notice M26.0 (C1): reverted by `setBurnerProxyFactory` on a zero
+    ///         address — the factory is mandatory for the `_resolveWallet`
+    ///         canonical-proxy gate.
+    error InvalidBurnerProxyFactory();
+    /// @notice M26.0 (C1): reverted by `_resolveWallet` when `msg.sender` is not
+    ///         the canonical `BurnerProxy` for the burner it self-reports — i.e.
+    ///         `msg.sender != burnerProxyFactory.predictProxyAddress(burner())`.
+    ///         Closes the unauthenticated-impersonation hole (any contract could
+    ///         otherwise return a victim's burner EOA and drain its stake).
+    error NotCanonicalProxy();
     /// @notice M22.0 (M3): reverted when `setArbitrator` is called after the
     ///         arbitrator is already wired. `escrow.arbitrator` is snapshotted
     ///         at buy and `resolveDispute` checks against it, so swapping the
@@ -512,6 +542,20 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         if (address(burnerRegistry) != address(0)) revert RegistryAlreadySet();
         if (_registry == address(0)) revert InvalidBurnerRegistry();
         burnerRegistry = BurnerRegistry(_registry);
+    }
+
+    /// @notice M26.0 (C1): wire the `BurnerProxyFactory` that `_resolveWallet`
+    ///         uses to authenticate the calling proxy as canonical. OG-gated
+    ///         and ONE-SHOT — subsequent calls revert `FactoryAlreadySet`,
+    ///         mirroring `setBurnerRegistry`. The factory address is part of
+    ///         every proxy's CREATE2 prediction, so it is the non-upgradeable
+    ///         auth anchor; a hot swap would let a compromised OG key re-point
+    ///         the canonical-proxy gate.
+    /// @param  _factory The deployed `BurnerProxyFactory` singleton.
+    function setBurnerProxyFactory(address _factory) external isOg {
+        if (address(burnerProxyFactory) != address(0)) revert FactoryAlreadySet();
+        if (_factory == address(0)) revert InvalidBurnerProxyFactory();
+        burnerProxyFactory = BurnerProxyFactory(_factory);
     }
 
     function ogWithdraw() public isOg nonReentrant {
@@ -792,6 +836,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // and the publisher cannot proceed without a properly set-up burner
         // stack.
         address burnerEOA = BurnerProxy(payable(msg.sender)).burner();
+        // M26.0 (C1): authenticate the caller as the CANONICAL proxy for the
+        // burner it self-reports. Without this, any contract returning a
+        // victim's burner EOA impersonates that wallet and drains its stake.
+        if (msg.sender != burnerProxyFactory.predictProxyAddress(burnerEOA))
+            revert NotCanonicalProxy();
         wallet = registry.burnerOwner(burnerEOA);
         if (wallet == address(0)) revert BurnerNotRegistered();
     }

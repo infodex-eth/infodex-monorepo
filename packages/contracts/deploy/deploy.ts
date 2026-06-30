@@ -124,6 +124,32 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
     console.log(`JurorCourt already wired to BurnerRegistry.`);
   }
 
+  // M26.0 (C1): wire the BurnerProxyFactory into both gates so `_resolveWallet`
+  // can authenticate the calling proxy as canonical (it reverts NotCanonicalProxy
+  // unless `msg.sender == factory.predictProxyAddress(burner())`). The factory is
+  // already deployed by `01_burner.ts`; mirrors the registry wiring above.
+  const burnerProxyFactoryDeployment = await get("BurnerProxyFactory");
+
+  const currentGateFactory = await listingsGate.burnerProxyFactory();
+  if (currentGateFactory !== burnerProxyFactoryDeployment.address) {
+    console.log(`Wiring BurnerProxyFactory into FHEListingsGate...`);
+    const tx = await listingsGate.setBurnerProxyFactory(burnerProxyFactoryDeployment.address);
+    await tx.wait();
+    console.log(`Successfully wired!`);
+  } else {
+    console.log(`FHEListingsGate already wired to BurnerProxyFactory.`);
+  }
+
+  const currentCourtFactory = await jurorCourt.burnerProxyFactory();
+  if (currentCourtFactory !== burnerProxyFactoryDeployment.address) {
+    console.log(`Wiring BurnerProxyFactory into JurorCourt...`);
+    const tx = await jurorCourt.setBurnerProxyFactory(burnerProxyFactoryDeployment.address);
+    await tx.wait();
+    console.log(`Successfully wired!`);
+  } else {
+    console.log(`JurorCourt already wired to BurnerProxyFactory.`);
+  }
+
   // SR4: wire the two AI oracle voters that complete the v1 fast-lane voter
   // set `{admin, ai1, ai2}`. Prefer deriving each address from the voter's
   // private key (AI_ORACLE_VOTER_*_KEY — the same vars the juror bot signs
