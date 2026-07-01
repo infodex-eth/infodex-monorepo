@@ -1,12 +1,12 @@
-# InfoDEX — frontend
+# infodex — frontend
 
-The InfoDEX web app: a static SPA for a privacy-preserving information
+The infodex web app: a static SPA for a privacy-preserving information
 marketplace built on Zama's FHEVM. Sellers publish encrypted listings, buyers
 purchase into per-copy escrow, and disputes route to an on-chain arbitration
 court — with the listing content keys sealed under Fully Homomorphic Encryption
 so no operator ever holds the plaintext.
 
-Part of the [InfoDEX monorepo](../../README.md); the Hardhat contracts live in
+Part of the [infodex monorepo](../../README.md); the Hardhat contracts live in
 [`../contracts`](../contracts).
 
 ## Stack
@@ -57,7 +57,7 @@ loop for read calls only.
 
 ## License
 
-The InfoDEX frontend application is **source-available** under the **Business
+The infodex frontend application is **source-available** under the **Business
 Source License 1.1** (BUSL-1.1) — non-production use is free, a non-commercial
 production grant applies, and it converts to GPL-2.0-or-later on 2028-06-23. See
 [LICENSE](LICENSE).

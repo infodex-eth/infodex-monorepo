@@ -38,7 +38,7 @@ The single user-visible step is **wallet prompt #2: pay from your wallet to publ
 
 **First listing for this burner** (burner not yet registered):
 
-0. (Silent, offline.) Burner produces an EIP-712 signature over `RegisterBurner({wallet: walletAddress})` against the `BurnerRegistry`'s EIP-712 domain (`name: "InfoDEX-BurnerRegistry"`, `version: "1"`, `chainId`, `verifyingContract: registry`). The burner is a software key so this is free; the sig is persisted to IndexedDB so resume after a crash does not need to re-derive it.
+0. (Silent, offline.) Burner produces an EIP-712 signature over `RegisterBurner({wallet: walletAddress})` against the `BurnerRegistry`'s EIP-712 domain (`name: "infodex-BurnerRegistry"`, `version: "1"`, `chainId`, `verifyingContract: registry`). The burner is a software key so this is free; the sig is persisted to IndexedDB so resume after a crash does not need to re-derive it.
 1. Wallet calls `registry.fundAndRegister{value: deployGas + turboDeficit + stake + gasBuffer}(burnerEOA, sig)`. The registry:
    - Requires `burnerOwner[burnerEOA] == address(0)` (slot is empty or has been explicitly revoked).
    - Recovers the EIP-712 signer and requires it to equal `burnerEOA`; rejects `address(0)` recovery. This makes pre-Phase 1 mempool front-running impossible — an attacker who copies the victim's `fundAndRegister(B, sig)` call cannot bind `B` to their own wallet because `msg.sender` is part of the signed payload, and they cannot produce a fresh sig from `B` without the burner's private key.
@@ -96,7 +96,7 @@ If the device dies between the on-chain batch mining and the Turbo upload comple
 
 On every fresh wallet connection where the publisher needs a burner (or the user opts in via the connect-modal button):
 
-1. Prompt `eth_signTypedData_v4` over a fixed EIP-712 message (`{ domain: { name: "InfoDEX", version: "1", chainId }, primaryType: "Burner", message: { purpose: "Derive InfoDEX burner key" } }`). The default EIP-712 chain-binding is preserved — **one master/burner per `{wallet, chainId}` pair**, cached in memory only.
+1. Prompt `eth_signTypedData_v4` over a fixed EIP-712 message (`{ domain: { name: "infodex", version: "1", chainId }, primaryType: "Burner", message: { purpose: "Derive infodex burner key" } }`). The default EIP-712 chain-binding is preserved — **one master/burner per `{wallet, chainId}` pair**, cached in memory only.
 2. `masterKey = HKDF-SHA-256(signature, salt="infodex-master-v1", info="master", 32 bytes)`.
 3. `burnerPrivKey = HKDF(masterKey, info="burner-v1", 32 bytes)` → secp256k1 → `burnerEOA`. This single key serves two roles:
    - **Off-chain**: signs ANS-104 data items for Turbo (deterministic ECDSA via `@noble/secp256k1` + RFC 6979, so identical content → identical data-item IDs across devices).
@@ -114,7 +114,7 @@ contract BurnerRegistry is EIP712 {
     event BurnerRegistered(address indexed burner, address indexed wallet);
     event BurnerRevoked(address indexed burner, address indexed wallet);
 
-    // EIP-712 domain: name "InfoDEX-BurnerRegistry", version "1", chainId,
+    // EIP-712 domain: name "infodex-BurnerRegistry", version "1", chainId,
     //                 verifyingContract = address(this)
     // primaryType: RegisterBurner(address wallet)
 

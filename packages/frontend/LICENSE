@@ -1,6 +1,6 @@
 SCOPE NOTE (not part of the License text below)
 ================================================================================
-This Business Source License covers the InfoDEX frontend APPLICATION. Certain
+This Business Source License covers the infodex frontend APPLICATION. Certain
 reusable SDK-core modules that currently live inside this package (cryptography,
 key derivation, and contract-interaction primitives) are licensed SEPARATELY
 under the Functional Source License 1.1 (Apache-2.0 future license), whose text
@@ -18,7 +18,7 @@ License text copyright © 2017 MariaDB Corporation Ab, All Rights Reserved.
 Parameters
 
 Licensor:             infodex-eth
-Licensed Work:        InfoDEX frontend application (the contents of
+Licensed Work:        infodex frontend application (the contents of
                       packages/frontend, excluding the SDK-core files
                       enumerated in ../../LICENSING.md).
                       The Licensed Work is © 2026 infodex-eth.

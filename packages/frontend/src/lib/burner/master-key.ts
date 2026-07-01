@@ -1,4 +1,4 @@
-// Master key derivation for the InfoDEX burner.
+// Master key derivation for the infodex burner.
 //
 // One master per `{wallet, chainId}` pair. The wallet signs a fixed
 // EIP-712 typed-data document; the resulting signature is HKDF-extracted
@@ -19,7 +19,7 @@ import { hexToBytes, type Address, type Hex } from "viem";
  *  binds the master to a single chain so per-chain burners are isolated. */
 export const eip712Domain = (chainId: number) =>
   ({
-    name: "InfoDEX",
+    name: "infodex",
     version: "1",
     chainId,
   }) as const;
@@ -33,7 +33,7 @@ export const EIP712_PRIMARY_TYPE = "Burner" as const;
 
 /** EIP-712 message. Fixed so the signature is deterministic per wallet. */
 export const EIP712_MESSAGE = {
-  purpose: "Derive InfoDEX burner key",
+  purpose: "Derive infodex burner key",
 } as const;
 
 /** HKDF salt — versioned so we can rotate the derivation in future. */

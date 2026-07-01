@@ -7,7 +7,7 @@
 // signature in the publish flow remains the master-derivation EIP-712 from
 // `master-key.ts`.
 //
-// The domain mirrors the on-chain constructor `EIP712("InfoDEX-BurnerRegistry",
+// The domain mirrors the on-chain constructor `EIP712("infodex-BurnerRegistry",
 // "1")`, with `verifyingContract` bound to the registry address resolved
 // from `contracts.ts`. The M11 orchestrator persists the resulting
 // signature to IDB alongside the rest of the commit-shape values so
@@ -22,7 +22,7 @@ import type { Address, Hex } from "viem";
 import type { Burner } from "./burner-signer";
 
 /** EIP-712 domain name committed to in `BurnerRegistry`'s constructor. */
-export const REGISTER_BURNER_DOMAIN_NAME = "InfoDEX-BurnerRegistry";
+export const REGISTER_BURNER_DOMAIN_NAME = "infodex-BurnerRegistry";
 
 /** EIP-712 domain version committed to in `BurnerRegistry`'s constructor. */
 export const REGISTER_BURNER_DOMAIN_VERSION = "1";

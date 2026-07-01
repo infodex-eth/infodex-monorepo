@@ -64,7 +64,7 @@ export async function ensureBalanceForCall(
 }
 
 /// Build a `RegisterBurner({wallet})` EIP-712 signature with `burner` as the
-/// signer. The domain mirrors the on-chain `EIP712("InfoDEX-BurnerRegistry",
+/// signer. The domain mirrors the on-chain `EIP712("infodex-BurnerRegistry",
 /// "1")` constructor, with `verifyingContract = registry`.
 export async function signRegisterBurner(
   ctx: CourtCtx,
@@ -75,7 +75,7 @@ export async function signRegisterBurner(
   const network = await ctx.ethers.provider.getNetwork();
   const registryAddr = await registry.getAddress();
   const domain = {
-    name: "InfoDEX-BurnerRegistry",
+    name: "infodex-BurnerRegistry",
     version: "1",
     chainId: network.chainId,
     verifyingContract: registryAddr,

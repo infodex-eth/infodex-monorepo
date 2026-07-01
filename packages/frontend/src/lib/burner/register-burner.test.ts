@@ -41,12 +41,12 @@ const OTHER_REGISTRY: Address = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const CHAIN_ID = 11155111;
 
 describe("REGISTER_BURNER_* constants", () => {
-  // The on-chain `EIP712("InfoDEX-BurnerRegistry", "1")` constructor is the
+  // The on-chain `EIP712("infodex-BurnerRegistry", "1")` constructor is the
   // authoritative source; if the constants here drift, every sig produced
   // off-chain becomes unredeemable. Frozen here so a stray edit breaks the
   // test rather than silently locks users out.
   it("match the on-chain domain shape", () => {
-    expect(REGISTER_BURNER_DOMAIN_NAME).toBe("InfoDEX-BurnerRegistry");
+    expect(REGISTER_BURNER_DOMAIN_NAME).toBe("infodex-BurnerRegistry");
     expect(REGISTER_BURNER_DOMAIN_VERSION).toBe("1");
     expect(REGISTER_BURNER_PRIMARY_TYPE).toBe("RegisterBurner");
     expect(REGISTER_BURNER_TYPES).toEqual({

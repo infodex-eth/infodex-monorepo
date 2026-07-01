@@ -1,6 +1,6 @@
-# InfoDEX Smart Contracts Reference
+# infodex Smart Contracts Reference
 
-Welcome to the InfoDEX developer documentation. These pages are generated directly from the Solidity source code via NatSpec.
+Welcome to the infodex developer documentation. These pages are generated directly from the Solidity source code via NatSpec.
 
 ## Core Contracts
 

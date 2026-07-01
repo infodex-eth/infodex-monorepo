@@ -25,7 +25,7 @@ export default function HomePage() {
       <section>
         <h1 class="pb-2">Buy and sell information, privately.</h1>
         <p class="max-w-2xl">
-          InfoDEX is a decentralized marketplace for encrypted digital goods. Every listing is
+          infodex is a decentralized marketplace for encrypted digital goods. Every listing is
           encrypted end-to-end, every purchase settles through on-chain escrow, and an on-chain
           court arbitrates disputes — no central platform holds your keys or your funds.
         </p>

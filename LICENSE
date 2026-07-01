@@ -1,4 +1,4 @@
-InfoDEX monorepo — licensing overview
+infodex monorepo — licensing overview
 =====================================
 
 This repository is MULTI-LICENSED. Different parts are released under different
@@ -26,9 +26,9 @@ Per-package and per-license texts:
 
 See also:
   - NOTICE         third-party components + the Zama FHE patent disclosure
-  - TRADEMARKS.md  the "InfoDEX" name/brand is reserved, not licensed by the code
+  - TRADEMARKS.md  the "infodex" name/brand is reserved, not licensed by the code
   - CLA.md         contributor terms
 
 Copyright © 2026 infodex-eth. All rights reserved except as granted in the
-applicable license(s). "InfoDEX" and associated names and logos are trademarks
+applicable license(s). "infodex" and associated names and logos are trademarks
 of infodex-eth (see TRADEMARKS.md).

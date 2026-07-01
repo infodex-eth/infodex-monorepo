@@ -1,6 +1,6 @@
-# About InfoDEX
+# About infodex
 
-InfoDEX is an experimental marketplace for **encrypted digital goods**, running
+infodex is an experimental marketplace for **encrypted digital goods**, running
 on the Ethereum Sepolia testnet. Sellers publish a public description plus a
 private file; buyers pay into escrow and receive the file only after a finality
 window, with an on-chain court to arbitrate disputes.

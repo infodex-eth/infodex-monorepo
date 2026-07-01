@@ -167,7 +167,7 @@ describe("determinism (cross-device recovery invariant)", () => {
     for (let i = 0; i < AES_KEY_BYTES; i++) key[i] = i + 1;
     const iv = new Uint8Array(AES_IV_BYTES);
     for (let i = 0; i < AES_IV_BYTES; i++) iv[i] = 0xa0 + i;
-    const plaintext = new TextEncoder().encode("InfoDEX deterministic check");
+    const plaintext = new TextEncoder().encode("infodex deterministic check");
 
     const a = await encryptPrivate({ key, iv, plaintext });
     const b = await encryptPrivate({ key, iv, plaintext });

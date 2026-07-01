@@ -36,11 +36,17 @@ const BURNER_FIXTURE_KEY = "0x4f96e4bde6e17162ad6d9fc9b96fa5ce81a838479eabb38bcf
 /// frontend modules themselves.
 const VOTER_KEY = "0x" + "01".repeat(32);
 const VOTER_CHAIN_ID = 11155111;
+// M26.1: regenerated after the `InfoDEX → infodex` EIP-712 domain-name rename
+// (the derivation domain `name` flipped, so these three domain-dependent vectors
+// moved). Recomputed via the frontend viem path (viem `privateKeyToAccount`
+// `signTypedData` → `masterFromSignature` → HKDF `deriveBurnerPrivateKey`); the
+// node/ethers path below is asserted byte-identical to them, so a green run is
+// the frontend↔contract determinism proof (NOT assumed green). The two HKDF
+// fixtures above are domain-independent (salt `infodex-master-v1` unchanged).
 const VIEM_SIGNATURE =
-  "0xcbbf3a3cb5f8d115bae51f082308718ca0f0027c92d2b4de21fcd0f658b4e0b6" +
-  "4f27a8f1d82f1d0f72d5d9b818365356d1d6722e966b233695d62481e8241f361c";
-const VIEM_BURNER_KEY = "0x7a28dbf91685187250db30597af538789bfe1d009e2ac605e08dc8b11b710081";
-const VIEM_BURNER_ADDRESS = "0x5ACe762bA560C959E6348aB83Fc553aC9ABe6DD7";
+  "0xff61090f16be78db2cf267faeb91f7316f85afb6a53b72058f31ee2c03f8a6b5302fff0cc87cd40f59538c03c994009938b15d2e87b9bde8a1e4813d6542ef031b";
+const VIEM_BURNER_KEY = "0xa5e086c381f5cd8fda31d21744cd18414d05ca5fd824b9d53198dc681e9600aa";
+const VIEM_BURNER_ADDRESS = "0x9E9dD15f7F7f0593ED4D9D8dC02905dF0b04b18a";
 
 describe("BurnerDerivationParity", () => {
   it("masterFromSignature matches the frontend master-key.ts frozen vector", () => {

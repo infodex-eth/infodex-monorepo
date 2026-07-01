@@ -27,7 +27,7 @@ describe("buildMetaEvidence", () => {
   it("populates the ERC-1497 envelope and the infodex namespace", () => {
     const me = buildMetaEvidence(BASE_ARGS);
 
-    expect(me.category).toBe("InfoDEX listing");
+    expect(me.category).toBe("infodex listing");
     expect(me.title).toBe("Acme guide");
     expect(me.description).toBe("Acme guide");
     expect(me.question).toBe(ERC1497_INFODEX_QUESTION);

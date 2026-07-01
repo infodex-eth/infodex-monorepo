@@ -1,6 +1,6 @@
 SCOPE NOTE (not part of the License text below)
 ================================================================================
-This Business Source License covers the FIRST-PARTY InfoDEX protocol contracts.
+This Business Source License covers the FIRST-PARTY infodex protocol contracts.
 Two files in this package are third-party code under the MIT license and are
 NOT covered by this License: contracts/IArbitrable.sol and
 contracts/IArbitrator.sol (the ERC-792 arbitration interfaces, © Kleros). They
@@ -17,7 +17,7 @@ License text copyright © 2017 MariaDB Corporation Ab, All Rights Reserved.
 Parameters
 
 Licensor:             infodex-eth
-Licensed Work:        InfoDEX protocol smart contracts (the first-party Solidity
+Licensed Work:        infodex protocol smart contracts (the first-party Solidity
                       sources in packages/contracts/contracts, excluding the
                       MIT-licensed ERC-792 interfaces noted above).
                       The Licensed Work is © 2026 infodex-eth.

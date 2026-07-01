@@ -104,7 +104,7 @@ export async function deployGateFactory(
 export type BurnerSigner = courtLib.BurnerSigner;
 
 /// Build a `RegisterBurner({wallet})` EIP-712 signature with `burner` as the
-/// signer. The domain mirrors the on-chain `EIP712("InfoDEX-BurnerRegistry",
+/// signer. The domain mirrors the on-chain `EIP712("infodex-BurnerRegistry",
 /// "1")` constructor, with `verifyingContract = registry`. Both Hardhat
 /// signers and ephemeral `ethers.Wallet`s expose `signTypedData` with the
 /// same shape, so this works for either.

@@ -1,6 +1,6 @@
 # Trademarks & brand
 
-> **Status: the "InfoDEX" name is provisional and under review.** No trademark
+> **Status: the "infodex" name is provisional and under review.** No trademark
 > registration is currently held, and the name may change — it is a weak
 > (descriptive) mark and is already used by others (see the note at the bottom).
 > This file is a **notice, not a registration**; writing a name here does **not**
@@ -39,7 +39,7 @@ yet happened.
 
 A preliminary search shows "Infodex" is already used by multiple unrelated parties
 — including a **registered Australian trademark** "Infodex" in the computer-products
-class and a "Infodex" document-search software product — and "InfoDEX" (info + DEX)
+class and a "Infodex" document-search software product — and "infodex" (info + DEX)
 is descriptive, which makes it a weak mark. The name is therefore being
 reconsidered. Before this brand is relied on as protection, the author intends to
 run a proper US clearance search (and, for a cleared name, file a trademark

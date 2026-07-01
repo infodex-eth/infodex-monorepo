@@ -1,6 +1,6 @@
-# Licensing — InfoDEX monorepo
+# Licensing — infodex monorepo
 
-InfoDEX is **multi-licensed**: different parts of this repository are released
+infodex is **multi-licensed**: different parts of this repository are released
 under different licenses on purpose. This file is the **authoritative map** of
 which license covers which part. Where a per-file SPDX header or a per-package
 `LICENSE` file exists, it governs that file/package; this document resolves
@@ -11,7 +11,7 @@ inside `packages/frontend/`.
 > contracts are under the Business Source License (BUSL-1.1), and the SDK is
 > under the Functional Source License (FSL-1.1-ALv2). These are
 > **source-available** licenses with use restrictions — they are **NOT**
-> OSI-approved "Open Source." Please do not describe InfoDEX as "open source."
+> OSI-approved "Open Source." Please do not describe infodex as "open source."
 > Each converts to a true open-source license on its change date (below).
 
 ## License map
@@ -83,7 +83,7 @@ every `use-*.ts` hook, `src/lib/profile/**`, `src/lib/wallet/**`,
 - `NOTICE` — third-party components, attributions, and the **Zama FHE patent
   disclosure** (important: these licenses cannot and do not grant Zama's patent
   rights to downstream commercial users).
-- `TRADEMARKS.md` — the "InfoDEX" name/brand is reserved and is **not** licensed
+- `TRADEMARKS.md` — the "infodex" name/brand is reserved and is **not** licensed
   by any of the code licenses.
 - `CLA.md` — contributors must sign a CLA so the project can keep its
   relicensing / commercial-licensing options open.
@@ -97,7 +97,7 @@ every `use-*.ts` hook, `src/lib/profile/**`, `src/lib/wallet/**`,
   above, `BUSL-1.1` for the rest of the app — so each file is self-describing.
   Until then, **this document is authoritative** for those files.
 - [ ] Wire up CLA Assistant on the GitHub repo (see `CLA.md`).
-- [ ] **Trademark (US):** "InfoDEX" is a weak, descriptive mark already used by
+- [ ] **Trademark (US):** "infodex" is a weak, descriptive mark already used by
   others (a registered Australian "Infodex" in the computer class, a "Infodex"
   document-search product, and more) — see `TRADEMARKS.md`. Before relying on the
   brand as a moat, either run a US clearance search (USPTO classes 9 / 35 / 42 /

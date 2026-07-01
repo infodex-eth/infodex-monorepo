@@ -1,6 +1,6 @@
 {
   "name": "infodex-contracts",
-  "description": "InfoDEX — Hardhat FHEVM Solidity contracts (encrypted listings marketplace + arbitration court)",
+  "description": "infodex — Hardhat FHEVM Solidity contracts (encrypted listings marketplace + arbitration court)",
   "version": "0.4.1",
   "engines": {
     "node": ">=20",

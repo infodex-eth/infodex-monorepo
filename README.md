@@ -1,6 +1,6 @@
-# InfoDEX
+# infodex
 
-InfoDEX is a privacy-preserving information marketplace built on Zama's **FHEVM**
+infodex is a privacy-preserving information marketplace built on Zama's **FHEVM**
 (Fully Homomorphic Encryption Virtual Machine). Sellers publish encrypted
 listings whose content keys are sealed with FHE; buyers purchase into per-copy
 escrow; and a fast-lane arbitration court resolves disputes — all without a
@@ -58,7 +58,7 @@ See each package's `internal-docs.md` for the full command set and conventions.
 
 ## License
 
-InfoDEX is **multi-licensed** and **source-available** (not OSI "open source").
+infodex is **multi-licensed** and **source-available** (not OSI "open source").
 See **[LICENSING.md](LICENSING.md)** for the authoritative map. In short:
 
 - **App** (`packages/frontend`) and **protocol contracts** (`packages/contracts`)
@@ -69,5 +69,5 @@ See **[LICENSING.md](LICENSING.md)** for the authoritative map. In short:
 - **ERC-792 interfaces** — MIT (© Kleros); **docs** — CC-BY-4.0.
 
 See also [NOTICE](NOTICE) (third-party components + the **Zama FHE patent
-disclosure**), [TRADEMARKS.md](TRADEMARKS.md) (the "InfoDEX" name is reserved,
+disclosure**), [TRADEMARKS.md](TRADEMARKS.md) (the "infodex" name is reserved,
 not licensed by the code), and [CLA.md](CLA.md) (contributor terms).

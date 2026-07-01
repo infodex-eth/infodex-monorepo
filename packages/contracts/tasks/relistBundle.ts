@@ -56,7 +56,7 @@ task("task:relist-bundle", "Walks SR2's bundled delist+relist flow")
     const network = await ethers.provider.getNetwork();
     const registerSig = await ephemeralBurner.signTypedData(
       {
-        name: "InfoDEX-BurnerRegistry",
+        name: "infodex-BurnerRegistry",
         version: "1",
         chainId: network.chainId,
         verifyingContract: BurnerRegistryDeployment.address,

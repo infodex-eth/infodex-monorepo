@@ -1,12 +1,12 @@
-# InfoDEX — contracts
+# infodex — contracts
 
-The Hardhat **FHEVM** Solidity project behind InfoDEX, a privacy-preserving
+The Hardhat **FHEVM** Solidity project behind infodex, a privacy-preserving
 information marketplace. Listing content keys are sealed with Fully Homomorphic
 Encryption (Zama's FHEVM); buyers purchase into per-copy escrow; and a fast-lane
 arbitration court resolves disputes on-chain — no operator ever holds the
 plaintext.
 
-Part of the [InfoDEX monorepo](../../README.md); the SPA that consumes these
+Part of the [infodex monorepo](../../README.md); the SPA that consumes these
 contracts lives in [`../frontend`](../frontend).
 
 ## Contracts
@@ -70,7 +70,7 @@ style, the FHEVM testing patterns, and the outstanding architecture-debt list.
 
 ## License
 
-The InfoDEX protocol contracts are **source-available** under the **Business
+The infodex protocol contracts are **source-available** under the **Business
 Source License 1.1** (BUSL-1.1) — non-production use is free, a non-commercial
 production grant applies, and it converts to GPL-2.0-or-later on 2028-06-23. See
 [LICENSE](LICENSE) and the monorepo [LICENSING.md](../../LICENSING.md).

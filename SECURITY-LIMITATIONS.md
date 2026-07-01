@@ -1,7 +1,7 @@
-# Security limitations — InfoDEX v1
+# Security limitations — infodex v1
 
 This document discloses, honestly and up front, the security limitations that ship with **v1** of the
-InfoDEX marketplace. It is the public-facing companion to the internal
+infodex marketplace. It is the public-facing companion to the internal
 `SECURITY_REMEDIATION_SPEC.md` (internal); the limitations below are
 **known and accepted** — the contract-level limitations (§1–§4) are scheduled for removal, and the
 rating soft-signal (§5) for hardening, in later versions.

@@ -84,7 +84,7 @@ describe("deriveBurner", () => {
 describe("signEip191 / EthereumSigner.sign — RFC 6979 determinism", () => {
   it("produces identical signatures for the same (key, message)", () => {
     const burner = deriveBurner(FIXED_MASTER);
-    const msg = new TextEncoder().encode("hello InfoDEX");
+    const msg = new TextEncoder().encode("hello infodex");
     const a = signEip191(burner.privateKey, msg);
     const b = signEip191(burner.privateKey, msg);
     expect(bytesToHex(a)).toBe(bytesToHex(b));

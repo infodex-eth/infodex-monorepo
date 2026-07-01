@@ -20,7 +20,7 @@ import type { Provider, TypedDataDomain, TypedDataField } from "ethers";
 /// EIP-712 domain (`master-key.ts` `eip712Domain`). `chainId` binds the
 /// master to a single chain so per-chain burners are isolated.
 export function burnerEip712Domain(chainId: bigint | number): TypedDataDomain {
-  return { name: "InfoDEX", version: "1", chainId };
+  return { name: "infodex", version: "1", chainId };
 }
 
 /// EIP-712 types — single struct `Burner { string purpose }`.
@@ -29,7 +29,7 @@ export const BURNER_EIP712_TYPES: Record<string, TypedDataField[]> = {
 };
 
 /// EIP-712 message. Fixed so the signature is deterministic per wallet.
-export const BURNER_EIP712_MESSAGE = { purpose: "Derive InfoDEX burner key" };
+export const BURNER_EIP712_MESSAGE = { purpose: "Derive infodex burner key" };
 
 /// Minimal signer surface — `ethers.Wallet` and `HardhatEthersSigner` both
 /// expose this shape.

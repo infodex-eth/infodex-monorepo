@@ -1,6 +1,6 @@
 # Privacy Policy
 
-InfoDEX is a **static, client-side app**. There is no InfoDEX backend that
+infodex is a **static, client-side app**. There is no infodex backend that
 collects your data — but the systems it talks to are public and permanent. Read
 this before you publish.
 

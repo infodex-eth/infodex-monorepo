@@ -1,4 +1,4 @@
-// Preact hook for the InfoDEX burner.
+// Preact hook for the infodex burner.
 //
 // Reads `{wallet, chainId}` from the providers and exposes a lazy
 // `derive()` that walks the EIP-712 prompt + HKDF chain to materialize

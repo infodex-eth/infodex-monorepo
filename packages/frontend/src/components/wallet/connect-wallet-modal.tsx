@@ -128,7 +128,7 @@ export function ConnectWallet() {
             /* Mobile, no injected provider: open this dapp in a wallet's browser */
             <div className="space-y-3">
               <p className="text-sm text-base-content/70">
-                No wallet detected in this browser. Open InfoDEX inside your wallet app to connect:
+                No wallet detected in this browser. Open infodex inside your wallet app to connect:
               </p>
               {WALLET_DEEP_LINKS.map((wallet) => (
                 <OpenInWalletButton key={wallet.name} wallet={wallet} />

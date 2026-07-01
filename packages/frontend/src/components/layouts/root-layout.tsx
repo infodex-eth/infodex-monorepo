@@ -16,7 +16,7 @@ import { PendingUploadsBanner } from "../publish/pending-uploads-banner";
 function Logo() {
   return (
     <Link to="/" className={(active) => `nav-link ${active && "text-info"} hover:text-info`}>
-      <h3 className="m-0 p-0">InfoDEX</h3>
+      <h3 className="m-0 p-0">infodex</h3>
     </Link>
   );
 }
@@ -251,7 +251,7 @@ function Footer() {
       <div>
         <span className="footer-title">About</span>
         <Link to="/notes/about" className="link-hover">
-          About InfoDEX
+          About infodex
         </Link>
         <Link to="/notes/terms" className="link-hover">
           Terms of use

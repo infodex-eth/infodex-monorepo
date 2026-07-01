@@ -1,6 +1,6 @@
 # Terms of Use
 
-InfoDEX is **experimental, unaudited software running on the Ethereum Sepolia
+infodex is **experimental, unaudited software running on the Ethereum Sepolia
 testnet**. It is provided "as is", without warranty of any kind. By using it you
 accept full responsibility for anything you publish, buy, stake, or transact.
 
@@ -27,7 +27,7 @@ you are unwilling to disclose to the platform operator. See the full
 
 ## Acceptable use
 
-Do not use InfoDEX to distribute unlawful content or to infringe others' rights.
+Do not use infodex to distribute unlawful content or to infringe others' rights.
 We may delist content, but the underlying Arweave data and on-chain records are
 permanent and outside our control.
 

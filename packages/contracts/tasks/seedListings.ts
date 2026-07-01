@@ -86,7 +86,7 @@ task("task:seed-listings", "Seeds FHEListingsGate with sample encrypted listings
     const network = await ethers.provider.getNetwork();
     const registerSig = await ephemeralBurner.signTypedData(
       {
-        name: "InfoDEX-BurnerRegistry",
+        name: "infodex-BurnerRegistry",
         version: "1",
         chainId: network.chainId,
         verifyingContract: BurnerRegistryDeployment.address,

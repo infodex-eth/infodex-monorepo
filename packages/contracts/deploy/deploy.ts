@@ -199,5 +199,5 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
 
 export default func;
 func.id = "deploy_infodex"; // id required to prevent reexecution
-func.tags = ["InfoDEX"];
+func.tags = ["infodex"];
 func.dependencies = ["Burner"];

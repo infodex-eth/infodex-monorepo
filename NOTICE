@@ -1,4 +1,4 @@
-InfoDEX
+infodex
 Copyright © 2026 infodex-eth
 
 This NOTICE file provides attribution for third-party components and the
@@ -9,15 +9,15 @@ authoritative map of which parts of this repository are under which license.
 ================================================================================
 1. First-party licensing (summary — see LICENSING.md for the full map)
 ================================================================================
-  - InfoDEX application (packages/frontend, minus the SDK-core files) ... BUSL-1.1
-  - InfoDEX protocol contracts (packages/contracts, first-party) ........ BUSL-1.1
-  - InfoDEX SDK core (encryption + contract-interaction primitives) ..... FSL-1.1-ALv2
+  - infodex application (packages/frontend, minus the SDK-core files) ... BUSL-1.1
+  - infodex protocol contracts (packages/contracts, first-party) ........ BUSL-1.1
+  - infodex SDK core (encryption + contract-interaction primitives) ..... FSL-1.1-ALv2
   - Vendored ERC-792 interfaces (IArbitrable.sol, IArbitrator.sol) ...... MIT (© Kleros)
 
 ================================================================================
 2. IMPORTANT — third-party patent notice (Zama FHE)
 ================================================================================
-The InfoDEX SDK and contracts depend on Zama's Fully Homomorphic Encryption
+The infodex SDK and contracts depend on Zama's Fully Homomorphic Encryption
 software, including:
   @zama-fhe/relayer-sdk, @fhevm/solidity, @fhevm/hardhat-plugin, @fhevm/mock-utils
 
@@ -31,7 +31,7 @@ Zama separately grants only a NON-COMMERCIAL patent license (for evaluation,
 development, research, prototyping and experimentation) and offers commercial
 patent licenses for production / commercial use.
 
-CONSEQUENCE: InfoDEX's own licenses — FSL-1.1-ALv2 for the SDK and BUSL-1.1 for
+CONSEQUENCE: infodex's own licenses — FSL-1.1-ALv2 for the SDK and BUSL-1.1 for
 the contracts — CANNOT and DO NOT grant you any rights under Zama's patents. If
 you deploy FHE functionality built on these dependencies in a commercial or
 production setting, you may need your own commercial patent arrangement with

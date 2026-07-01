@@ -46,7 +46,7 @@ beforeEach(() => {
 describe("EIP-712 typed-data document", () => {
   it("exposes the spec-mandated domain shape", () => {
     expect(eip712Domain(11155111)).toEqual({
-      name: "InfoDEX",
+      name: "infodex",
       version: "1",
       chainId: 11155111,
     });
@@ -60,7 +60,7 @@ describe("EIP-712 typed-data document", () => {
   });
 
   it("uses the exact spec message", () => {
-    expect(EIP712_MESSAGE).toEqual({ purpose: "Derive InfoDEX burner key" });
+    expect(EIP712_MESSAGE).toEqual({ purpose: "Derive infodex burner key" });
   });
 
   it("HKDF parameters match the spec (salt 'infodex-master-v1', info 'master', 32 bytes)", () => {
@@ -106,7 +106,7 @@ describe("deriveMaster", () => {
     expect(signTypedData.calls).toHaveLength(1);
     expect(signTypedData.calls[0]).toEqual({
       account: FIXED_WALLET,
-      domain: { name: "InfoDEX", version: "1", chainId: 11155111 },
+      domain: { name: "infodex", version: "1", chainId: 11155111 },
       types: EIP712_TYPES,
       primaryType: "Burner",
       message: EIP712_MESSAGE,

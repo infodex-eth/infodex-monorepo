@@ -140,7 +140,10 @@ describe("buildSignedBundle", () => {
     // Cross-process determinism: pinning the vector here is the only way to
     // detect drift introduced by a future arbundles bump, an inadvertent
     // anchor injection, or tag-order reshuffling. Values produced by this
-    // test under Node + happy-dom on first green CI.
+    // test under Node + happy-dom on first green CI. M26.1: metaEvidence.idHex +
+    // manifestId regenerated after the InfoDEX→infodex rename flipped the
+    // erc1497 `category` string ("infodex listing"); publicMd/privateEnc are
+    // domain-independent and unchanged.
     const bundle = await buildSignedBundle(BASE_ARGS);
     expect(bundle.publicMd.idHex).toBe(
       "0x8e2540dfbc36d31a0d858b8e54980bb0d333a7971b390fc5f5d9aea0948461e4"
@@ -149,10 +152,10 @@ describe("buildSignedBundle", () => {
       "0x93498a126f2ec60503b0794a8acae354860d69e114ead57f6ff0d0dfd04bde9c"
     );
     expect(bundle.metaEvidence.idHex).toBe(
-      "0x979230487bd28fde28fd81b92b64c2130adcf78640cfba6012b72ae7f621c08b"
+      "0x57f99671f93ad048a08fab0970951cf129e2077028463b7e6e16e58864882027"
     );
     expect(bundle.manifestId).toBe(
-      "0xa5c12946a96390c17469ecbfb27815adf79a68da3de5b9a11404a020bc63033f"
+      "0x6b2f3e82c288515dc96dcb8530b351578d49275d2eb3366b3316a73af72d89c3"
     );
   });
 

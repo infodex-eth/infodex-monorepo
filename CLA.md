@@ -1,6 +1,6 @@
 # Contributor License Agreement (CLA)
 
-InfoDEX is currently authored solely by infodex-eth and is released under
+infodex is currently authored solely by infodex-eth and is released under
 **source-available** licenses (BUSL-1.1, FSL-1.1-ALv2) that may later be
 dual-licensed — i.e. also offered under a separate commercial license. To keep
 that option open and to maintain a single, clear chain of rights, **every
@@ -65,7 +65,7 @@ ask You to sign by commenting your agreement; your GitHub identity records it.
 
 > Lightweight alternative: some projects use a Developer Certificate of Origin
 > (DCO) — a `Signed-off-by` line, no rights granted to the maintainer — instead
-> of a CLA. InfoDEX uses a CLA (not a DCO) specifically because it keeps the
+> of a CLA. infodex uses a CLA (not a DCO) specifically because it keeps the
 > relicensing / commercial-licensing option open, which a DCO does not.
 
 ---

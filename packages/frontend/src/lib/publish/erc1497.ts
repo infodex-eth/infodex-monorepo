@@ -1,10 +1,10 @@
-// ERC-1497 metaEvidence JSON builder for InfoDEX listings.
+// ERC-1497 metaEvidence JSON builder for infodex listings.
 //
 // The publisher's metaEvidence is one of the four ANS-104 data items that
 // M8's `arweave-bundle.ts` signs. It serves two callers:
 //   1. Kleros-style arbitration UIs (the `category` / `question` /
 //      `rulingOptions` block) — what jurors see when a dispute is raised.
-//   2. The InfoDEX viewer + cross-device recovery (M15) — the `infodex`
+//   2. The infodex viewer + cross-device recovery (M15) — the `infodex`
 //      namespace mirrors enough of the on-chain `Listing` struct to verify
 //      a manifest matches the on-chain row, plus the off-chain bits that
 //      recovery needs (`ivHex`, `fheHandleHex`, `./private.enc` ref).
@@ -33,7 +33,7 @@ export const ERC1497_INFODEX_RULING_DESCRIPTIONS: readonly [string, string] = [
 
 export const ERC1497_INFODEX_QUESTION = "Did the publisher's listing match its public description?";
 
-/** InfoDEX-specific extension to the ERC-1497 standard envelope. Mirrors
+/** infodex-specific extension to the ERC-1497 standard envelope. Mirrors
  *  the on-chain `Listing` row plus the off-chain commitments needed to
  *  decrypt + verify the bundle. */
 export interface InfodexMetaEvidenceFields {
@@ -56,8 +56,8 @@ export interface InfodexMetaEvidenceFields {
   numCopies: string;
 }
 
-/** Minimal ERC-1497 envelope with the InfoDEX namespace. Only the fields
- *  InfoDEX populates are typed; ERC-1497 permits extra keys. */
+/** Minimal ERC-1497 envelope with the infodex namespace. Only the fields
+ *  infodex populates are typed; ERC-1497 permits extra keys. */
 export interface MetaEvidence {
   readonly category: string;
   readonly title: string;
@@ -87,7 +87,7 @@ export interface BuildMetaEvidenceArgs {
 /** Build the ERC-1497 metaEvidence object. Field-order stable. */
 export function buildMetaEvidence(args: BuildMetaEvidenceArgs): MetaEvidence {
   return {
-    category: "InfoDEX listing",
+    category: "infodex listing",
     title: args.title,
     description: args.description ?? args.title,
     question: ERC1497_INFODEX_QUESTION,

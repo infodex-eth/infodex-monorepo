@@ -54,4 +54,4 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
 
 export default func;
 func.id = "deploy_burner_registry"; // id required to prevent reexecution
-func.tags = ["Burner", "InfoDEX"];
+func.tags = ["Burner", "infodex"];

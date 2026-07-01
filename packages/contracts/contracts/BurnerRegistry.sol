@@ -74,7 +74,7 @@ contract BurnerRegistry is EIP712 {
     /// @param  wallet The wallet that previously owned the burner (the caller).
     event BurnerRevoked(address indexed burner, address indexed wallet);
 
-    constructor() EIP712("InfoDEX-BurnerRegistry", "1") {}
+    constructor() EIP712("infodex-BurnerRegistry", "1") {}
 
     /// @notice Domain separator exposed so off-chain signers can verify their
     ///         construction matches the on-chain expectation.
