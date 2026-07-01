@@ -61,8 +61,18 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
     from: deployer,
     log: true,
   });
+  // M26.0b: SettlementLib is the THIRD external (delegatecall-linked) library —
+  // the dispute-settlement math (`applyContingentSettlement` /
+  // `applyAppealFallback`) extracted from the gate to keep its deployed bytecode
+  // under EIP-170. Stateless like the other two (it runs on the gate's storage
+  // via delegatecall), so a single deployment is linked into the gate below.
+  const deployedSettlementLib = await deploy("SettlementLib", {
+    from: deployer,
+    log: true,
+  });
   console.log(`EscrowLib library: `, deployedEscrowLib.address);
   console.log(`DoublyLinkedListingsLib library: `, deployedListingsLib.address);
+  console.log(`SettlementLib library: `, deployedSettlementLib.address);
 
   // Deploy FHEListingsGate, linking the two libraries into its bytecode.
   const deployedFHEListingsGate = await deploy("FHEListingsGate", {
@@ -71,6 +81,7 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
     libraries: {
       EscrowLib: deployedEscrowLib.address,
       DoublyLinkedListingsLib: deployedListingsLib.address,
+      SettlementLib: deployedSettlementLib.address,
     },
     log: true,
   });

@@ -79,11 +79,21 @@ export async function deployGateFactory(
   const listingsLib = await (
     await ethers.getContractFactory("DoublyLinkedListingsLib", deployer)
   ).deploy();
+  // M26.0b: SettlementLib — the third delegatecall-linked library (dispute-
+  // settlement math extracted from the gate for EIP-170 headroom). Like the
+  // other two it errors/settles from the gate's address but lives in its own
+  // ABI; decode any settlement error/event moved here via
+  // `SettlementLib__factory.connect(gateAddr, …)` (none moved in M26.0b — the
+  // StakeSlashed/BuyerFeeSlashed events stay gate-side).
+  const settlementLib = await (
+    await ethers.getContractFactory("SettlementLib", deployer)
+  ).deploy();
   return (await ethers.getContractFactory("FHEListingsGate", {
     signer: deployer,
     libraries: {
       EscrowLib: await escrowLib.getAddress(),
       DoublyLinkedListingsLib: await listingsLib.getAddress(),
+      SettlementLib: await settlementLib.getAddress(),
     },
   })) as FHEListingsGate__factory;
 }

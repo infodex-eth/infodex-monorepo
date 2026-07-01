@@ -118,6 +118,11 @@ const config: HardhatUserConfig = {
         // Not including the metadata hash
         // https://github.com/paulrberg/hardhat-template/issues/31
         bytecodeHash: "none",
+        // M26.0b: also drop the trailing CBOR blob (the solc-version bytes that
+        // `bytecodeHash:"none"` leaves behind) — a flat 12 B off every deployed
+        // contract (solc >=0.8.21). Fine for the testnet launch (loses on-chain
+        // metadata). See EIP-170-CODE-SIZE-REDUCTION-STRATEGIES.md §5.2.
+        appendCBOR: false,
       },
       // Disable the optimizer when debugging
       // https://hardhat.org/hardhat-network/#solidity-optimizer-support
@@ -125,25 +130,28 @@ const config: HardhatUserConfig = {
       // breach; M22.2c externalized EscrowLib + DoublyLinkedListingsLib
       // (delegatecall-linked) and restored 800 (FHEListingsGate 24586 -> 23309
       // bytes, ~1267B headroom). The M22.3/M22.4 additions then eroded that to
-      // ~162B (gate 24414 bytes at runs=800).
+      // ~162B (gate 24414 bytes at runs=800). M26.0 (C1) added the
+      // canonical-proxy auth fix (~353B), crossing the wall at runs=800 (24766
+      // bytes), so it was lowered 800 -> 400 (24523 bytes, 53B headroom).
       //
-      // M26.0 (C1): the canonical-proxy auth fix (`burnerProxyFactory` slot +
-      // one-shot setter + the `_resolveWallet` `predictProxyAddress` gate in
-      // BOTH contracts) adds ~353B to the gate, crossing the EIP-170 wall at
-      // runs=800 (24766 bytes, 190B over). Lowered 800 -> 400, the MEASURED size
-      // sweet spot for the gate under viaIR: 24523 bytes (53B headroom). NB the
-      // relationship is NON-monotonic — runs=200 is WORSE (24568 bytes) than 400
-      // for this contract. Runtime-gas impact is negligible for the Sepolia
-      // testnet launch, and this is reversible before the single M26.2 redeploy.
-      // Headroom is now thin: the durable in-reserve lever (extract the
-      // dispute-settlement math into a third external library, per
-      // milestone-feedback/M22.2c.md) is what M26.0b (C2) / M26.1 should reach
-      // for if their gate additions erode the remaining ~53B. The
-      // `contractSizer.strict` tripwire above fails the build the moment any
-      // contract crosses 24576, so the wall is hit at compile time, not deploy.
+      // M26.0b: lowered 400 -> 300. The runs<->size relationship is sharply
+      // NON-monotonic for this contract under viaIR (measured sweep in
+      // EIP-170-CODE-SIZE-REDUCTION-STRATEGIES.md §5.1): the size MINIMUM is the
+      // 250-300 plateau (24475 bytes), NOT 400 — 300 beats 400 by 48B. runs=200
+      // is a local MAXIMUM (24568 bytes, worse than both 300 and 400); >=600
+      // blows the limit. Gas impact is negligible for the Sepolia testnet launch
+      // and this is reversible before the single M26.2 redeploy. Combined with
+      // `appendCBOR:false` (a flat -12B) the build-only floor is 24463 bytes.
+      // M26.0b also lands the durable lever the prior note flagged: the dispute-
+      // settlement math (`_applyContingentSettlement`) is extracted into a third
+      // external delegatecall library, `SettlementLib` (study §5.5), freeing
+      // ~1240B so the gate sits near 23223 bytes with ~1353B headroom for the
+      // remaining M26 additions. The `contractSizer.strict` tripwire above fails
+      // the build the moment any contract crosses 24576, so the wall is hit at
+      // compile time, not deploy.
       optimizer: {
         enabled: true,
-        runs: 400,
+        runs: 300,
       },
       evmVersion: "cancun",
     },

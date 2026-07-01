@@ -14,6 +14,14 @@ import {JurorCourt} from "./JurorCourt.sol";
 import {BurnerProxy} from "./BurnerProxy.sol";
 import {BurnerProxyFactory} from "./BurnerProxyFactory.sol";
 import {BurnerRegistry} from "./BurnerRegistry.sol";
+import {
+    Listing,
+    RoundContribution,
+    NumCopiesCategory,
+    ReleaseStrategy,
+    ListingStatus
+} from "./GateTypes.sol";
+import {SettlementLib} from "./SettlementLib.sol";
 
 interface IJurorCourt is IArbitrator {
     function getJurorPayoutData(
@@ -51,53 +59,11 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
     DoublyLinkedListingsLib.List private linkedListings;
 
-    enum NumCopiesCategory {
-        One,
-        N,
-        Infinite
-    }
-
-    enum ReleaseStrategy {
-        SoftFinality,
-        SafeFinality,
-        HardFinality
-    }
-
-    enum ListingStatus {
-        Active,
-        Sold,
-        Delisted
-    }
-
-    // prettier-ignore
-    // Per-listing stake binding per STAKE_REDESIGN_SPEC.md §3.1.1. `stakedWei`
-    // replaces the publisher-wide pool (one stake per listing); the two
-    // snapshot fields freeze the dispute-cost split at create time so payouts
-    // are immune to runtime drift of ETH_PRICE_IN_USD_8_DECIMALS.
-    struct Listing {
-        bytes32 title;                       // Slot 0: 32 bytes
-
-        euint128 keyCt;                      // Slot 1: 32 bytes
-
-        address publisher;                   // Slot 2: 20
-        bool exists;                         // Slot 2: + 1
-        NumCopiesCategory copies;            // Slot 2: + 1
-        uint64 numCopies;                    // Slot 2: + 8
-        ReleaseStrategy releaseStrategy;     // Slot 2: + 1
-        ListingStatus status;                // Slot 2: + 1 = 32 bytes
-
-        uint64 blockTimestampWhenPosted;     // Slot 3: 8
-        uint64 priceCentsUSD;                // Slot 3: + 8
-        bytes12 iv;                          // Slot 3: + 12 (M4: AES-GCM IV)
-        uint32 liveEscrowCount;              // Slot 3: + 4 = 32 bytes
-
-        bytes32 manifestId;                  // Slot 4: ANS-104 manifest commitment
-
-        uint128 stakedWei;                   // Slot 5: 16
-        uint128 snapshotCourtCostWei;        // Slot 5: + 16 = 32 bytes
-
-        uint128 snapshotDeterrenceWei;       // Slot 6: 16 (16 bytes reserved)
-    }
+    // M26.0b: the `NumCopiesCategory` / `ReleaseStrategy` / `ListingStatus`
+    // enums and the `Listing` struct moved to file-level `GateTypes.sol`
+    // (imported above) so the delegatecall-linked `SettlementLib` shares the
+    // exact same types across the library boundary. Field order/types are
+    // unchanged, so `listings` and every dependent mapping keep their slots.
 
     Listing[] public listings;
 
@@ -230,16 +196,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     ///         asserted for consistency only (spec §4 trap #5).
     mapping(address publisher => uint256) public publisherLockedStakeWei;
 
-    /// @notice Per-round appeal contributions. `ownTopUpWei` flows with the
-    ///         appellant's stake (refunds with their side); `contingentTo-
-    ///         OpponentWei` sits in the opposing side and refunds to the
-    ///         appellant only if they are the final loser (game-theory.md
-    ///         §"Appeals" contingent-contribution rule).
-    struct RoundContribution {
-        address appellant;
-        uint128 ownTopUpWei;
-        uint128 contingentToOpponentWei;
-    }
+    /// @notice Per-round appeal contributions. The `RoundContribution` type
+    ///         moved to `GateTypes.sol` in M26.0b (shared with `SettlementLib`).
+    ///         `ownTopUpWei` flows with the appellant's stake (refunds with
+    ///         their side); `contingentToOpponentWei` sits in the opposing side
+    ///         and refunds to the appellant only if they are the final loser
+    ///         (game-theory.md §"Appeals" contingent-contribution rule).
     mapping(uint256 disputeId => mapping(uint8 round => RoundContribution))
         public appealContributions;
 
@@ -1329,15 +1291,35 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             disputeID
         );
 
-        _applyContingentSettlement(
+        // M26.0b: the contingent-settlement math now lives in the external
+        // delegatecall library `SettlementLib` (EIP-170 headroom — see
+        // EIP-170-CODE-SIZE-REDUCTION-STRATEGIES.md §5.5). `finalRound` is
+        // computed gate-side so the library needs no arbitrator reference, and
+        // the slash amount is returned so the gate keeps emitting its own
+        // StakeSlashed / BuyerFeeSlashed events (declared on the gate).
+        uint8 finalRound = _disputeAppealRound(disputeID);
+        uint256 slashedWei = SettlementLib.applyContingentSettlement(
+            escrowState,
+            listing,
+            publisherCourtStakeWei,
+            buyerCourtStakeWei,
+            publisherAppealHeldWei,
+            reservedStakeWei,
+            publisherLockedStakeWei,
+            appealContributions,
             escrowId,
             escrowPre.itemIdx,
             disputeID,
-            listing,
             escrowPre.buyer,
             ruling,
-            majority
+            majority,
+            finalRound
         );
+        if (ruling == 2) {
+            emit StakeSlashed(escrowPre.itemIdx, escrowId, slashedWei);
+        } else {
+            emit BuyerFeeSlashed(escrowPre.itemIdx, escrowId, slashedWei);
+        }
 
         _unlockStake(escrowId);
     }
@@ -1363,7 +1345,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // 50/50 fallback body as round 2. The contingent walk below uses
         // `finalRound = _disputeAppealRound`, so round 1 drains the per-escrow
         // `publisherAppealHeldWei` bucket identically to round 2.
-        if (_disputeAppealRound(disputeID) == 0) revert NotAtFallbackTrigger();
+        // M26.0b: compute finalRound once — it was previously read again for
+        // the contingent walk (same dispute, same block → same value).
+        uint8 finalRound = _disputeAppealRound(disputeID);
+        if (finalRound == 0) revert NotAtFallbackTrigger();
         // `<` not `<=`: mirrors finalizeIfAppealWindowClosed. A terminal
         // no-majority (appealRound == 2) carries retrialDeadline == block.timestamp
         // (0-length window from rule()), so the 50/50 fallback runs in the verdict
@@ -1371,63 +1356,24 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // and still blocks here. Round 0 is excluded above (NotAtFallbackTrigger).
         if (block.timestamp < escrow.retrialDeadline) revert AppealWindowStillOpen();
 
-        // Walk contingent contributions: refund each appellant's contingent
-        // contribution from the opposing side back to them. The all-tie path
-        // (no majority verdicts across rounds) has no contributions and the
-        // walk is a no-op — the simple "refund each side's accumulated
-        // balance" rule then holds. On a mixed path (majority verdict
-        // followed by tie rounds), contingent refunds redistribute so that
-        // every contributor recovers what they paid (game-theory.md
-        // §"Appeals" closing paragraph).
-        uint8 finalRound = _disputeAppealRound(disputeID);
-        for (uint8 r = 1; r <= finalRound; r++) {
-            RoundContribution storage rc = appealContributions[disputeID][r];
-            uint128 contingent = rc.contingentToOpponentWei;
-            if (contingent == 0) continue;
-            address appellant = rc.appellant;
-            escrowState.pendingWithdrawals[appellant] += uint256(contingent);
-            if (appellant == listing.publisher) {
-                // publisher's contingent landed on buyer's side
-                buyerCourtStakeWei[escrowId] -= contingent;
-            } else {
-                // buyer's contingent landed on the publisher-side appeal-held
-                // bucket (M22.2a/H2: de-shared from listing.stakedWei) — drain
-                // it from there. The old unclamped `listing.stakedWei -=
-                // contingent` underflowed (permanent lock) once a concurrent
-                // escrow had drained the shared base below this contingent.
-                publisherAppealHeldWei[escrowId] -= contingent;
-                publisherCourtStakeWei[escrowId] -= contingent;
-            }
-        }
-
-        // Refund the remaining balances. Buyer gets their court-stake side +
-        // their initial deterrence. The publisher gets BOTH residuals, each
-        // routed to the same wallet (escrow.seller == listing.publisher):
-        //   • base deterrence stake (listing.stakedWei) — untouched by appeals
-        //     since H2, refunds in full on the 50/50 fallback;
-        //   • appeal-held residual (publisherAppealHeldWei) — the publisher's
-        //     own appeal top-ups that survive after the contingent walk drained
-        //     the buyer's contingents above.
-        escrowState.pendingWithdrawals[escrow.buyer] +=
-            uint256(buyerCourtStakeWei[escrowId]) + uint256(listing.snapshotDeterrenceWei);
-        uint128 stake = listing.stakedWei;
-        listing.stakedWei = 0;
-        // M22.4 (M-REP): base deterrence stake leaves the aggregate. The
-        // subsequent `_unlockStake` sold-out branch is a no-op (stakedWei == 0
-        // already), so there is no double-decrement.
-        publisherLockedStakeWei[listing.publisher] -= uint256(stake);
-        uint128 appealResidual = publisherAppealHeldWei[escrowId];
-        escrowState.pendingWithdrawals[escrow.seller] += uint256(stake) + uint256(appealResidual);
-
-        // 50/50 split of the listing price.
-        uint256 half = uint256(escrow.amount) / 2;
-        uint256 buyerHalf = uint256(escrow.amount) - half;
-        escrowState.pendingWithdrawals[escrow.buyer] += buyerHalf;
-        escrowState.pendingWithdrawals[escrow.seller] += half;
-
-        buyerCourtStakeWei[escrowId] = 0;
-        publisherCourtStakeWei[escrowId] = 0;
-        publisherAppealHeldWei[escrowId] = 0;
+        // M26.0b: the contingent walk + residual refunds + 50/50 split moved to
+        // the external delegatecall library `SettlementLib.applyAppealFallback`
+        // (EIP-170 headroom), sharing the contingent-walk code with
+        // `applyContingentSettlement` so the gate sheds both copies. The guards
+        // above, the `wasFallback`/`status` writes, `_unlockStake`, and the
+        // `Ruling`/`FallbackSettled` emits below stay gate-side.
+        SettlementLib.applyAppealFallback(
+            escrowState,
+            listing,
+            publisherCourtStakeWei,
+            buyerCourtStakeWei,
+            publisherAppealHeldWei,
+            publisherLockedStakeWei,
+            appealContributions,
+            escrowId,
+            disputeID,
+            finalRound
+        );
 
         // Terminal marker for the escrow + liveEscrowCount decrement.
         // The status name is shared with the seller-wins path; we already
@@ -1444,191 +1390,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         emit FallbackSettled(escrowId, disputeID);
     }
 
-    /// @notice Settle helper: the contingent-refund walk + juror/platform
-    ///         routing for `finalizeIfAppealWindowClosed`. Kept separate so
-    ///         the body of finalize fits inside the stack-depth budget after
-    ///         the local snapshots.
-    function _applyContingentSettlement(
-        uint256 escrowId,
-        uint64 listingIdx,
-        uint256 disputeID,
-        Listing storage listing,
-        address buyer,
-        uint256 ruling,
-        address[] memory majority
-    ) internal {
-        uint256 deterrenceWei = uint256(listing.snapshotDeterrenceWei);
-
-        // Walk per-round contributions to compute the loser's contingent
-        // refund — sum of contingents whose appellant is the final loser.
-        address loser = ruling == 2 ? listing.publisher : buyer;
-        uint256 loserContingentRefund;
-        uint8 finalRound = _disputeAppealRound(disputeID);
-        for (uint8 r = 1; r <= finalRound; r++) {
-            RoundContribution storage rc = appealContributions[disputeID][r];
-            if (rc.appellant == loser) {
-                loserContingentRefund += uint256(rc.contingentToOpponentWei);
-            }
-        }
-
-        if (ruling == 2) {
-            // BUYER WINS (publisher loses). Jurors paid the full publisher
-            // court-stake side (= publisherCourtStakeWei = snapshot + appeal-
-            // held). Platform paid from publisher's deterrence. The juror pool
-            // is funded from three sources, NOT all from the shared base:
-            //   • the snapshot (base-backed) courtCost → `listing.stakedWei`,
-            //     clamped to the §3.1.5-diluted base available (under-staked
-            //     gap funded by buyer's prepaid courtCost — the SR1 invariant);
-            //   • the appeal-held portion → `publisherAppealHeldWei` (M22.2a/H2
-            //     de-shared bucket; per-escrow, always fully available — its
-            //     drain can never desync a concurrent escrow's base).
-            uint256 jurorPool = uint256(publisherCourtStakeWei[escrowId]);
-            // H2: the §3.1.5 base-slash clamp now operates on the BASE-backed
-            // snapshot portion only (jurorPool − appealHeld), since the appeal-
-            // held portion no longer lives in `listing.stakedWei`. With no
-            // appeals appealHeld == 0 ⇒ baseCourtCost == jurorPool (the §6.10
-            // dilution guard is unchanged).
-            uint256 appealHeld = uint256(publisherAppealHeldWei[escrowId]);
-            uint256 baseCourtCost = jurorPool - appealHeld;
-            // M22.3 (M-COVER): cap the BASE draw at this escrow's own reserved
-            // coverage + whatever base is currently free — NOT the whole
-            // `listing.stakedWei`, part of which is reserved to concurrent
-            // escrows. `drawableBase = reservedCoverageWei + (stakedWei −
-            // reservedStakeWei) ≤ stakedWei`, so the `listing.stakedWei -=`
-            // below cannot underflow and `stakedWei ≥ reservedStakeWei` survives
-            // (after this escrow's reservation is released in `_unlockStake`).
-            // This LAYERS on the H2 base-only slash: only the base-backed
-            // snapshot+deterrence portion is capped; the per-escrow
-            // `publisherAppealHeldWei` bucket is always fully available and is
-            // never reserved (M22.2a carry-forward). Floor-0 buys
-            // (reservedCoverageWei == reservedStakeWei == 0) ⇒ drawableBase ==
-            // stakedWei, i.e. identical to the pre-M-COVER §3.1.5 clamp.
-            uint256 freeBase = uint256(listing.stakedWei) - uint256(reservedStakeWei[listingIdx]);
-            uint256 drawableBase =
-                uint256(escrowState.escrows[escrowId].reservedCoverageWei) + freeBase;
-            uint256 fromStakeJurors = baseCourtCost > drawableBase ? drawableBase : baseCourtCost;
-            uint256 drawableLeftAfterJurors = drawableBase - fromStakeJurors;
-            uint256 fromStakePlatform =
-                drawableLeftAfterJurors > deterrenceWei ? deterrenceWei : drawableLeftAfterJurors;
-            uint256 slashedBase = fromStakeJurors + fromStakePlatform;
-            // M22.8 (L2): SafeCast. `slashedBase <= drawableBase <= stakedWei`
-            // (uint128) by construction, so defense-in-depth.
-            listing.stakedWei -= slashedBase.toUint128();
-            // M22.4 (M-REP): the slashed base leaves the aggregate.
-            publisherLockedStakeWei[listing.publisher] -= slashedBase;
-            emit StakeSlashed(listingIdx, escrowId, slashedBase);
-
-            // Jurors paid the full jurorPool: fromStakeJurors (base) + appealHeld
-            // (bucket) + buyerCourtCostGap (buyer prepaid). The gap is the
-            // SHORTFALL in the base-backed snapshot portion only — the appeal-
-            // held portion is always covered by the bucket, so it is NOT part
-            // of the gap (pre-H2 it used jurorPool here, which underflowed
-            // `buyerCourtRefund` once a concurrent escrow drained the base).
-            uint256 buyerCourtCostGap = baseCourtCost - fromStakeJurors;
-            if (majority.length > 0) {
-                uint256 payoutPerJuror = jurorPool / majority.length;
-                for (uint i = 0; i < majority.length; i++) {
-                    escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
-                }
-                // M22.0 (L5): sweep the indivisible remainder to the fee store
-                // so no wei is stranded — keeps the solvency books exactly tight
-                // (precondition for M22.1's exact balance equation).
-                escrowState.feeStoreBalanceWei += jurorPool - payoutPerJuror * majority.length;
-            } else {
-                escrowState.feeStoreBalanceWei += jurorPool;
-            }
-            escrowState.feeStoreBalanceWei += fromStakePlatform;
-
-            // Buyer's refund:
-            //   (a) buyer's deterrence (D) refunds in full;
-            //   (b) buyer's court-stake side returns to buyer LESS the
-            //       publisher's contingent that stayed on buyer's side
-            //       (loserContingentRefund — publisher = loser);
-            //   (c) the under-staked gap (buyerCourtCostGap) is what the
-            //       buyer "loses" funding jurors directly per SR1.
-            uint256 buyerCourtRefund =
-                uint256(buyerCourtStakeWei[escrowId]) - loserContingentRefund - buyerCourtCostGap;
-            escrowState.pendingWithdrawals[buyer] += deterrenceWei + buyerCourtRefund;
-
-            // Loser contingent refund (publisher) — their contributions to
-            // buyer's side return to them.
-            if (loserContingentRefund > 0) {
-                escrowState.pendingWithdrawals[listing.publisher] += loserContingentRefund;
-            }
-            // Drain bookkeeping. H2: the appeal-held bucket was consumed into
-            // the juror pool above — zero it alongside the court-stake slots.
-            publisherCourtStakeWei[escrowId] = 0;
-            buyerCourtStakeWei[escrowId] = 0;
-            publisherAppealHeldWei[escrowId] = 0;
-        } else {
-            // SELLER WINS (buyer loses). Jurors paid from buyer's court-
-            // stake side; platform paid buyer's deterrence. Publisher keeps
-            // their initial-snapshot court-stake in `listing.stakedWei`
-            // (SR1: untouched on seller-wins — `_unlockStake` returns it on
-            // the sold-out branch). Only appeal-driven additions resolve here:
-            // publisher's own appeal top-ups refund to publisher; buyer's
-            // contingent contribs (buyer = loser) refund to buyer. M22.2a (H2):
-            // both now drain from the per-escrow `publisherAppealHeldWei`
-            // bucket (not the shared `listing.stakedWei`), so `listing.stakedWei`
-            // is left fully intact on a seller win — no clamp can mask a
-            // cross-escrow base drain here any more.
-            uint256 jurorPool = uint256(buyerCourtStakeWei[escrowId]);
-            if (majority.length > 0) {
-                uint256 payoutPerJuror = jurorPool / majority.length;
-                for (uint i = 0; i < majority.length; i++) {
-                    escrowState.pendingWithdrawals[majority[i]] += payoutPerJuror;
-                }
-                // M22.0 (L5): sweep the indivisible remainder to the fee store
-                // so no wei is stranded — keeps the solvency books exactly tight
-                // (precondition for M22.1's exact balance equation).
-                escrowState.feeStoreBalanceWei += jurorPool - payoutPerJuror * majority.length;
-            } else {
-                escrowState.feeStoreBalanceWei += jurorPool;
-            }
-            escrowState.feeStoreBalanceWei += deterrenceWei;
-            emit BuyerFeeSlashed(listingIdx, escrowId, jurorPool + deterrenceWei);
-
-            // Refund publisher's own appeal top-ups (the portion of
-            // publisher-side growth that the publisher actually paid in,
-            // separate from buyer's contingent contribs which refund to
-            // buyer below). Initial snapshotCourtCostWei stays in
-            // `listing.stakedWei` so the SR1 invariant (stake untouched on
-            // seller-wins) holds at round 0.
-            //
-            //   publisherCourtStakeWei = snapshot + publisher own + buyer contingent
-            //   publisherAppealOwn     = publisher own = publisherCourtStakeWei
-            //                            - snapshot - loserContingentRefund.
-            //
-            // (loserContingentRefund is the buyer-as-loser's contingent
-            // contribs that went to publisher's side.)
-            uint256 publisherAppealOwn =
-                uint256(publisherCourtStakeWei[escrowId]) -
-                    uint256(listing.snapshotCourtCostWei) -
-                    loserContingentRefund;
-            // H2: the appeal-held bucket holds EXACTLY this escrow's appeal
-            // portion (publisher own + buyer contingent == publisherAppealOwn
-            // + loserContingentRefund). Drain it from the per-escrow bucket
-            // (which zeroes it and reverts on any drift) — the old masking
-            // clamp against `listing.stakedWei` is deleted: with appeal funds
-            // de-shared, a refund can never exceed the per-escrow bucket, so
-            // the only thing the clamp ever did was hide the H2 insolvency
-            // (clamped deduction + full refund). `listing.stakedWei` (base
-            // deterrence stake) is untouched on a seller win (SR1).
-            uint256 stakeDeduction = publisherAppealOwn + loserContingentRefund;
-            // M22.8 (L2): SafeCast. The bucket holds EXACTLY this escrow's appeal
-            // portion (== stakeDeduction) by construction, so defense-in-depth.
-            publisherAppealHeldWei[escrowId] -= stakeDeduction.toUint128();
-
-            if (publisherAppealOwn > 0) {
-                escrowState.pendingWithdrawals[listing.publisher] += publisherAppealOwn;
-            }
-            if (loserContingentRefund > 0) {
-                escrowState.pendingWithdrawals[buyer] += loserContingentRefund;
-            }
-            publisherCourtStakeWei[escrowId] = 0;
-            buyerCourtStakeWei[escrowId] = 0;
-        }
-    }
+    // M26.0b: `_applyContingentSettlement` was extracted into the external
+    // delegatecall library `SettlementLib.applyContingentSettlement` to reclaim
+    // ~1,240 B of gate bytecode under EIP-170 (the contingent-refund walk +
+    // juror/platform routing). `finalizeIfAppealWindowClosed` calls it directly,
+    // passing the gate's storage as pointers + the gate-computed `finalRound`.
+    // See EIP-170-CODE-SIZE-REDUCTION-STRATEGIES.md §5.5.
 
     function _disputeIdForEscrow(uint256 escrowId) internal view returns (uint256) {
         uint256 disputeIdPlusOne = escrowDispute[escrowId];
