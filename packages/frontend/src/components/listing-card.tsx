@@ -243,7 +243,7 @@ export function ListingCardSkeleton() {
         {/* Left column — mirrors `flex flex-col flex-1 gap-1` */}
         <div class="flex flex-col flex-1 gap-1 w-full">
           {/* h5 title: text-xl line-box = 1.75rem */}
-          <Skeleton class="h-7 w-3/4 max-w-[16rem]" />
+          <Skeleton class="h-7 w-3/4 max-w-64" />
           {/* byline row: text-sm line-box = 1.25rem (mt-1 like the real byline) */}
           <Skeleton class="h-5 w-1/2 max-w-48 mt-1" />
           {/* badges row: badge-sm height = 1.25rem, three pills + gap-2, mt-1 */}

@@ -40,7 +40,7 @@ export function RatingBadge({
     // so the 20px line-box matches → no shift when the rating arrives.
     return (
       <span class={cls}>
-        <Skeleton tag="span" class="inline-block h-[1em] w-[8rem] align-middle" />
+        <Skeleton tag="span" class="inline-block h-[1em] w-32 align-middle" />
       </span>
     );
   }
