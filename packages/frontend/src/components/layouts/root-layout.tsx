@@ -161,7 +161,9 @@ function TopHeader() {
                   setChain(next);
                 }}
               >
-                <option value={mainnet.id}>Ethereum (Mainnet)</option>
+                <option value={mainnet.id} disabled>
+                  Ethereum (Mainnet) — coming soon
+                </option>
                 <option value={sepolia.id}>Sepolia (Testnet)</option>
                 <option value={localhost.id}>Hardhat (Local)</option>
               </select>

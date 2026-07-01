@@ -12,7 +12,10 @@ const ChainContext = createContext<ChainContextType | null>(null);
 export function ChainProvider({ children }: { children: ComponentChildren }) {
   const [chain, setChainState] = useState<Chain>(() => {
     const saved = localStorage.getItem("selectedChain");
-    if (saved === "mainnet") return mainnet;
+    // Mainnet is non-selectable in v1 (no FHE deployment there) — coerce a stale
+    // "mainnet" selection to Sepolia rather than honoring it (B). `featuresFor`
+    // stays the single source of truth for capability; this just keeps a returning
+    // user off a chain the now-disabled <option> can no longer pick.
     if (saved === "sepolia") return sepolia;
     if (saved === "localhost") return localhost; // preserve an explicit local-dev selection
     return sepolia; // Default to Sepolia (the supported remote/testnet target)
