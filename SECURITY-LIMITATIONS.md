@@ -9,7 +9,9 @@ rating soft-signal (§5) for hardening, in later versions.
 The remediation track (M22) hardened the contract's _money_ paths — per-escrow coverage reservation,
 reputation honesty, locked-fund fixes, and a global solvency invariant. What follows is what v1 does
 **not** yet guarantee. None of these break the wallet-only-payout or solvency invariants; they are
-trust / decentralization / privacy limitations, disclosed so buyers and sellers can self-select.
+trust, decentralization, privacy, and liveness limitations, disclosed so buyers and sellers can
+self-select. §1–§5 are contract-level; §6–§9 cover the frontend / operational and court-mechanics
+residuals surfaced by the pre-launch security review.
 
 ## 1. Verdicts are fully centralized (M2)
 
@@ -64,6 +66,13 @@ across many listings such that the aggregate _displayed_ trust overstates the pe
 backing — but only on the soft reputation signal, **never** on the hard per-escrow reservation a
 buyer actually locks in at buy.
 
+**This is a real buyer-harm, not merely a display artifact.** A buyer who leans on the displayed
+Trust % for a listing they purchase with **zero** reserved coverage (`minCoverageWei = 0`) can be
+misled: the soft signal may read high on stake that backs a _different_ listing, while the copy they
+bought has no slashable backing of its own. The hard guarantee exists only for the coverage a buyer
+**reserves at buy** — a zero-coverage purchase inherits none of it. Read the Trust % alongside the
+coverage you actually reserve, never as a substitute for it.
+
 > **This disclosure is the hard ship-gate for the v1 redeploy (M22.6).** See
 > `SECURITY_REMEDIATION_SPEC.md` (internal) §2.2.
 
@@ -109,6 +118,71 @@ pool (M19) that removes the ~free sock-puppet self-deal (§2), and by weighting 
 stake-backed, dispute-free purchases. Until then, treat the average as one weak input alongside the
 hard, un-dilutable per-escrow coverage a buyer reserves at buy (§3) — and read the rating **count**,
 not just the score.
+
+## 6. Fund-recovery & liveness residuals (v1 frontend)
+
+These are **not** protocol fund-locks — the wallet-only-payout and solvency invariants hold, and in
+every case the funds are recoverable on-chain. They are UX / recovery gaps the app does not yet fully
+paper over. (The pre-launch review's two other locked-fund items — the standalone-delist proxy refund
+and the party-driven finalize's relayer dependency — were **fixed** in the frontend before launch: a
+delist now sweeps its refund to the wallet, and the finalize surfaces a relayer-retry affordance.)
+
+- **M-LOCK3 — stake commits before the Arweave upload confirms.** Publishing lands the listing +
+  stake on-chain first, then streams the encrypted bundle to Arweave via Turbo. If the device dies
+  between the on-chain commit and the upload, the listing is live-but-contentless with stake
+  committed. It is recoverable via the IndexedDB-backed **`PendingUploadsBanner` resume** (and the
+  "Finish upload" flow on the account page), but **only on Sepolia with the same wallet + re-derived
+  burner** — the AES key is reconstructed from the wallet-bound on-chain FHE handle and is never
+  persisted, so a lost wallet forfeits the recovery. **Roadmap:** a staging sentinel so a listing is
+  only feed-visible once its bundle is confirmed live.
+- **L2 — a burner is unrecoverable if its controlling wallet is lost.** The burner is an HKDF of a
+  deterministic wallet EIP-712 signature (never stored), so losing the wallet loses the burner — and
+  any ETH or Turbo credit on it, plus the M-LOCK3 recovery path. This is by design (no persisted key
+  material); it compounds M-LOCK3.
+- **L3 — the withdraw UI is Sepolia-gated.** `pendingWithdrawals[wallet]` is a plain ETH balance that
+  can be drained from any chain, but the withdraw surfaces (`ClaimSettlement` / `ClaimableBalance` /
+  the burner sweep) render only where `featuresFor(chainId).fheWritesEnabled` (Sepolia). A user
+  viewing another chain sees no exit — **funds are safe, the button is just hidden.** Switch to
+  Sepolia to withdraw.
+
+## 7. The Content-Security-Policy ships only in the production build (L6)
+
+The strict CSP (no `unsafe-inline`, gated `img-src` / `connect-src`) that backstops the markdown
+sanitizer is injected as a `<meta>` tag by the **production Vite build only**. Under `pnpm dev`, or if
+the static bundle is re-hosted behind a server that strips the meta, the app runs **without** the CSP
+backstop — the DOMPurify allow-list + URL guards are then the sole defense (they are designed to hold
+on their own; the CSP is defense-in-depth). The public deployment is a production build, so the CSP is
+present there. **Roadmap:** serve the CSP as an HTTP response header at the hosting layer so it is
+host-independent.
+
+## 8. A juror's burner key can grief the vote quorum (audit Finding 6)
+
+`castVote` resolves the voter's wallet **live** on every vote via `burnerOwner[burnerEOA]`, and that
+mapping is mutable (`revokeBurner` / `fundAndRegister`). A holder of a **juror** burner's key
+(inherently an insider / key-leak scenario — the v1 voters are `{admin, ai1, ai2}`) can revoke or
+rebind it mid-dispute, DoSing that juror's quorum slot → a forced no-majority → `AwaitingRetrial` /
+the 50/50 fallback. This is **liveness, not vote theft**: rebinding to an arbitrary outsider wallet is
+blocked by `NotAuthorizedVoter`, and existing listings / escrows are immune (their publisher / buyer
+are sealed addresses). **Roadmap:** snapshot voter resolution at dispute-open instead of reading it
+live per vote.
+
+## 9. Duplicate-ballot finalize DoS — closed by C1, real-KMS behavior unverified (audit Finding 3)
+
+A pre-launch finding: an attacker who could occupy ≥2 of the three juror slots could write **identical**
+ciphertext handles into two ballot slots, so that finalize's `publicDecrypt([H, H, H_other])` — a list
+with a duplicate — would be rejected by the KMS and wedge the dispute (the disputed escrow's funds
+locked). **This is closed by C1** (the M26.0 canonical-proxy authentication in `_resolveWallet`): the
+burner-proxy spoof was the prerequisite for occupying a second juror slot, and C1 blocks it, so no
+anon can plant duplicate handles.
+
+One honesty caveat remains. The DoS was probed against the pinned **mock** coprocessor
+(`@fhevm/mock-utils`), which **de-dupes** identical handles — it accepted the duplicate list and
+returned a valid proof, so the DoS never fired there. But the gate's `_initBallots` comment assumes the
+**real KMS rejects** duplicates — the _opposite_ of the observed mock behavior. So the real-Sepolia-KMS
+duplicate-handle behavior is **unverified** (a live KMS test is deferred). Either way C1 removes the
+only path to _planting_ duplicates, so the escalation is closed regardless; we disclose the
+unverified-KMS caveat for completeness. **Roadmap:** a live-KMS duplicate-handle test, plus optional
+defense-in-depth rejecting a `castVote` ballot handle that collides with another slot.
 
 ## What v1 _does_ guarantee
 
