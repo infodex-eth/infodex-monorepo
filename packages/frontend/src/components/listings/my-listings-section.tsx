@@ -495,7 +495,16 @@ function OwnedListingRow({
     setPending("delist");
     try {
       const { burnerBalanceWei, maxFeePerGas } = await readBurnerSituation(deps);
-      await delistListing({ listingIdx, burnerBalanceWei, maxFeePerGas }, deps);
+      // Read the proxy's current balance so the delist batch can sweep the
+      // refund — plus anything stranded by an earlier standalone delist — back
+      // to the wallet (M-LOCK1). Bounded point-read, no log scan. `stakedWei`
+      // is reliable here: delist is gated on `liveEscrowCount === 0`, so no
+      // settlement can move it, and the publisher's own top-ups refresh the feed.
+      const proxyBalanceWei = await deps.publicClient.getBalance({ address: deps.proxyAddr });
+      await delistListing(
+        { listingIdx, stakedWei: listing.stakedWei, proxyBalanceWei, burnerBalanceWei, maxFeePerGas },
+        deps
+      );
       onActionDone();
     } catch (err: any) {
       setActionError(errMessage(err));
@@ -655,7 +664,7 @@ function OwnedListingRow({
             <h3 class="font-bold text-lg m-0 mb-2">Delist “{title}”?</h3>
             <p class="text-sm text-base-content/70 m-0">
               The listing will be removed from the marketplace and its {stakeEth} ETH stake refunded
-              to your burner proxy.
+              to your wallet.
             </p>
             <div class="modal-action">
               <button

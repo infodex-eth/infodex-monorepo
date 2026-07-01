@@ -255,11 +255,15 @@ describe("topUpListingStake", () => {
 });
 
 describe("delistListing", () => {
-  it("emits executeBatch with a single delistListing call and zero outer value", async () => {
+  it("appends a wallet sweep of the refund (+ stranded proxy balance) after delist; outer value 0n (M-LOCK1)", async () => {
     const deps = makeDeps();
+    const stakedWei = 9_000_000_000_000_000n; // refunded to the proxy by delist
+    const proxyBalanceWei = 1_000n; // stranded by an earlier standalone delist
     await delistListing(
       {
         listingIdx: 5n,
+        stakedWei,
+        proxyBalanceWei,
         burnerBalanceWei: 10n ** 18n,
         maxFeePerGas: 30_000_000_000n,
       },
@@ -269,7 +273,39 @@ describe("delistListing", () => {
     const broadcast = (deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"]).sendRawTransaction.mock.calls[0][0]
       .serializedTransaction as Hex;
     const parsed = parseTransaction(broadcast);
-    // viem omits `value` when it serializes 0n.
+    // Outer executeBatch value stays 0n — the sweep is funded by the proxy's own
+    // refund balance, not forwarded from the burner. viem omits a 0n value.
+    expect(parsed.value ?? 0n).toBe(0n);
+    const inner = decodeFunctionData({ abi: BurnerProxy.abi, data: parsed.data as Hex });
+    const innerCalls = inner.args?.[0] as ReadonlyArray<{ to: Address; value: bigint; data: Hex }>;
+    expect(innerCalls).toHaveLength(2);
+    // First entry: the delist itself (zero value).
+    const decoded = decodeFunctionData({ abi: FHEListingsGate.abi, data: innerCalls[0].data });
+    expect(decoded.functionName).toBe("delistListing");
+    expect(decoded.args?.[0]).toBe(5n);
+    expect(innerCalls[0].value).toBe(0n);
+    // Second entry: sweep the WHOLE post-refund proxy balance to the WALLET.
+    expect(innerCalls[1].to.toLowerCase()).toBe(WALLET_ADDR.toLowerCase());
+    expect(innerCalls[1].value).toBe(proxyBalanceWei + stakedWei);
+    expect(innerCalls[1].data).toBe("0x");
+  });
+
+  it("omits the sweep entry when there is nothing to return", async () => {
+    const deps = makeDeps();
+    await delistListing(
+      {
+        listingIdx: 5n,
+        stakedWei: 0n,
+        proxyBalanceWei: 0n,
+        burnerBalanceWei: 10n ** 18n,
+        maxFeePerGas: 30_000_000_000n,
+      },
+      deps,
+    );
+
+    const broadcast = (deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"]).sendRawTransaction.mock.calls[0][0]
+      .serializedTransaction as Hex;
+    const parsed = parseTransaction(broadcast);
     expect(parsed.value ?? 0n).toBe(0n);
     const inner = decodeFunctionData({ abi: BurnerProxy.abi, data: parsed.data as Hex });
     const innerCalls = inner.args?.[0] as ReadonlyArray<{ to: Address; value: bigint; data: Hex }>;

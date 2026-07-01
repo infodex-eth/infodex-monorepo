@@ -256,17 +256,30 @@ export async function topUpListingStake(
   );
 }
 
-/** Delist an active listing. The contract refunds `stakedWei` directly
- *  to `msg.sender` (the proxy) per spec §3.1.3. The proxy holds the
- *  refunded ETH until the next batch entry consumes it — for a
- *  standalone delist there is no next entry, so the refund stays on the
- *  proxy. (Future milestone: add a third batch entry that forwards the
- *  refund to the publisher's wallet via the proxy's `withdrawTo`-style
- *  helper; for now the proxy retains it, recoverable through the
- *  bundled relist flow or M19's juror-pool changes.) */
+/** Delist an active listing and sweep the refund back to the wallet (M-LOCK1).
+ *
+ *  The contract refunds `stakedWei` to `msg.sender` (the proxy) per spec
+ *  §3.1.3. For a STANDALONE delist there is no follow-on batch entry to consume
+ *  that refund, so it previously stranded on the proxy — recoverable only
+ *  through the bundled relist. This appends a final sweep entry that forwards
+ *  the proxy's whole post-refund balance (`proxyBalanceWei + stakedWei`: the
+ *  fresh refund PLUS anything stranded by an earlier standalone delist) to the
+ *  WALLET, so every delisted stake terminates at the wallet (wallet-only-payout
+ *  invariant) and nothing strands.
+ *
+ *  `stakedWei` (the refund) and `proxyBalanceWei` are read by the caller from
+ *  bounded getters before the batch. The sweep value is fixed in calldata and
+ *  `executeBatch` forwards it from the proxy's OWN balance (the refund funds
+ *  it), so the outer `executeBatch.msg.value` stays 0n. */
 export async function delistListing(
   input: {
     readonly listingIdx: bigint;
+    /** Listing stake the contract refunds to the proxy — read fresh from a
+     *  getter before delisting. */
+    readonly stakedWei: bigint;
+    /** Proxy ETH balance BEFORE the delist — folds any earlier-stranded refund
+     *  into the same sweep so it, too, returns to the wallet. */
+    readonly proxyBalanceWei: bigint;
     readonly burnerBalanceWei: bigint;
     readonly maxFeePerGas: bigint;
     readonly walletBufferWei?: bigint;
@@ -274,16 +287,25 @@ export async function delistListing(
   },
   deps: StakeOpDeps,
 ): Promise<StakeOpResult> {
-  const { listingIdx, burnerBalanceWei, maxFeePerGas } = input;
+  const { listingIdx, stakedWei, proxyBalanceWei, burnerBalanceWei, maxFeePerGas } = input;
   const walletBufferWei = input.walletBufferWei ?? DEFAULT_STAKE_WALLET_BUFFER_WEI;
 
   const gasCeilingWei = maxFeePerGas * STAKE_BATCH_GAS_LIMIT;
   const walletTopUpWei =
     burnerBalanceWei >= gasCeilingWei ? 0n : gasCeilingWei - burnerBalanceWei + walletBufferWei;
 
+  // Sweep the proxy's whole post-refund balance to the wallet. Funded from the
+  // proxy's own balance (the delist refund), so the outer executeBatch value
+  // stays 0n. Skip the entry when there's nothing to return.
+  const sweepValueWei = proxyBalanceWei + stakedWei;
+  const calls: ProxyCall[] = [encodeDelistListingCall({ listingIdx })];
+  if (sweepValueWei > 0n) {
+    calls.push({ to: deps.walletAddr, value: sweepValueWei, data: "0x" });
+  }
+
   return executeBurnerBatch(
     {
-      calls: [encodeDelistListingCall({ listingIdx })],
+      calls,
       executeBatchValueWei: 0n,
       walletTopUpWei,
       onPhase: input.onPhase,
