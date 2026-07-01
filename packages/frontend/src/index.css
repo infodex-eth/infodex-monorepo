@@ -13,12 +13,17 @@
     business --prefersdark;
 }
 
-/* DaisyUI radius overrides */
+/* DaisyUI radius overrides + brand accent (A5.2). `--color-info` = azure #0291d5
+   drives the active-nav highlight (`text-info`, root-layout) and the court modals
+   (submit-evidence / raise-dispute) to the same brand azure in BOTH light
+   (corporate) and dark (business); no `--color-info` was set before. */
 [data-theme="corporate"],
 [data-theme="business"] {
   --radius-selector: 2px;
   --radius-field: 3px;
   --radius-box: 4px;
+  --color-info: #0291d5;
+  --color-info-content: #ffffff;
 }
 
 /* Recolor DaisyUI tabs-lift borders */
