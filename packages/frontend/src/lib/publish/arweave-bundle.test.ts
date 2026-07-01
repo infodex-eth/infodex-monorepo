@@ -141,8 +141,8 @@ describe("buildSignedBundle", () => {
     // detect drift introduced by a future arbundles bump, an inadvertent
     // anchor injection, or tag-order reshuffling. Values produced by this
     // test under Node + happy-dom on first green CI. M26.1: metaEvidence.idHex +
-    // manifestId regenerated after the InfoDEX→infodex rename flipped the
-    // erc1497 `category` string ("infodex listing"); publicMd/privateEnc are
+    // manifestId regenerated after the brand rename flipped the erc1497
+    // `category` string to "infodex listing"; publicMd/privateEnc are
     // domain-independent and unchanged.
     const bundle = await buildSignedBundle(BASE_ARGS);
     expect(bundle.publicMd.idHex).toBe(

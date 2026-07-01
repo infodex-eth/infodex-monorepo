@@ -36,8 +36,8 @@ const BURNER_FIXTURE_KEY = "0x4f96e4bde6e17162ad6d9fc9b96fa5ce81a838479eabb38bcf
 /// frontend modules themselves.
 const VOTER_KEY = "0x" + "01".repeat(32);
 const VOTER_CHAIN_ID = 11155111;
-// M26.1: regenerated after the `InfoDEX → infodex` EIP-712 domain-name rename
-// (the derivation domain `name` flipped, so these three domain-dependent vectors
+// M26.1: regenerated after the brand rename flipped the EIP-712 domain `name`
+// to `infodex` (so these three domain-dependent vectors
 // moved). Recomputed via the frontend viem path (viem `privateKeyToAccount`
 // `signTypedData` → `masterFromSignature` → HKDF `deriveBurnerPrivateKey`); the
 // node/ethers path below is asserted byte-identical to them, so a green run is
