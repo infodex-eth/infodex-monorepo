@@ -1,5 +1,6 @@
-import { Route, Router, Switch, Redirect } from "wouter-preact";
+import { Route, Router, Switch, Redirect, Link } from "wouter-preact";
 import { useStrictHashLocation } from "./lib/hashrouter-path-sanitizer";
+import { EmptyState } from "@/components/ui";
 import RootLayout from "./components/layouts/root-layout";
 import HomePage from "./components/pages/home";
 import AccountPageLayout from "./components/pages/account";
@@ -62,7 +63,15 @@ export function App() {
             <Route path="/dev/turbo" component={TurboUploadTester} />
           )}
 
-          <Route>404</Route>
+          <Route>
+            <div class="flex flex-col items-center justify-center min-h-[50vh]">
+              <EmptyState title="Page not found" hint="That route doesn't exist or has moved.">
+                <Link href="/" class="btn btn-primary btn-sm">
+                  Go home
+                </Link>
+              </EmptyState>
+            </div>
+          </Route>
         </Switch>
       </RootLayout>
     </Router>

@@ -13,8 +13,8 @@ window, with an on-chain court to arbitrate disputes.
   description are stored permanently on Arweave.
 - **Buy.** You pay the listing price into escrow from your wallet in a single
   prompt. After the seller's finality window you decrypt and download the file.
-- **Disputes.** Within the challenge window a buyer can raise a dispute. A juror
-  set rules on it, and stake backs the outcome.
+- **Disputes.** Within the challenge window a buyer can raise a dispute. An
+  on-chain court rules on it, and staked collateral backs the outcome.
 - **Burner identity.** Write actions are signed by a burner key deterministically
   derived from one wallet signature, so publishing doesn't spam your wallet with
   prompts. It lives in memory only and is re-derived on demand.
