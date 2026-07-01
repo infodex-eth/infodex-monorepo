@@ -59,19 +59,32 @@ export async function finalizeCourtRound(
   assertFheWritesEnabled(deps.chainId);
 
   // (c) No block-wait. When fewer than three voted, close the round via the
-  // permissionless `requestFinalize`; the contract reverts if the vote window is
-  // still open (`availableAction` only offers this once the round is finalizable,
-  // and `friendlyDisputeError` + a re-read recover from a state race).
+  // permissionless `requestFinalize` so its ballots become publicly decryptable.
+  // This is a plain on-chain tx (NO relayer), so it succeeds even during a
+  // relayer outage — the outage instead hits `publicDecrypt` below. On a manual
+  // RETRY after such an outage the round is already decryptable, so a second
+  // `requestFinalize` is redundant and may revert; swallow that and proceed so
+  // the retry actually finalizes (M-LOCK2). A genuinely-not-finalizable round
+  // (state race — vote window still open, which `availableAction` normally gates
+  // out) instead surfaces downstream as a `publicDecrypt` failure that
+  // `friendlyDisputeError` maps to the relayer-retry copy.
   if (!allVoted) {
-    const requestHash = await deps.walletClient.writeContract({
-      address: JurorCourt.address,
-      abi: JurorCourt.abi,
-      functionName: "requestFinalize",
-      args: [disputeId],
-      account: deps.walletAddr,
-      chain: deps.walletChain,
-    });
-    await deps.publicClient.waitForTransactionReceipt({ hash: requestHash });
+    try {
+      const requestHash = await deps.walletClient.writeContract({
+        address: JurorCourt.address,
+        abi: JurorCourt.abi,
+        functionName: "requestFinalize",
+        args: [disputeId],
+        account: deps.walletAddr,
+        chain: deps.walletChain,
+      });
+      await deps.publicClient.waitForTransactionReceipt({ hash: requestHash });
+    } catch (err) {
+      console.warn(
+        "[finalize] requestFinalize failed — likely already requested on a prior attempt; proceeding to decrypt",
+        err
+      );
+    }
   }
 
   // Read the fast-lane voter set on-chain (never hardcoded), then each juror's

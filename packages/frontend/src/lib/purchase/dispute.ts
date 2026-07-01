@@ -927,5 +927,18 @@ export function friendlyDisputeError(err: unknown): string {
   if (/InsufficientFunds|insufficient funds/i.test(msg)) {
     return "Your wallet doesn't have enough ETH for the dispute stake + gas.";
   }
+  // The party-driven finalize (`finalizeRuling`) reveals the verdict through
+  // Zama's decryption relayer (`publicDecrypt`). A relayer outage is transient
+  // and finalizing is permissionless, so surface both — the fix is simply to
+  // retry (M-LOCK2). No funds move while the escrow waits.
+  if (
+    /relayer|public[\s-]?decrypt|decryption (proof|service|relayer)|\bKMS\b|coprocessor/i.test(msg)
+  ) {
+    return (
+      "The Zama decryption relayer is temporarily unavailable — it reveals the verdict so the " +
+      "ruling can be finalized. Retry in a moment; finalizing is permissionless (anyone, including " +
+      "a keeper, can drive it) and no funds are at risk while it waits."
+    );
+  }
   return msg;
 }

@@ -120,6 +120,7 @@ export function DisputeRowActions({
       )}
 
       {flow.ready ? (
+        <>
         <div class="flex flex-wrap items-center gap-2">
           {action === "raise" && row.listing && (
             <button
@@ -217,6 +218,18 @@ export function DisputeRowActions({
             </button>
           )}
         </div>
+        {/* M-LOCK2 — surface the relayer liveness dependency + retry affordance
+            proactively (not only on error). Finalizing reveals the verdict via
+            Zama's decryption relayer and is permissionless, so an outage is a
+            transient "retry later", never a stuck escrow. */}
+        {action === "finalizeRuling" && (
+          <p class="text-sm text-base-content/60 m-0">
+            Finalizing reveals the verdict through Zama's decryption relayer. It's permissionless —
+            anyone (including a keeper) can drive it — so if the relayer is briefly unavailable, just
+            retry; your funds stay in escrow until it settles.
+          </p>
+        )}
+        </>
       ) : (
         flow.notReadyReason && <p class="text-sm text-base-content/60 m-0">{flow.notReadyReason}</p>
       )}

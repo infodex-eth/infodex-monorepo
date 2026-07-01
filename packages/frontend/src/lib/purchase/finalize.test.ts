@@ -85,6 +85,23 @@ describe("finalizeCourtRound — party-driven court finalize (M2 port)", () => {
     expect(argsOf(writeContract, 1)).toEqual([7n, CLEAR, PROOF]);
   });
 
+  it("retry-safe: a reverting requestFinalize (already requested) still proceeds to finalize (M-LOCK2)", async () => {
+    const { deps, writeContract } = makeDeps();
+    // Simulate a manual retry after a relayer outage: the round was already
+    // marked decryptable by the prior attempt, so this requestFinalize reverts;
+    // finalize must still run with the freshly-decrypted tally.
+    (writeContract as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error("execution reverted: AlreadyDecryptable"))
+      .mockResolvedValue("0xhash");
+
+    const res = await finalizeCourtRound({ disputeId: 7n, round: 0, allVoted: false }, deps);
+
+    expect(fnNames(writeContract)).toEqual(["requestFinalize", "finalize"]);
+    expect(publicDecryptMock).toHaveBeenCalledWith([H_ADMIN, H_AI1, H_AI2]);
+    expect(argsOf(writeContract, 1)).toEqual([7n, CLEAR, PROOF]);
+    expect(res.round).toBe(0);
+  });
+
   it("all-voted: skips requestFinalize and finalizes directly", async () => {
     const { deps, writeContract } = makeDeps();
 
