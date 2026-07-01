@@ -3,7 +3,7 @@
   "chainId": "11155111",
   "contracts": {
     "BurnerProxy": {
-      "address": "0xBD4CaA5830ef12aAa53F5d84d8c04cE1A7A233bF",
+      "address": "0xB51F478B9942749a2B2Bd1A31C61288BbB5BDa9c",
       "abi": [
         {
           "inputs": [
@@ -71,7 +71,7 @@
       ]
     },
     "BurnerProxyFactory": {
-      "address": "0x200d7C582AefbB0Fb62166cCEDae4c5cEdA7214F",
+      "address": "0x5fc26BFc50969E77686E9A28a0005b24EB1D1a4E",
       "abi": [
         {
           "inputs": [],
@@ -138,7 +138,7 @@
       ]
     },
     "BurnerRegistry": {
-      "address": "0x08ef3f006FbD7F95f623aED5bEd4705746DE7992",
+      "address": "0xdc4e182884c8d2e74ADe429443127BEccBa58f3a",
       "abi": [
         {
           "inputs": [],
@@ -393,7 +393,7 @@
       ]
     },
     "DoublyLinkedListingsLib": {
-      "address": "0x55F9eB61E9b186eb65310EB29A2e0Ff241E592F0",
+      "address": "0xeFffa2Caa31399820A83686068e1EA464E8b8Bad",
       "abi": [
         {
           "inputs": [],
@@ -423,7 +423,7 @@
       ]
     },
     "EscrowLib": {
-      "address": "0xe670e9a6AA8A175e2d72066BBc9E735aBd56d2e8",
+      "address": "0x3c356c4c9ED9d23eBDcb60f5034Fd500B4909633",
       "abi": [
         {
           "inputs": [],
@@ -586,7 +586,7 @@
       ]
     },
     "FHEListingsGate": {
-      "address": "0xF10a607Ea9E705344065339C28b623254675C3e0",
+      "address": "0x748A30BAE15927E5047660757011DEe81B7b0a86",
       "abi": [
         {
           "inputs": [
@@ -714,6 +714,11 @@
         },
         {
           "inputs": [],
+          "name": "FactoryAlreadySet",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "FeeBalanceIs0",
           "type": "error"
         },
@@ -740,6 +745,11 @@
         {
           "inputs": [],
           "name": "InvalidArbitrator",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidBurnerProxyFactory",
           "type": "error"
         },
         {
@@ -780,6 +790,11 @@
         {
           "inputs": [],
           "name": "NotAtFallbackTrigger",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "NotCanonicalProxy",
           "type": "error"
         },
         {
@@ -836,6 +851,11 @@
             }
           ],
           "name": "SafeCastOverflowedUintDowncast",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "SelfPurchase",
           "type": "error"
         },
         {
@@ -1053,7 +1073,7 @@
             },
             {
               "indexed": true,
-              "internalType": "enum FHEListingsGate.ReleaseStrategy",
+              "internalType": "enum ReleaseStrategy",
               "name": "releaseStrategy",
               "type": "uint8"
             },
@@ -1065,7 +1085,7 @@
             },
             {
               "indexed": false,
-              "internalType": "enum FHEListingsGate.NumCopiesCategory",
+              "internalType": "enum NumCopiesCategory",
               "name": "copies",
               "type": "uint8"
             },
@@ -1423,6 +1443,19 @@
         },
         {
           "inputs": [],
+          "name": "burnerProxyFactory",
+          "outputs": [
+            {
+              "internalType": "contract BurnerProxyFactory",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
+          "inputs": [],
           "name": "burnerRegistry",
           "outputs": [
             {
@@ -1558,12 +1591,12 @@
               "type": "uint64"
             },
             {
-              "internalType": "enum FHEListingsGate.NumCopiesCategory",
+              "internalType": "enum NumCopiesCategory",
               "name": "copies",
               "type": "uint8"
             },
             {
-              "internalType": "enum FHEListingsGate.ReleaseStrategy",
+              "internalType": "enum ReleaseStrategy",
               "name": "releaseStrategy",
               "type": "uint8"
             },
@@ -1858,7 +1891,7 @@
                   "type": "bool"
                 },
                 {
-                  "internalType": "enum FHEListingsGate.NumCopiesCategory",
+                  "internalType": "enum NumCopiesCategory",
                   "name": "copies",
                   "type": "uint8"
                 },
@@ -1868,12 +1901,12 @@
                   "type": "uint64"
                 },
                 {
-                  "internalType": "enum FHEListingsGate.ReleaseStrategy",
+                  "internalType": "enum ReleaseStrategy",
                   "name": "releaseStrategy",
                   "type": "uint8"
                 },
                 {
-                  "internalType": "enum FHEListingsGate.ListingStatus",
+                  "internalType": "enum ListingStatus",
                   "name": "status",
                   "type": "uint8"
                 },
@@ -1918,7 +1951,7 @@
                   "type": "uint128"
                 }
               ],
-              "internalType": "struct FHEListingsGate.Listing",
+              "internalType": "struct Listing",
               "name": "",
               "type": "tuple"
             }
@@ -2041,7 +2074,7 @@
                   "type": "bool"
                 },
                 {
-                  "internalType": "enum FHEListingsGate.NumCopiesCategory",
+                  "internalType": "enum NumCopiesCategory",
                   "name": "copies",
                   "type": "uint8"
                 },
@@ -2051,12 +2084,12 @@
                   "type": "uint64"
                 },
                 {
-                  "internalType": "enum FHEListingsGate.ReleaseStrategy",
+                  "internalType": "enum ReleaseStrategy",
                   "name": "releaseStrategy",
                   "type": "uint8"
                 },
                 {
-                  "internalType": "enum FHEListingsGate.ListingStatus",
+                  "internalType": "enum ListingStatus",
                   "name": "status",
                   "type": "uint8"
                 },
@@ -2101,7 +2134,7 @@
                   "type": "uint128"
                 }
               ],
-              "internalType": "struct FHEListingsGate.Listing[]",
+              "internalType": "struct Listing[]",
               "name": "listingsOut",
               "type": "tuple[]"
             },
@@ -2262,7 +2295,7 @@
               "type": "bool"
             },
             {
-              "internalType": "enum FHEListingsGate.NumCopiesCategory",
+              "internalType": "enum NumCopiesCategory",
               "name": "copies",
               "type": "uint8"
             },
@@ -2272,12 +2305,12 @@
               "type": "uint64"
             },
             {
-              "internalType": "enum FHEListingsGate.ReleaseStrategy",
+              "internalType": "enum ReleaseStrategy",
               "name": "releaseStrategy",
               "type": "uint8"
             },
             {
-              "internalType": "enum FHEListingsGate.ListingStatus",
+              "internalType": "enum ListingStatus",
               "name": "status",
               "type": "uint8"
             },
@@ -2511,6 +2544,19 @@
           "inputs": [
             {
               "internalType": "address",
+              "name": "_factory",
+              "type": "address"
+            }
+          ],
+          "name": "setBurnerProxyFactory",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
               "name": "_registry",
               "type": "address"
             }
@@ -2606,7 +2652,7 @@
       ]
     },
     "JurorCourt": {
-      "address": "0xee4a33778B34bDC5F8E72e549deF3ad92985B5a0",
+      "address": "0x40ba2CF1B5749c8Ea1583B8Cfd7188A08D9A93e7",
       "abi": [
         {
           "inputs": [
@@ -2636,7 +2682,17 @@
         },
         {
           "inputs": [],
+          "name": "ArbitrableAlreadySet",
+          "type": "error"
+        },
+        {
+          "inputs": [],
           "name": "BurnerNotRegistered",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "FactoryAlreadySet",
           "type": "error"
         },
         {
@@ -2647,6 +2703,16 @@
         {
           "inputs": [],
           "name": "InvalidAIVoters",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidArbitrable",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "InvalidBurnerProxyFactory",
           "type": "error"
         },
         {
@@ -2662,6 +2728,11 @@
         {
           "inputs": [],
           "name": "NotAuthorizedVoter",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "NotCanonicalProxy",
           "type": "error"
         },
         {
@@ -2708,6 +2779,11 @@
             }
           ],
           "name": "SenderNotAllowedToUseHandle",
+          "type": "error"
+        },
+        {
+          "inputs": [],
+          "name": "UnexpectedETH",
           "type": "error"
         },
         {
@@ -2967,6 +3043,19 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "arbitrable",
+          "outputs": [
+            {
+              "internalType": "contract IArbitrable",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "bytes",
@@ -3009,6 +3098,19 @@
               "internalType": "euint128",
               "name": "",
               "type": "bytes32"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
+          "inputs": [],
+          "name": "burnerProxyFactory",
+          "outputs": [
+            {
+              "internalType": "contract BurnerProxyFactory",
+              "name": "",
+              "type": "address"
             }
           ],
           "stateMutability": "view",
@@ -3462,6 +3564,32 @@
           "inputs": [
             {
               "internalType": "address",
+              "name": "_arbitrable",
+              "type": "address"
+            }
+          ],
+          "name": "setArbitrable",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "_factory",
+              "type": "address"
+            }
+          ],
+          "name": "setBurnerProxyFactory",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
               "name": "_registry",
               "type": "address"
             }
@@ -3483,6 +3611,27 @@
           ],
           "stateMutability": "view",
           "type": "function"
+        }
+      ]
+    },
+    "SettlementLib": {
+      "address": "0x9Be9c50CF2f84D8F3Dd2b4B64d6d56A14c9f5039",
+      "abi": [
+        {
+          "inputs": [
+            {
+              "internalType": "uint8",
+              "name": "bits",
+              "type": "uint8"
+            },
+            {
+              "internalType": "uint256",
+              "name": "value",
+              "type": "uint256"
+            }
+          ],
+          "name": "SafeCastOverflowedUintDowncast",
+          "type": "error"
         }
       ]
     }
