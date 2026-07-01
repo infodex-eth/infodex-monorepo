@@ -5,6 +5,7 @@ import {
   evidenceToBytes,
   metaEvidenceToBytes,
   parseEvidence,
+  parseMetaEvidence,
   ERC1497_INFODEX_QUESTION,
   ERC1497_INFODEX_RULING_TITLES,
   META_EVIDENCE_FILENAME,
@@ -142,6 +143,65 @@ describe("parseEvidence (untrusted-JSON sanitiser)", () => {
     expect(() => parseEvidence(null)).not.toThrow();
     expect(() => parseEvidence(Object.create(null))).not.toThrow();
     expect(() => parseEvidence("nonsense")).not.toThrow();
+  });
+});
+
+describe("parseMetaEvidence (untrusted-JSON sanitiser, L7)", () => {
+  it("round-trips a well-formed metaEvidence unchanged", () => {
+    const me = buildMetaEvidence(BASE_ARGS);
+    const parsed = parseMetaEvidence(JSON.parse(JSON.stringify(me)));
+    expect(parsed).toEqual(me);
+  });
+
+  it("caps every over-long renderable field", () => {
+    const parsed = parseMetaEvidence({
+      category: "c".repeat(500),
+      title: "t".repeat(500),
+      description: "d".repeat(20_000),
+      question: "q".repeat(2_000),
+      rulingOptions: { titles: ["x".repeat(2_000), "ok"], descriptions: ["y".repeat(2_000)] },
+      fileURI: "z".repeat(2_000),
+      infodex: {},
+    });
+    expect(parsed.category).toHaveLength(120);
+    expect(parsed.title).toHaveLength(200);
+    expect(parsed.description).toHaveLength(8000);
+    expect(parsed.question).toHaveLength(400);
+    expect(parsed.rulingOptions.titles[0]).toHaveLength(400);
+    expect(parsed.fileURI).toHaveLength(400);
+  });
+
+  it("coerces the infodex protocol fields to their expected types", () => {
+    const parsed = parseMetaEvidence({
+      infodex: {
+        ivHex: "not-hex",
+        fheHandleHex: "0xABCDEF",
+        priceCentsUSD: -5,
+        copies: 9,
+        releaseStrategy: "2", // a string, not the number 2
+        numCopies: "100",
+        title: 123,
+      },
+    });
+    expect(parsed.infodex.ivHex).toBe("0x"); // non-hex → 0x
+    expect(parsed.infodex.fheHandleHex).toBe("0xABCDEF"); // valid hex passthrough
+    expect(parsed.infodex.priceCentsUSD).toBe("0"); // negative → "0"
+    expect(parsed.infodex.copies).toBe(0); // out-of-band → 0
+    expect(parsed.infodex.releaseStrategy).toBe(0); // string, not number → 0
+    expect(parsed.infodex.numCopies).toBe("100");
+    expect(parsed.infodex.title).toBe(""); // non-string → ""
+  });
+
+  it("falls back to the canonical question + ruling options when absent", () => {
+    const parsed = parseMetaEvidence({});
+    expect(parsed.question).toBe(ERC1497_INFODEX_QUESTION);
+    expect(parsed.rulingOptions.titles).toEqual([...ERC1497_INFODEX_RULING_TITLES]);
+  });
+
+  it("never throws on null/garbage/prototype-less input", () => {
+    for (const bad of [null, undefined, 42, "str", [], true, Object.create(null)]) {
+      expect(() => parseMetaEvidence(bad)).not.toThrow();
+    }
   });
 });
 

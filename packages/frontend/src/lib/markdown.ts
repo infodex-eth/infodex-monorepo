@@ -1,15 +1,20 @@
 import { Marked, type Tokens } from "marked";
-import DOMPurify from "dompurify";
+import DOMPurify, { type Config } from "dompurify";
 import { getLocalMarkdown } from "./content-registry";
 
-// True only while sanitizing UNTRUSTED (safe-mode) markdown. Set synchronously in
-// processMarkdown immediately before DOMPurify.sanitize (there is no await between,
-// and the hook runs synchronously inside sanitize), so it always reflects the
-// in-flight call. Used by the IMG hook below to block remote image auto-loading.
-let untrustedRender = false;
+// Sanitize config for UNTRUSTED (safe-mode) markdown. The `UNTRUSTED_RENDER` flag
+// is threaded PER-CALL — it rides on the sanitize config object, which DOMPurify
+// hands to every hook as the 3rd argument (see the IMG hook below). This replaces
+// the old module-global `untrustedRender` boolean, which was correct only because
+// nothing awaited between setting it and the synchronous sanitize; a per-call flag
+// on the config can never desync from the in-flight render (L4).
+type SafeSanitizeConfig = Config & { UNTRUSTED_RENDER?: boolean };
 
 // Security Hook: Prevent Tabnabbing & enforce secure external links
-DOMPurify.addHook("afterSanitizeAttributes", function (node) {
+DOMPurify.addHook("afterSanitizeAttributes", function (node, _event, config) {
+  // Read the untrusted flag off THIS sanitize call's config (threaded per-call,
+  // never a module global) so it always matches the in-flight render.
+  const untrustedRender = (config as SafeSanitizeConfig).UNTRUSTED_RENDER === true;
   // Untrusted (safe-mode) content: strip every remote resource reference from any
   // surviving element so only inline data: images can load. This backstops the tag
   // allow-list at the ATTRIBUTE level — a tag that slips through (e.g. a <source>
@@ -182,11 +187,6 @@ export function processMarkdown(rawText: string, opts: { safe?: boolean } = {}):
 
   const rawHtml = (safe ? markedSafe : markedDefault).parse(text) as string;
 
-  // Gate the IMG hook to data:-only images on untrusted renders. Set immediately
-  // before the synchronous sanitize — there is no await between, so the flag always
-  // matches the in-flight call.
-  untrustedRender = safe;
-
   if (!safe) {
     // Trusted (local notes) content keeps the permissive default. The IMG hook
     // re-adds a validated max-height AFTER sanitization, so FORBID_ATTR:["style"]
@@ -203,7 +203,14 @@ export function processMarkdown(rawText: string, opts: { safe?: boolean } = {}):
   // <picture>) without re-sanitizing it in the same pass; the second pass iterates
   // the flattened tree so the hook's attribute strip runs on every surviving node
   // and any disallowed tag is dropped.
-  const safeConfig = { ALLOWED_TAGS: SAFE_TAGS, ALLOWED_ATTR: SAFE_ATTR, FORBID_ATTR: ["style"] };
+  // `UNTRUSTED_RENDER: true` rides on the config so the IMG hook (which strips every
+  // remote resource ref) fires for THIS render only — threaded per-call, not global.
+  const safeConfig: SafeSanitizeConfig = {
+    ALLOWED_TAGS: SAFE_TAGS,
+    ALLOWED_ATTR: SAFE_ATTR,
+    FORBID_ATTR: ["style"],
+    UNTRUSTED_RENDER: true,
+  };
   return DOMPurify.sanitize(DOMPurify.sanitize(rawHtml, safeConfig), safeConfig);
 }
 

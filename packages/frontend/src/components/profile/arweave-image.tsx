@@ -15,6 +15,7 @@ import { useEffect, useState } from "preact/hooks";
 
 import { fetchByIdRaw, isPermawebUrl, parseArweaveId } from "@/lib/arweave/fetch";
 import { SERVE_BY_ID_GATEWAYS } from "@/lib/arweave/gateways";
+import { safeHttpUrl } from "@/lib/url";
 import { Skeleton } from "@/components/ui";
 
 interface Props {
@@ -71,9 +72,15 @@ export function ArweaveImage({ src, alt = "", class: className }: Props) {
 
   if (!src || failed) return null;
 
-  // Pasted third-party URL — load directly; on a dead link, hide.
+  // Pasted third-party URL — load directly; on a dead link, hide. Validate the URL
+  // in the component itself (defense-in-depth, L5): a non-http(s) scheme
+  // (`javascript:` / `data:` / …) must never reach `<img src>`, even though callers
+  // already pass `safePermawebUrl`-validated values and the build CSP `img-src`
+  // also gates this. A rejected URL renders nothing.
   if (!permaweb) {
-    return <img src={src} alt={alt} class={className} onError={hideOnError} />;
+    const httpSrc = safeHttpUrl(src);
+    if (!httpSrc) return null;
+    return <img src={httpSrc} alt={alt} class={className} onError={hideOnError} />;
   }
 
   // Permaweb URL still resolving via the gateway race. Reserve the FINAL box

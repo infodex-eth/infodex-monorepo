@@ -25,6 +25,7 @@
 import { hexToBytes } from "viem";
 import {
   parseEvidence,
+  parseMetaEvidence,
   PRIVATE_ENC_FILENAME,
   PUBLIC_MD_FILENAME,
   type Evidence,
@@ -280,7 +281,12 @@ export async function fetchMetaEvidence(
   init?: RequestInit
 ): Promise<MetaEvidence> {
   const res = await fetchManifestContent(manifestIdHex, undefined, init);
-  return (await res.json()) as MetaEvidence;
+  // Sanitise the untrusted JSON (L7): cap every renderable field + coerce the
+  // protocol fields to their types, mirroring `fetchEvidence` → `parseEvidence`.
+  // `res.json()` still throws on a non-JSON body before we get here, so the
+  // caller's manifest-presence check is unchanged. This closes the latent XSS —
+  // today's sole caller discards the result, but a future raw render stays safe.
+  return parseMetaEvidence(await res.json());
 }
 
 /** Resolve an ERC-1497 `Evidence` JSON from a stored `evidenceURI` (M23.9).

@@ -193,3 +193,77 @@ export function parseEvidence(raw: unknown): Evidence {
     fileURI: safeEvidenceFileUri(o.fileURI),
   };
 }
+
+/** Length caps for untrusted metaEvidence text (mirrors `EVIDENCE_MAX`). */
+const META_EVIDENCE_MAX = {
+  category: 120,
+  title: 200,
+  description: 8000,
+  question: 400,
+  ruling: 400,
+  ref: 400,
+} as const;
+
+/** Cap each entry of an untrusted ruling-option array (bounded count + length);
+ *  fall back to the canonical infodex options when absent/malformed. */
+function cappedRulingList(v: unknown, fallback: readonly [string, string]): string[] {
+  if (!Array.isArray(v)) return [...fallback];
+  return v.slice(0, 8).map((s) => cappedString(s, META_EVIDENCE_MAX.ruling) ?? "");
+}
+
+/** Accept a `0x`-prefixed hex string; anything else collapses to `0x`. */
+function hexOrEmpty(v: unknown): `0x${string}` {
+  return typeof v === "string" && /^0x[0-9a-fA-F]*$/.test(v) ? (v as `0x${string}`) : "0x";
+}
+
+/** Coerce an untrusted value to the `0|1|2` enum band (defaults to 0). */
+function enum012(v: unknown): 0 | 1 | 2 {
+  return v === 1 ? 1 : v === 2 ? 2 : 0;
+}
+
+/** Coerce an untrusted value to a non-negative decimal STRING (the wire form for
+ *  the uint fields); anything else collapses to "0". */
+function decimalString(v: unknown): string {
+  if (typeof v === "string" && /^\d+$/.test(v)) return v;
+  if (typeof v === "number" && Number.isInteger(v) && v >= 0) return String(v);
+  return "0";
+}
+
+/** Sanitise an UNTRUSTED metaEvidence object — JSON fetched from Arweave, whose
+ *  bytes an attacker could control — into a shape-valid, length-bounded
+ *  `MetaEvidence`. Mirrors `parseEvidence`: never throws, caps every renderable
+ *  string, and coerces the protocol fields (hex handles, enums, decimal-string
+ *  uints) to their expected types. This closes the L7 latent-XSS: even a future
+ *  caller that renders `fetchMetaEvidence`'s result raw can only be fed bounded,
+ *  well-typed text. As with `parseEvidence`, the render site must still escape —
+ *  this bounds size + coerces types, it does not itself neutralise HTML. */
+export function parseMetaEvidence(raw: unknown): MetaEvidence {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const ro =
+    o.rulingOptions && typeof o.rulingOptions === "object"
+      ? (o.rulingOptions as Record<string, unknown>)
+      : {};
+  const ix = o.infodex && typeof o.infodex === "object" ? (o.infodex as Record<string, unknown>) : {};
+  return {
+    category: cappedString(o.category, META_EVIDENCE_MAX.category) ?? "",
+    title: cappedString(o.title, META_EVIDENCE_MAX.title) ?? "",
+    description: cappedString(o.description, META_EVIDENCE_MAX.description) ?? "",
+    question: cappedString(o.question, META_EVIDENCE_MAX.question) ?? ERC1497_INFODEX_QUESTION,
+    rulingOptions: {
+      type: "single-select",
+      titles: cappedRulingList(ro.titles, ERC1497_INFODEX_RULING_TITLES),
+      descriptions: cappedRulingList(ro.descriptions, ERC1497_INFODEX_RULING_DESCRIPTIONS),
+    },
+    fileURI: cappedString(o.fileURI, META_EVIDENCE_MAX.ref) ?? "",
+    infodex: {
+      privateRef: cappedString(ix.privateRef, META_EVIDENCE_MAX.ref) ?? "",
+      ivHex: hexOrEmpty(ix.ivHex),
+      fheHandleHex: hexOrEmpty(ix.fheHandleHex),
+      title: cappedString(ix.title, META_EVIDENCE_MAX.title) ?? "",
+      priceCentsUSD: decimalString(ix.priceCentsUSD),
+      copies: enum012(ix.copies),
+      releaseStrategy: enum012(ix.releaseStrategy),
+      numCopies: decimalString(ix.numCopies),
+    },
+  };
+}
