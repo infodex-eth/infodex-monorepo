@@ -125,6 +125,19 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
     await ethers.getSigner(deployer),
   );
 
+  // M26.1 (Finding 2): wire the reverse of `setArbitrator` above — the court now
+  // gates `createDispute` to this arbitrable (OnlyArbitrable), so without it every
+  // `raiseDispute → createDispute` reverts. One-shot; admin-gated on the court.
+  const currentArbitrable = await jurorCourt.arbitrable();
+  if (currentArbitrable !== deployedFHEListingsGate.address) {
+    console.log(`Wiring FHEListingsGate as JurorCourt's arbitrable...`);
+    const tx = await jurorCourt.setArbitrable(deployedFHEListingsGate.address);
+    await tx.wait();
+    console.log(`Successfully wired!`);
+  } else {
+    console.log(`JurorCourt already wired to its arbitrable.`);
+  }
+
   const currentCourtRegistry = await jurorCourt.burnerRegistry();
   if (currentCourtRegistry !== burnerRegistryDeployment.address) {
     console.log(`Wiring BurnerRegistry into JurorCourt...`);
