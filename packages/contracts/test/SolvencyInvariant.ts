@@ -973,6 +973,107 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     expect(await contract.publisherAppealHeldWei(E6)).to.eq(0n); // tie-appeals 0-stake → empty bucket
     expect(await contract.buyerCourtStakeWei(E6)).to.eq(0n); // court stake refunded
 
+    // ── Phase 6 — the C2 multi-copy reserved-sibling fallback (M26.0b). The
+    // Finding-1 surface the M22.1 baseline structurally AVOIDS: a no-majority
+    // 50/50 fallback on ONE escrow while a RESERVED sibling is live on the SAME
+    // multi-copy listing (Phase 3 kept its reserved E2 on its OWN listing L1).
+    // Pre-fix `executeAppealFallback` unconditionally zeroed the shared base and
+    // refunded ALL of it to the publisher, so on L4 `reservedStakeWei == cc+dt`
+    // would exceed `stakedWei == 0` — tripping the `assertReservationWithinStake`
+    // consistency seam. The VALUE equation stays balanced (the stolen base just
+    // moves from `stakedWei` into alice's pending), so ONLY the closure catches
+    // it. Post-fix the fallback refunds only the free base (0 here), the
+    // reservation survives, and the sibling's buyer-wins finalize draws its
+    // coverage from the intact base without underflow. Timing: E8's three
+    // no-majority rounds advance +72h past E7's 24h dispute deadline, so E7
+    // reaches its buyer-win verdict via the all-voted trigger (no advance) UP
+    // FRONT and only FINALIZES after the fallback — the Phase 3 sequencing, now
+    // with both escrows on ONE listing. Extends the harness; no storage added. ─
+    let L4!: number;
+    let E7!: bigint;
+    let E8!: bigint;
+    await step("create L4 (Infinite) for the reserved-sibling fallback", async () => {
+      L4 = await createInfiniteListing("M260b-L4", 0xe4n);
+    });
+    await step("E7: dave buys L4 (RESERVES full coverage cc+dt)", async () => {
+      E7 = await buy(signers.dave, L4, cc + dt);
+    });
+    // Reserved-sibling shape: reservedStakeWei[L4] == stakedWei == cc+dt while E7
+    // is live — the closure asserts equality (not the vacuous 0 ≤ stake) for L4.
+    expect(await contract.reservedStakeWei(L4)).to.eq(cc + dt);
+    expect((await contract.getEscrow(E7)).reservedCoverageWei).to.eq(cc + dt);
+    await step("E8: carol buys L4 (floor-0 fallback escrow)", async () => {
+      E8 = await buy(signers.carol, L4, 0n);
+    });
+    await step("E7: dave raises dispute", async () => {
+      await raise(signers.dave, E7);
+    });
+    // E7 → round-0 buyer-win via the all-voted trigger (NO advance) so E8's vote
+    // windows survive; E7 stays reserved+live in AwaitingFinalization until its
+    // finalize below (reservation released only in `_unlockStake`).
+    await step("E7: round-0 BUYER-WINS verdict (3-0, no advance)", async () => {
+      await ruleMajorityAllVoted(await disputeIdOf(E7), 2);
+    });
+    await step("E8: carol raises dispute", async () => {
+      await raise(signers.carol, E8);
+    });
+    await step("E8: round-0 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E8));
+    });
+    await step("E8: carol tie-appeals (round-1, free)", async () => {
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        carolProxy,
+        signers.carolBurner,
+        E8,
+        CourtTier.Small,
+        0n,
+      );
+    });
+    await step("E8: round-1 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E8));
+    });
+    await step("E8: carol tie-appeals (round-2, free)", async () => {
+      await appealViaProxy(
+        contract,
+        contractAddress,
+        carolProxy,
+        signers.carolBurner,
+        E8,
+        CourtTier.Small,
+        0n,
+      );
+    });
+    await step("E8: round-2 no-majority verdict (+24h)", async () => {
+      await ruleNoMajority(await disputeIdOf(E8));
+    });
+    // ── THE C2 BUG-CATCH: fallback on E8 with E7's reservation LIVE on the same
+    // base. Pre-fix `assertReservationWithinStake` fails INSIDE this step
+    // (reservedStakeWei[L4]=cc+dt > stakedWei=0). The fallback credits feeStore
+    // += 0 (platform untouched — the 50/50 griefing-deterrent), so the mirror is
+    // asserted unchanged and NO mirror helper is called. ──────────────────────
+    await step("E8: executeAppealFallback (reserved sibling survives; platform += 0)", async () => {
+      await time.increase(TEST_WINDOWS.appealWindow + 10); // close the retrial window
+      const feeStoreBefore = ledger.feeStore;
+      await contract.executeAppealFallback(E8);
+      expect(ledger.feeStore, "C2 fallback credits zero to feeStore").to.eq(feeStoreBefore);
+    });
+    expect(await contract.wasFallback(E8)).to.eq(true);
+    // Reserved sibling's coverage survived — base NOT zeroed (the pre-fix bug).
+    expect((await contract.listings(L4)).stakedWei).to.eq(cc + dt);
+    expect(await contract.reservedStakeWei(L4)).to.eq(cc + dt);
+
+    // Sibling E7 buyer-wins finalize draws its coverage from the SURVIVING base
+    // (drawableBase = cc+dt → jurors cc + platform dt) WITHOUT underflow. Its
+    // appeal window closed during E8's +72h.
+    await step("E7: finalize BUYER-WINS (draws coverage from the intact base)", async () => {
+      await mirrorBuyerWins(E7, 3n); // jurorPool = publisherCourtStakeWei[E7] = cc
+      await contract.finalizeIfAppealWindowClosed(E7);
+    });
+    expect((await contract.listings(L4)).stakedWei).to.eq(0n); // base slashed for jurors+platform
+    expect(await contract.reservedStakeWei(L4)).to.eq(0n); // reservation released in _unlockStake
+
     // Every settlement is terminal now: no escrow holds amount/deterrence, all
     // court stakes drained. Only pending + feeStore remain.
     for (const eid of ledger.escrowIds) {
