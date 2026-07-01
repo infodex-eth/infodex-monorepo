@@ -32,6 +32,7 @@ import {
   setupBurnerProxy,
   setupCourtVoters,
   wireBurnerProxyFactory,
+  wireArbitrable,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -96,11 +97,15 @@ const SENTINEL_DELISTED_IDX = 2n;
 // SR3 — STAKE_REDESIGN_SPEC.md §3.4.
 const SENTINEL_UNDERSTAKED_IDX = 3n;
 
+// M26.1 (Finding 5): mirror the contract's scale-then-divide snapshot — the
+// `WEI_PER_CENT` multiply happens BEFORE the `/100`. Identical to the old
+// divide-first form for "round" prices (where priceCents*pct % 100 == 0), but
+// non-zero for cheap listings (sub-$0.34 court-cost, sub-$0.10 deterrence).
 function courtCostWeiFor(priceCents: bigint): bigint {
-  return BASE_COURT_COST_WEI + ((priceCents * 3n) / 100n) * WEI_PER_CENT;
+  return BASE_COURT_COST_WEI + (priceCents * 3n * WEI_PER_CENT) / 100n;
 }
 function deterrenceWeiFor(priceCents: bigint): bigint {
-  return ((priceCents * 10n) / 100n) * WEI_PER_CENT;
+  return (priceCents * 10n * WEI_PER_CENT) / 100n;
 }
 
 async function deploy(deployer: HardhatEthersSigner) {
@@ -117,6 +122,9 @@ async function deploy(deployer: HardhatEthersSigner) {
   const courtContract = (await courtFactory.deploy(TEST_WINDOWS.voteWindow)) as JurorCourt;
 
   await contract.setArbitrator(await courtContract.getAddress());
+  // M26.1 (Finding 2): reverse wiring — the court gates createDispute to this
+  // gate (OnlyArbitrable), so raiseDispute reverts without it.
+  await wireArbitrable(deployer, contract, courtContract);
 
   return {
     contract,
@@ -651,9 +659,13 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
 
     // Spec §6 case 2 → H1 self-deal exploit (M22.4). The legacy self-delist
     // branch is gone and the SR1 publisher-wide stake-pool API is removed; what
-    // remains exploitable pre-M-REP is the costless farm-then-reclaim: self-buy
-    // a One-copy listing, approve, and the sold-out refund returns the whole
-    // stake while the success reputation persists. M-REP neutralises it.
+    // remains exploitable pre-M-REP is the costless farm-then-reclaim: buy a
+    // One-copy listing, approve, and the sold-out refund returns the whole
+    // stake while the success reputation persists. M-REP neutralises it. M26.1
+    // (Finding 4) blocks a SAME-wallet self-buy (SelfPurchase), so the farm
+    // routes through a distinct sockpuppet buyer (bob) — the residual
+    // second-address sybil vector F4 can't detect on-chain; M-REP still caps
+    // the farmed reputation to 0.
     it("§6.2 → H1 self-deal: farm-then-reclaim (sold-out refund) builds NO unbacked reputation", async () => {
       const priceCents = 100_00n;
       const cc = courtCostWeiFor(priceCents);
@@ -671,11 +683,12 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
         expect(fragmentNames.includes(r), `expected ${r} removed from ABI`).to.eq(false);
       }
 
-      // Step 1 — farm: alice publishes a One-copy listing fully staked (cc+dt),
-      // self-buys it demanding full coverage (reservedCoverageWei = cc+dt), and
-      // approves her own delivery. The sole copy sells out, so `_unlockStake`'s
-      // sold-out branch refunds the ENTIRE stake back to alice (H1's full-refund
-      // site) while crediting publisherStakeOnSuccess += cc+dt. Net cost ≈ gas.
+      // Step 1 — farm: alice publishes a One-copy listing fully staked (cc+dt);
+      // her sockpuppet bob buys it demanding full coverage (reservedCoverageWei
+      // = cc+dt) and approves delivery. The sole copy sells out, so
+      // `_unlockStake`'s sold-out branch refunds the ENTIRE stake back to alice
+      // (H1's full-refund site) while crediting publisherStakeOnSuccess += cc+dt.
+      // Net cost ≈ gas (bob is alice's second address).
       const farmArgs = await makeArgs({
         title: ethers.encodeBytes32String("Self"),
         priceCentsUSD: priceCents,
@@ -686,8 +699,8 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, farmArgs, {
         value: cc + dt,
       });
-      await contract.connect(signers.alice).buyListing(0n, cc + dt, { value: costWei });
-      await contract.connect(signers.alice).approveDelivery(0, 10);
+      await contract.connect(signers.bob).buyListing(0n, cc + dt, { value: costWei });
+      await contract.connect(signers.bob).approveDelivery(0, 10);
 
       // The stake came back and the aggregate fell to 0 (M22.4 mutation site).
       expect((await contract.listings(0n)).stakedWei).to.eq(0n);
@@ -1326,6 +1339,117 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       await expect(
         contract.connect(newBuyer).buyListing(0n, 0n, { value: costWei }),
       ).to.be.revertedWithCustomError(contract, "ListingIsSoldOut");
+    });
+  });
+
+  describe("M26.1 — cheap snapshot (F5) + self-purchase (F4) + appeal window (F7)", () => {
+    // ── Finding 5: scale-then-divide the create-time snapshot ──
+    it("Finding 5: a sub-$0.34 listing snapshots non-zero courtCost/deterrence (was 0 pre-fix)", async () => {
+      const priceCents = 5n; // $0.05 — below the $0.34 court-cost / $0.10 deterrence truncation thresholds.
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("Cheap"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0xc5n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      const listing = await contract.listings(0);
+      // Post-fix the percentage components survive; pre-fix both truncated to 0.
+      expect(listing.snapshotDeterrenceWei).to.eq(dt);
+      expect(listing.snapshotDeterrenceWei).to.be.gt(0n);
+      expect(listing.snapshotCourtCostWei).to.eq(cc);
+      // The 3% court-cost component is non-zero on top of the flat base floor.
+      expect(listing.snapshotCourtCostWei).to.be.gt(BASE_COURT_COST_WEI);
+      // Regression witness: the old divide-before-scale form yields 0 here.
+      expect((priceCents * 10n) / 100n).to.eq(0n);
+      expect((priceCents * 3n) / 100n).to.eq(0n);
+    });
+
+    // ── Finding 4: publisher self-purchase guard ──
+    it("Finding 4: a publisher self-buy reverts SelfPurchase; a distinct buyer still succeeds", async () => {
+      const priceCents = 100_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const costWei = priceCents * WEI_PER_CENT;
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("SelfF4"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0xf4n,
+      });
+      // alice publishes via her proxy → listing.publisher == alice.
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      expect((await contract.listings(0)).publisher).to.eq(signers.alice.address);
+      // alice buying her own listing from the same wallet is rejected at the door.
+      await expect(
+        contract.connect(signers.alice).buyListing.staticCall(0n, 0n, { value: costWei }),
+      ).to.be.revertedWithCustomError(contract, "SelfPurchase");
+      // Control: a distinct buyer (bob) still buys.
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      expect(await contract.buyerToBlockNumberAtSale(0n, signers.bob.address)).to.not.eq(0n);
+    });
+
+    // ── Finding 7: appeal window at block.timestamp == retrialDeadline ──
+    // Drive a round-0 (non-terminal) buyer-wins majority verdict → escrow
+    // AwaitingFinalization, retrialDeadline = verdict + appealWindow (> 0).
+    async function driveRound0BuyerWins(): Promise<bigint> {
+      const priceCents = 100_00n;
+      const cc = courtCostWeiFor(priceCents);
+      const dt = deterrenceWeiFor(priceCents);
+      const costWei = priceCents * WEI_PER_CENT;
+      const args = await makeArgs({
+        title: ethers.encodeBytes32String("F7"),
+        priceCentsUSD: priceCents,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+        clearKey: 0xf7n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: cc + dt,
+      });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
+      const deadline = (await contract.getEscrow(0n)).retrialDeadline;
+      expect(deadline).to.be.gt(0n); // a non-terminal round set a real window
+      return deadline;
+    }
+
+    it("Finding 7: appeal reverts AppealWindowClosed at block.timestamp == retrialDeadline", async () => {
+      const deadline = await driveRound0BuyerWins();
+      // Pin the latest block to exactly the deadline instant.
+      await time.setNextBlockTimestamp(Number(deadline));
+      await mine();
+      await expect(
+        contract.connect(signers.bob).appeal.staticCall(0n, CourtTier.Small),
+      ).to.be.revertedWithCustomError(contract, "AppealWindowClosed");
+    });
+
+    it("Finding 7: the finalizer proceeds at block.timestamp == retrialDeadline", async () => {
+      const deadline = await driveRound0BuyerWins();
+      // finalize mines AT the deadline: the `<` guard (block.timestamp <
+      // retrialDeadline) is false, so it settles instead of reverting — the
+      // finalizer deterministically wins the deadline instant.
+      await time.setNextBlockTimestamp(Number(deadline));
+      await contract.finalizeIfAppealWindowClosed(0n);
+      expect((await contract.listings(0)).stakedWei).to.eq(0n); // buyer-wins fully-staked → drained
     });
   });
 

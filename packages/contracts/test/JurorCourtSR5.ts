@@ -27,6 +27,7 @@ import {
   setupBurnerProxy,
   setupCourtVoters,
   wireBurnerProxyFactory,
+  wireArbitrable,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -93,6 +94,9 @@ async function deployGate(deployer: HardhatEthersSigner) {
   const courtContract = (await courtFactory.deploy(TEST_WINDOWS.voteWindow)) as JurorCourt;
 
   await contract.setArbitrator(await courtContract.getAddress());
+  // M26.1 (Finding 2): reverse wiring — the court gates createDispute to this
+  // gate (OnlyArbitrable), so raiseDispute reverts without it.
+  await wireArbitrable(deployer, contract, courtContract);
 
   return {
     contract,

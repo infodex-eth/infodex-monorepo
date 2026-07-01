@@ -114,6 +114,19 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     ///         of storage to preserve the existing layout.
     BurnerProxyFactory public burnerProxyFactory;
 
+    /// @notice M26.1 (Finding 2): the sole authorised arbitrable — the
+    ///         `FHEListingsGate` that mints disputes via `raiseDispute`.
+    ///         `createDispute` was unauthenticated, letting anyone mint a
+    ///         dispute and spoof `d.arbitrable = msg.sender` (griefing /
+    ///         `nextDisputeId` bloat). Gating `createDispute` on this slot
+    ///         mirrors the `OnlyArbitrable` guard already on `appeal`. Wired
+    ///         one-shot by `setArbitrable` (admin-gated, mirroring
+    ///         `setBurnerProxyFactory`), appended at the END of storage — after
+    ///         `burnerProxyFactory`; everything below is immutable/constant, so
+    ///         the slot layout is preserved. NB: contract-level, distinct from
+    ///         the per-dispute `Dispute.arbitrable` field.
+    IArbitrable public arbitrable;
+
     // --- Errors ---
     error InsufficientFee();
     error OnlyAdmin();
@@ -151,6 +164,19 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     /// @notice M26.0 (C1): reverted by `setBurnerProxyFactory` on a zero
     ///         address — the factory is mandatory for the canonical-proxy gate.
     error InvalidBurnerProxyFactory();
+    /// @notice M26.1 (Finding 2): reverted by `setArbitrable` once the
+    ///         arbitrable pointer is wired. One-shot for the same reason as
+    ///         `RegistryAlreadySet` — a hot swap would re-point the
+    ///         `createDispute` auth gate to an attacker-chosen arbitrable.
+    error ArbitrableAlreadySet();
+    /// @notice M26.1 (Finding 2): reverted by `setArbitrable` on a zero
+    ///         address — the arbitrable is mandatory for the `createDispute` gate.
+    error InvalidArbitrable();
+    /// @notice M26.1 (L1): reverted by the `payable` `createDispute` / `appeal`
+    ///         when ETH is attached. The court is not a fund custodian (the gate
+    ///         is) and neither fn has a withdrawal path, so any attached ETH
+    ///         would be permanently trapped — reject it at the door.
+    error UnexpectedETH();
     /// @notice M26.0 (C1): reverted by `_resolveWallet` when `msg.sender` is not
     ///         the canonical `BurnerProxy` for the burner it self-reports
     ///         (`msg.sender != burnerProxyFactory.predictProxyAddress(burner())`).
@@ -239,6 +265,20 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         burnerProxyFactory = BurnerProxyFactory(_factory);
     }
 
+    /// @notice M26.1 (Finding 2): wire the sole authorised arbitrable — the
+    ///         `FHEListingsGate` — that `createDispute` checks `msg.sender`
+    ///         against. Admin-gated and ONE-SHOT — subsequent calls revert
+    ///         `ArbitrableAlreadySet`, mirroring `setBurnerProxyFactory`. The
+    ///         reverse of the gate's `setArbitrator(court)` wiring; without it
+    ///         `raiseDispute → createDispute` reverts `OnlyArbitrable`.
+    /// @param  _arbitrable The deployed `FHEListingsGate` singleton.
+    function setArbitrable(address _arbitrable) external {
+        if (msg.sender != admin) revert OnlyAdmin();
+        if (address(arbitrable) != address(0)) revert ArbitrableAlreadySet();
+        if (_arbitrable == address(0)) revert InvalidArbitrable();
+        arbitrable = IArbitrable(_arbitrable);
+    }
+
     /// @notice Wire the two automated AI oracle voters that complete the v1
     ///         fast-lane voter set `{admin, ai1, ai2}`. Admin-gated and
     ///         ONE-SHOT — subsequent calls revert with `VotersAlreadySet`.
@@ -275,6 +315,15 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
         uint256 _choices,
         bytes calldata _extraData
     ) external payable override returns (uint256 disputeID) {
+        // M26.1 (Finding 2): gate to the one wired arbitrable (the gate),
+        // mirroring `appeal`'s `OnlyArbitrable` check. Pre-fix anyone could mint
+        // a dispute and spoof `d.arbitrable = msg.sender` (griefing /
+        // `nextDisputeId` bloat). `d.arbitrable = msg.sender` below is now
+        // provably the wired arbitrable.
+        if (msg.sender != address(arbitrable)) revert OnlyArbitrable();
+        // M26.1 (L1): the court holds no escrow funds and has no withdrawal
+        // path — reject stray ETH so a vestigial `d.fee` can never trap value.
+        if (msg.value != 0) revert UnexpectedETH();
         // SR4: decode the (courtCostWei, tier) bundle and reject non-Small
         // tiers at the door so finalization never operates on a tier the v1
         // quorum can't service. SR5: also seal courtCostWei onto the Dispute
@@ -564,6 +613,11 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
     function appeal(uint256 _disputeID, bytes calldata _extraData) external payable override {
         Dispute storage d = disputes[_disputeID];
         if (msg.sender != address(d.arbitrable)) revert OnlyArbitrable();
+        // M26.1 (L1): reject stray ETH — the court is not a fund custodian and
+        // `appeal` has no withdrawal path (the appellant's stake stays in the
+        // gate). The gate calls this with no value; a direct caller attaching
+        // ETH would lose it.
+        if (msg.value != 0) revert UnexpectedETH();
         if (d.appealRound >= 2) revert AppealRoundsExhausted();
         CourtTier newTier = abi.decode(_extraData, (CourtTier));
         if (newTier != CourtTier.Small) revert UnsupportedTierInV1();

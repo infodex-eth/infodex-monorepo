@@ -729,8 +729,11 @@ describe("FHEListingsGate / JurorCourt — C1 canonical-proxy auth (M26.0)", () 
 
   describe("Exploit B — court.castVote quorum seizure", () => {
     beforeEach(async () => {
-      // Open dispute 0 directly on the court (createDispute is unauthenticated
-      // until M26.1 — orthogonal to this fix). Small tier, 2 choices.
+      // Open dispute 0 directly on the court. M26.1 (Finding 2) gated
+      // createDispute to the wired arbitrable (OnlyArbitrable); this describe
+      // only needs a live dispute to seize, so wire c1.deployer (the court
+      // admin + the direct caller here) as the arbitrable. Small tier, 2 choices.
+      await court.connect(c1.deployer).setArbitrable(c1.deployer.address);
       const extraData = ethers.AbiCoder.defaultAbiCoder().encode(
         ["uint256", "uint8"],
         [courtCostWei, COURT_TIER_SMALL],

@@ -322,6 +322,10 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
     error InsufficientFunds();
     error PaymentFailed();
     error SenderAlreadyBoughtIt();
+    /// @notice M26.1 (Finding 4): reverted by `buyListing` when the caller is
+    ///         the listing's own publisher — closes the self-purchase rating
+    ///         sybil (self-buy → self-approve → self-rate).
+    error SelfPurchase();
     error ListingIsSoldOut();
     /// @notice M22.3 (M-COVER): `buyListing` slippage guard — the buyer's
     ///         `minCoverageWei` floor exceeds the currently-grantable coverage
@@ -697,9 +701,13 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         // M22.8 (L2): SafeCast the dispute-cost snapshots. Bounded by
         // construction (priceCentsUSD fits the listing's USD-cent field), so
         // this is defense-in-depth — a SafeCast revert beats a silent truncation.
+        // M26.1 (Finding 5): scale-then-divide — the `weiPerCent` multiply
+        // happens BEFORE the `/100`, so the percentage components no longer
+        // truncate to 0 on cheap listings (sub-$0.34 court-cost, sub-$0.10
+        // deterrence). The `BASE_COURT_COST_WEI` floor keeps disputes non-free.
         uint128 courtCostWei = (BASE_COURT_COST_WEI +
-            ((uint256(priceCentsUSD) * 3) / 100) * weiPerCent).toUint128();
-        uint128 deterrenceWei = (((uint256(priceCentsUSD) * 10) / 100) * weiPerCent).toUint128();
+            (uint256(priceCentsUSD) * 3 * weiPerCent) / 100).toUint128();
+        uint128 deterrenceWei = ((uint256(priceCentsUSD) * 10 * weiPerCent) / 100).toUint128();
 
         euint128 keyCt = FHE.fromExternal(inputKeyCt, inputProof);
         FHE.allowThis(keyCt);
@@ -877,6 +885,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
 
         Listing memory listing = listings[listingIdx];
         if (listing.status != ListingStatus.Active) revert ListingIsSoldOut();
+        // M26.1 (Finding 4): block a publisher buying their own listing from the
+        // same wallet — the cheapest sybil vector into `getListingRating`
+        // (self-approve, self-rate 10/10 at ~gas cost). `listing.publisher` is
+        // the wallet sealed by `_resolveWallet` at create; `msg.sender` is the
+        // buyer wallet. (The M22 `min(R_n, publisherLockedStakeWei)` cap already
+        // neutralises the economic leverage; this adds the missing rating-sybil
+        // resistance.)
+        if (msg.sender == listing.publisher) revert SelfPurchase();
 
         // M25.0: live Chainlink ETH/USD price. The buyer pays at the current
         // price; the listing's frozen snapshot governs any later dispute.
@@ -1181,7 +1197,14 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         bool isMajority = status == EscrowLib.Status.AwaitingFinalization;
         bool isTie = status == EscrowLib.Status.AwaitingRetrial;
         if (!isMajority && !isTie) revert NotInAppealableState();
-        if (block.timestamp > escrow.retrialDeadline) revert AppealWindowClosed();
+        // M26.1 (Finding 7): `>=` not `>`. At exactly `retrialDeadline` (a
+        // non-terminal round) both `appeal` and the `<`-guarded finalize/
+        // fallback terminators were callable in the same block — a mining-order
+        // race. Closing appeal at the deadline instant makes the finalizer win
+        // deterministically. The terminal round writes `retrialDeadline ==
+        // block.timestamp` (window 0), so appeal is already exhausted there and
+        // the untouched `<` terminators still settle in-block.
+        if (block.timestamp >= escrow.retrialDeadline) revert AppealWindowClosed();
 
         // We re-derive the disputeId from the round-0 mapping: each dispute
         // ID is unique per escrow because `createDispute` increments

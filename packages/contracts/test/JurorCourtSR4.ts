@@ -24,6 +24,7 @@ import {
   ruleViaCourt,
   setupBurnerProxy,
   wireBurnerProxyFactory,
+  wireArbitrable,
   wireBurnerRegistry,
 } from "./helpers";
 
@@ -93,6 +94,9 @@ async function deployGate(deployer: HardhatEthersSigner) {
   const courtContract = (await courtFactory.deploy(TEST_WINDOWS.voteWindow)) as JurorCourt;
 
   await contract.setArbitrator(await courtContract.getAddress());
+  // M26.1 (Finding 2): reverse wiring — the court gates createDispute to this
+  // gate (OnlyArbitrable), so raiseDispute reverts without it.
+  await wireArbitrable(deployer, contract, courtContract);
 
   return {
     contract,
@@ -272,6 +276,67 @@ describe("JurorCourt — SR4 fast-lane (tier ABI + voting + quorum + windows)", 
       .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
     return { priceCents, cc, dt, stake, costWei };
   }
+
+  describe("M26.1 — createDispute auth (Finding 2) + stray ETH (L1)", () => {
+    beforeEach(async () => {
+      await freshDeploy();
+      await wireVoters();
+    });
+
+    // The (courtCostWei, tier) / (tier) shapes the court's decoders expect.
+    const createExtra = () =>
+      ethers.AbiCoder.defaultAbiCoder().encode(
+        ["uint256", "uint8"],
+        [courtCostWeiFor(100_00n), CourtTier.Small],
+      );
+    const appealExtra = () =>
+      ethers.AbiCoder.defaultAbiCoder().encode(["uint8"], [CourtTier.Small]);
+
+    // Wire a throwaway court to an EOA arbitrable so the guards behind the
+    // OnlyArbitrable gate (the L1 msg.value check) are reachable directly — the
+    // real arbitrable (the gate) never attaches ETH. Uses `.staticCall` for the
+    // revert assertions (the FHEVM plugin chokes on tx-path custom-error reverts).
+    async function courtWithEoaArbitrable() {
+      const courtFactory = await ethers.getContractFactory("JurorCourt", signers.deployer);
+      const c = await courtFactory.deploy(TEST_WINDOWS.voteWindow);
+      await c.connect(signers.deployer).setAIVoters(signers.ai1.address, signers.ai2.address);
+      await c.connect(signers.deployer).setArbitrable(signers.eve.address);
+      return c;
+    }
+
+    it("Finding 2: a non-arbitrable createDispute caller reverts OnlyArbitrable", async () => {
+      // arbitrable is wired to the gate (freshDeploy → deployGate → wireArbitrable);
+      // eve is not the gate, so her direct call is rejected.
+      await expect(
+        courtContract.connect(signers.eve).createDispute.staticCall(2n, createExtra()),
+      ).to.be.revertedWithCustomError(courtContract, "OnlyArbitrable");
+    });
+
+    it("Finding 2: the wired gate still raises a dispute end-to-end", async () => {
+      await openSmallDispute();
+      const d = await courtContract.disputes(0);
+      expect(d.tier).to.eq(CourtTier.Small);
+      // `d.arbitrable` (the per-dispute field) is now provably the wired gate.
+      expect(d.arbitrable).to.eq(contractAddress);
+    });
+
+    it("L1: createDispute reverts UnexpectedETH on stray msg.value", async () => {
+      const c = await courtWithEoaArbitrable();
+      await expect(
+        c.connect(signers.eve).createDispute.staticCall(2n, createExtra(), { value: 1n }),
+      ).to.be.revertedWithCustomError(c, "UnexpectedETH");
+    });
+
+    it("L1: appeal reverts UnexpectedETH on stray msg.value", async () => {
+      const c = await courtWithEoaArbitrable();
+      // eve (the arbitrable) mints dispute 0 with no value (succeeds), then
+      // attaching ETH on the appeal is rejected before the round/tier decode.
+      await c.connect(signers.eve).createDispute(2n, createExtra());
+      await expect(
+        c.connect(signers.eve).appeal.staticCall(0, appealExtra(), { value: 1n }),
+      ).to.be.revertedWithCustomError(c, "UnexpectedETH");
+    });
+  });
 
   describe("Tier dispatch (game-theory.md §Court tiers)", () => {
     beforeEach(async () => {

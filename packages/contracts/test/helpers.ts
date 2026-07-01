@@ -275,6 +275,20 @@ export async function wireBurnerProxyFactory(
   await jurorCourt.connect(deployer).setBurnerProxyFactory(factoryAddr);
 }
 
+/// M26.1 (Finding 2): wire the gate as the court's sole authorised arbitrable —
+/// the reverse of the gate's `setArbitrator(court)`. `createDispute` now reverts
+/// `OnlyArbitrable` unless this is set, so every suite whose gate raises disputes
+/// must call this. `setArbitrable` is admin-gated + one-shot (the court admin is
+/// `deployer`), so this is only safe on a freshly deployed court.
+export async function wireArbitrable(
+  deployer: HardhatEthersSigner,
+  listingsGate: FHEListingsGate,
+  jurorCourt: JurorCourt,
+): Promise<void> {
+  const gateAddr = await listingsGate.getAddress();
+  await jurorCourt.connect(deployer).setArbitrable(gateAddr);
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // M16.0 — trustless court finalization helpers.
 //
