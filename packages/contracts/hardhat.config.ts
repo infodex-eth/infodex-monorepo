@@ -127,7 +127,6 @@ const config: HardhatUserConfig = {
       viaIR: true,
       metadata: {
         // Not including the metadata hash
-        // https://github.com/paulrberg/hardhat-template/issues/31
         bytecodeHash: "none",
         // M26.0b: also drop the trailing CBOR blob (the solc-version bytes that
         // `bytecodeHash:"none"` leaves behind) — a flat 12 B off every deployed

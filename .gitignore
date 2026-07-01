@@ -1,6 +1,16 @@
 node_modules/
 internal/worktrees
 
+# OS cruft
+.DS_Store
+**/.DS_Store
+
+# Build/vendor cruft that must never be tracked (M26.3 §C cleanup).
+packages/contracts/soljson-latest.js
+# Per-package lockfiles — the root pnpm-lock.yaml is authoritative for the workspace.
+packages/*/package-lock.json
+packages/*/pnpm-lock.yaml
+
 # Secrets — never commit real dotenv files anywhere in the monorepo.
 # (The *.example templates do NOT match these patterns and stay tracked.)
 .env

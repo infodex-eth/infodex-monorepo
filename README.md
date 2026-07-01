@@ -6,6 +6,16 @@ listings whose content keys are sealed with FHE; buyers purchase into per-copy
 escrow; and a fast-lane arbitration court resolves disputes — all without a
 trusted operator that ever holds the plaintext.
 
+## Live demo
+
+**[infodex.eth.limo](https://infodex.eth.limo)** — the live app, served from
+Arweave via ENS.
+
+![infodex — buy and sell information, privately.](packages/frontend/public/og-image.png)
+
+- **Demo video:** _coming soon_
+- **Launch thread:** _coming soon_
+
 This repository is a pnpm workspace (`pnpm-workspace.yaml` → `packages/*`) with
 two tightly-coupled packages:
 
@@ -30,6 +40,24 @@ relayer is Sepolia-only. **Ethereum Mainnet** serves the read-side surface
 (ETH/USD price feed, Turbo uploads) but has no FHE deployment. The local Hardhat
 node (chainId 31337) is read-only by design. Per-chain capabilities are gated by
 `featuresFor(chainId)` in `packages/frontend/src/lib/chain-config.ts`.
+
+## Try it on Sepolia
+
+infodex runs on the **Sepolia testnet** — no real funds, just test ETH.
+
+1. Open **[infodex.eth.limo](https://infodex.eth.limo)** and connect an
+   EIP-1193 wallet (MetaMask, Rabby, …).
+2. In the top header's **Chain** selector, choose **Sepolia (Testnet)**.
+3. Get free test ETH from a Sepolia faucet (a public faucet, or your wallet's
+   built-in one).
+4. **Browse** listings, **publish** an encrypted listing, or **buy** one — each
+   write settles on-chain with an FHE-sealed content key.
+
+v1 is an experimental testnet release with known, disclosed limitations (a
+platform-controlled arbitration court and non-revoked juror decryption access —
+see [`SECURITY-LIMITATIONS.md`](SECURITY-LIMITATIONS.md) and the in-app **About**
+note). Don't publish anything you're unwilling to disclose to the platform
+operator. To run the stack locally, see [Root commands](#root-commands) below.
 
 ## Root commands
 
