@@ -1,0 +1,8 @@
+<!-- infodex MASKABLE app icon — full-bleed azure (no rounded corners) so a
+     launcher's mask can crop it to any shape. The white "i" sits well inside the
+     center 80% safe zone, so no content is clipped. Source for icon-512-maskable. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="infodex">
+  <rect width="512" height="512" fill="#0291d5" />
+  <circle cx="256" cy="176" r="34" fill="#fff" />
+  <rect x="222" y="238" width="68" height="150" rx="34" fill="#fff" />
+</svg>
