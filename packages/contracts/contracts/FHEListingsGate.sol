@@ -1368,6 +1368,7 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             publisherCourtStakeWei,
             buyerCourtStakeWei,
             publisherAppealHeldWei,
+            reservedStakeWei,
             publisherLockedStakeWei,
             appealContributions,
             escrowId,
@@ -1376,9 +1377,12 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
         );
 
         // Terminal marker for the escrow + liveEscrowCount decrement.
-        // The status name is shared with the seller-wins path; we already
-        // moved funds and zeroed `listing.stakedWei`, so `_unlockStake`'s
-        // sold-out branch is a no-op. game-theory.md §"Appeals" closing:
+        // The status name is shared with the seller-wins path. M26.0b (C2):
+        // the delegate refunded only the FREE base and preserved the live
+        // siblings' reserved coverage, so `listing.stakedWei` is zeroed ONLY
+        // when this was the sole live escrow — `_unlockStake` then releases
+        // this escrow's own `reservedCoverageWei` and keeps
+        // `reservedStakeWei ≤ stakedWei`. game-theory.md §"Appeals" closing:
         // "Nothing goes to the platform" — `feeStoreBalanceWei` untouched.
         // M21.1: flag the 50/50 fallback so the frontend can distinguish it from
         // a genuine publisher win (both set DisputeEndedPublisherWon).

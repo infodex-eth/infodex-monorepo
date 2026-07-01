@@ -256,6 +256,9 @@ library SettlementLib {
     /// @param publisherCourtStakeWei Per-escrow publisher court-stake side.
     /// @param buyerCourtStakeWei     Per-escrow buyer court-stake side.
     /// @param publisherAppealHeldWei Per-escrow publisher appeal-held bucket (H2).
+    /// @param reservedStakeWei       Per-listing reserved-coverage aggregate. M26.0b
+    ///                               (C2): the free-base refund reserves this much
+    ///                               for the live sibling escrows.
     /// @param publisherLockedStakeWei Per-publisher O(1) locked-stake aggregate.
     /// @param appealContributions    Per-(dispute, round) contribution records.
     /// @param escrowId               The settling escrow.
@@ -267,6 +270,7 @@ library SettlementLib {
         mapping(uint256 => uint128) storage publisherCourtStakeWei,
         mapping(uint256 => uint128) storage buyerCourtStakeWei,
         mapping(uint256 => uint128) storage publisherAppealHeldWei,
+        mapping(uint64 => uint128) storage reservedStakeWei,
         mapping(address => uint256) storage publisherLockedStakeWei,
         mapping(uint256 => mapping(uint8 => RoundContribution)) storage appealContributions,
         uint256 escrowId,
@@ -306,21 +310,39 @@ library SettlementLib {
         // Refund the remaining balances. Buyer gets their court-stake side +
         // their initial deterrence. The publisher gets BOTH residuals, each
         // routed to the same wallet (escrow.seller == listing.publisher):
-        //   • base deterrence stake (listing.stakedWei) — untouched by appeals
-        //     since H2, refunds in full on the 50/50 fallback;
+        //   • the FREE base deterrence stake — M26.0b (C2): only the base NOT
+        //     reserved to a live sibling escrow refunds here. On a multi-copy
+        //     listing `listing.stakedWei` is the SHARED base backing every
+        //     concurrent escrow and `reservedStakeWei[idx] = Σ reservedCoverage`
+        //     over the live ones; refunding the whole slot would steal the
+        //     siblings' coverage and underflow-lock their settlement / any new
+        //     buy / the trust read (this mirrors the buyer-wins `drawableBase`
+        //     cap in `applyContingentSettlement`). When THIS is the sole live
+        //     escrow (`liveEscrowCount == 1`, still counting the terminating one
+        //     — the gate's `_unlockStake` runs AFTER this delegate) the whole
+        //     base is free, so the degenerate single-escrow path is byte-for-byte
+        //     the old full refund;
         //   • appeal-held residual (publisherAppealHeldWei) — the publisher's
         //     own appeal top-ups that survive after the contingent walk drained
         //     the buyer's contingents above.
         escrowState.pendingWithdrawals[escrow.buyer] +=
             uint256(buyerCourtStakeWei[escrowId]) + uint256(listing.snapshotDeterrenceWei);
-        uint128 stake = listing.stakedWei;
-        listing.stakedWei = 0;
-        // M22.4 (M-REP): base deterrence stake leaves the aggregate. The
-        // subsequent `_unlockStake` sold-out branch is a no-op (stakedWei == 0
-        // already), so there is no double-decrement.
-        publisherLockedStakeWei[listing.publisher] -= uint256(stake);
+        uint128 reserved = reservedStakeWei[escrow.itemIdx];
+        uint128 stakeSlot = listing.stakedWei;
+        // Only the FREE base (stake not reserved to a live sibling) refunds to
+        // the publisher; the sole-live-escrow case frees the whole base.
+        // `reserved ≤ stakeSlot` is a maintained invariant so the subtraction
+        // cannot underflow, and `reservedStakeWei[idx] ≤ stakedWei` survives.
+        uint128 refundBase = listing.liveEscrowCount == 1 ? stakeSlot : (stakeSlot - reserved);
+        listing.stakedWei = stakeSlot - refundBase;
+        // M22.4 (M-REP): the refunded base leaves the aggregate. The subsequent
+        // `_unlockStake` sold-out branch only zeroes `stakedWei` on a Sold
+        // listing's LAST escrow, and only the `liveEscrowCount == 1` path zeroes
+        // the slot here, so there is never a double-decrement.
+        publisherLockedStakeWei[listing.publisher] -= uint256(refundBase);
         uint128 appealResidual = publisherAppealHeldWei[escrowId];
-        escrowState.pendingWithdrawals[escrow.seller] += uint256(stake) + uint256(appealResidual);
+        escrowState.pendingWithdrawals[escrow.seller] +=
+            uint256(refundBase) + uint256(appealResidual);
 
         // 50/50 split of the listing price.
         uint256 half = uint256(escrow.amount) / 2;

@@ -1638,4 +1638,134 @@ describe("JurorCourt — SR5 appeals + final 50/50 fallback", () => {
       expect(accounted).to.eq(contractBal);
     });
   });
+
+  // ────────────────────────────────────────────────────────────────────
+  // M26.0b (C2) — coverage-aware `executeAppealFallback`. On a multi-copy
+  // (Infinite) listing `listing.stakedWei` is the SHARED base backing every
+  // concurrent escrow, and `reservedStakeWei[idx] = Σ reservedCoverageWei`
+  // over the live escrows. The pre-fix fallback unconditionally zeroed the
+  // shared base and refunded ALL of it to the publisher — stealing a live
+  // sibling's reserved coverage and underflow-locking that sibling's
+  // settlement / any new buy / the trust read. The fix refunds only the FREE
+  // base (`stakedWei − reservedStakeWei[idx]`), full-zero gated behind
+  // `liveEscrowCount == 1`, so `reservedStakeWei ≤ stakedWei` survives.
+  //
+  // Timing: each `ruleNoMajority` closes the vote window (+24h), so bob's
+  // three no-majority rounds advance +72h — past the reserved sibling's 24h
+  // `disputeDeadline`. So carol raises + reaches a 3-0 all-voted buyer-win
+  // (AwaitingFinalization, NO time advance) UP FRONT and only FINALIZES after
+  // the fallback (mirrors SolvencyInvariant's Phase 3). Her escrow stays
+  // reserved+live through the fallback (reservation released only in
+  // `_unlockStake` at finalize).
+  // ────────────────────────────────────────────────────────────────────
+  describe("Multi-copy reserved-sibling fallback (C2)", () => {
+    /// Infinite listing by alice, stake = cc+dt — one shared base for carol's
+    /// reserved escrow + bob's floor-0 fallback escrow.
+    async function createInfinite(): Promise<void> {
+      const enc = await encryptKey(contractAddress, aliceProxyAddr, 0xc2n);
+      const args: CreateListingArgs = [
+        ethers.encodeBytes32String("C2"),
+        priceCents,
+        NumCopiesCategory.Infinite,
+        ReleaseStrategy.SoftFinality,
+        0n,
+        enc.handles[0] as unknown as string,
+        enc.inputProof as unknown as string,
+        TEST_IV,
+        TEST_MANIFEST_ID,
+        "ipfs://dummy",
+      ];
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: stake,
+      });
+    }
+
+    /// 3-0 all-voted verdict (no time advance — keeps concurrent windows alive).
+    async function ruleAllVoted(disputeId: bigint | number, ruling: 1 | 2) {
+      const v = BigInt(ruling);
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        disputeId,
+        { admin: v, ai1: v, ai2: v },
+        signers.deployer,
+        { allVoted: true },
+      );
+    }
+
+    it("no-majority fallback on one escrow preserves a reserved sibling's coverage (no over-withdraw / no underflow)", async () => {
+      const ethSigners = await ethers.getSigners();
+      const carol = ethSigners[5]; // reserved buyer (no proxy needed)
+      const dave = ethSigners[6]; // fresh post-fallback buyer
+
+      await createInfinite();
+
+      // carol RESERVES the full slash-worth (cc+dt) → escrow 0,
+      // reservedStakeWei[0] = cc+dt. bob buys FLOOR-0 → escrow 1 (the sibling
+      // driven to fallback; its own reservedCoverageWei = 0).
+      await contract.connect(carol).buyListing(0n, cc + dt, { value: costWei });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      expect(await contract.reservedStakeWei(0)).to.eq(cc + dt);
+      expect((await contract.getEscrow(0n)).reservedCoverageWei).to.eq(cc + dt);
+      expect((await contract.getEscrow(1n)).reservedCoverageWei).to.eq(0n);
+
+      // Dispute-id mapping: bob raises first (dispute 0, escrow 1); carol raises
+      // second (dispute 1, escrow 0). ruleNoMajority/ruleAllVoted take the
+      // DISPUTE id; appeal/executeAppealFallback/finalize take the ESCROW id.
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(1, CourtTier.Small, "ar://evidence", { value: stake });
+      await contract
+        .connect(carol)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: stake });
+
+      // carol → 3-0 buyer-win up front (no advance) → AwaitingFinalization; her
+      // coverage stays reserved+live (finalized only after the fallback).
+      await ruleAllVoted(1, 2);
+      expect((await contract.getEscrow(0n)).status).to.eq(EscrowStatus.AwaitingFinalization);
+
+      // Drive bob's escrow 1 to terminal (round-2) no-majority. bob bought
+      // wallet-direct, so he appeals wallet-direct (value 0 = free tie-appeal).
+      await ruleNoMajority(0);
+      await contract.connect(signers.bob).appeal(1, CourtTier.Small, { value: 0n });
+      await ruleNoMajority(0);
+      await contract.connect(signers.bob).appeal(1, CourtTier.Small, { value: 0n });
+      await ruleNoMajority(0);
+
+      // ── C2 fallback: escrow 1 (floor-0) settles 50/50 while carol's escrow 0
+      // holds a LIVE cc+dt reservation on the same shared base. ──────────────
+      const alicePendingBefore = await contract.getPendingBalance(signers.alice.address);
+      await expect(contract.executeAppealFallback(1))
+        .to.emit(contract, "FallbackSettled")
+        .withArgs(1n, 0n);
+      const alicePendingAfter = await contract.getPendingBalance(signers.alice.address);
+
+      // NO over-withdraw: alice gets ONLY the seller's 50/50 half — the free
+      // base (stakedWei − reservedStakeWei == 0 here) + appeal-residual (0). The
+      // pre-fix contract would additionally refund the whole shared base (cc+dt).
+      expect(alicePendingAfter - alicePendingBefore).to.eq(costWei / 2n);
+
+      // The shared base is NOT zeroed and carol's reservation survives intact —
+      // `reservedStakeWei[0] ≤ stakedWei` holds across the fallback.
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(cc + dt);
+      expect(await contract.reservedStakeWei(0)).to.eq(cc + dt);
+      expect(await contract.reservedStakeWei(0)).to.be.lte(listing.stakedWei);
+
+      // No underflow downstream: the trust read + a fresh floor-0 buy on the
+      // same listing (re-seed the stale feed first — +72h > 6h staleness guard).
+      expect(await contract.getTrustValue(0)).to.be.gte(0n);
+      await priceFeed.updateAnswer(ETH_PRICE_IN_USD_8_DECIMALS);
+      await contract.connect(dave).buyListing(0n, 0n, { value: costWei }); // escrow 2, no revert
+
+      // No underflow on the sibling's buyer-wins settlement: carol's verdict
+      // window closed with bob's +72h, so finalize now draws her coverage from
+      // the SURVIVING base (SettlementLib.applyContingentSettlement freeBase /
+      // drawableBase cap) without reverting, and releases her reservation.
+      await contract.finalizeIfAppealWindowClosed(0);
+      expect((await contract.listings(0)).stakedWei).to.eq(0n);
+      expect(await contract.reservedStakeWei(0)).to.eq(0n);
+    });
+  });
 });
