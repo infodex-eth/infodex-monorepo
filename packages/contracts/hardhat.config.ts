@@ -23,6 +23,7 @@ import "./tasks/courtOnboard";
 import "./tasks/seedDispute";
 import "./tasks/arbitrate";
 import "./tasks/withdraw";
+import "./tasks/verifyRedeploy";
 
 // Run 'npx hardhat vars setup' to see the list of variables that need to be set
 const MNEMONIC: string = vars.get(
@@ -67,6 +68,16 @@ const config: HardhatUserConfig = {
     runOnCompile: true,
     strict: true,
     except: ["ForTest", "TestHelpers"],
+  },
+  // M26.2: raise the mocha per-test timeout well above the 40s default. Under
+  // `solidity-coverage` the bytecode is instrumented and runs ~6x slower, so the
+  // heaviest test (`SolvencyInvariant.ts`'s interleaved concurrent-dispute
+  // invariant — extended with M26.0b's Phase 6) overran the 40s ceiling and
+  // failed the deferred coverage gate on slower boxes. This is test-runner
+  // config only (no bytecode impact); normal `test` runs finish each case in
+  // <2s, so the higher ceiling only removes spurious coverage-run timeouts.
+  mocha: {
+    timeout: 300000,
   },
   networks: {
     hardhat: {
