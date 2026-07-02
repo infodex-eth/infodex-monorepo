@@ -1,15 +1,7 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { Blob as NodeBlob } from "node:buffer";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Address, Hex } from "viem";
-
-// happy-dom's `Blob` is not structured-cloneable through Node's
-// `structuredClone` (which fake-indexeddb uses internally) — the clone
-// degrades to a plain `Object` and the bytes are lost. Node's native Blob
-// round-trips correctly. We swap the global only here, so production
-// code that runs in a real browser is unaffected.
-globalThis.Blob = NodeBlob as unknown as typeof globalThis.Blob;
 
 import {
   _resetStoreForTesting,
@@ -37,10 +29,10 @@ function makeEntry(overrides: Partial<PendingUpload> = {}): PendingUpload {
     manifestId: MANIFEST_ID,
     ivHex: IV_HEX,
     dataItems: {
-      publicMd: new Blob([new Uint8Array([1, 2, 3])]),
-      privateEnc: new Blob([new Uint8Array([4, 5, 6])]),
-      metaEvidence: new Blob([new Uint8Array([7, 8, 9])]),
-      manifest: new Blob([new Uint8Array([10, 11, 12])]),
+      publicMd: new Uint8Array([1, 2, 3]),
+      privateEnc: new Uint8Array([4, 5, 6]),
+      metaEvidence: new Uint8Array([7, 8, 9]),
+      manifest: new Uint8Array([10, 11, 12]),
     },
     formArgs: { title: "Hello" },
     status: "preflight",
@@ -72,14 +64,8 @@ describe("pending-uploads", () => {
     expect(rows[0].formArgs).toEqual({ title: "Hello" });
     expect(rows[0].status).toBe("preflight");
 
-    const publicMd = new Uint8Array(
-      await rows[0].dataItems.publicMd.arrayBuffer(),
-    );
-    expect(Array.from(publicMd)).toEqual([1, 2, 3]);
-    const manifest = new Uint8Array(
-      await rows[0].dataItems.manifest.arrayBuffer(),
-    );
-    expect(Array.from(manifest)).toEqual([10, 11, 12]);
+    expect(Array.from(rows[0].dataItems.publicMd)).toEqual([1, 2, 3]);
+    expect(Array.from(rows[0].dataItems.manifest)).toEqual([10, 11, 12]);
   });
 
   it("getByWalletChain filters across multiple {wallet, chain} pairs", async () => {
@@ -213,9 +199,6 @@ describe("pending-uploads", () => {
     expect(rows[0].id).toBe("persisted");
     expect(rows[0].formArgs).toEqual({ title: "before" });
 
-    const bytes = new Uint8Array(
-      await rows[0].dataItems.privateEnc.arrayBuffer(),
-    );
-    expect(Array.from(bytes)).toEqual([4, 5, 6]);
+    expect(Array.from(rows[0].dataItems.privateEnc)).toEqual([4, 5, 6]);
   });
 });

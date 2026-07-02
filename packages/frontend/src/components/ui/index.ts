@@ -6,6 +6,8 @@ export { BusyButton } from "./busy-button";
 export type { BusyButtonProps } from "./busy-button";
 export { EmptyState } from "./empty-state";
 export type { EmptyStateProps } from "./empty-state";
+export { ErrorText } from "./error-text";
+export type { ErrorTextProps } from "./error-text";
 export { OverCommitWarning } from "./over-commit-warning";
 export type { OverCommitWarningProps } from "./over-commit-warning";
 export { Skeleton } from "./skeleton";

@@ -9,13 +9,8 @@
 
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { Blob as NodeBlob } from "node:buffer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Address, Hex } from "viem";
-
-// happy-dom's Blob is not structured-cloneable by Node's structuredClone
-// (fake-indexeddb uses it). Swap in the Node Blob for the test process.
-globalThis.Blob = NodeBlob as unknown as typeof globalThis.Blob;
 
 vi.mock("./turbo", () => ({
   getCost: vi.fn(),
@@ -278,11 +273,11 @@ describe("stageRecoveryUpload", () => {
     expect(row?.proxyAddr).toBe(PROXY);
     expect(row?.burnerAddr).toBe(burner.address);
 
-    // Four blobs, each the byte length of the signed data item.
-    expect((row!.dataItems.publicMd as Blob).size).toBe(bundle.publicMd.byteCount);
-    expect((row!.dataItems.privateEnc as Blob).size).toBe(bundle.privateEnc.byteCount);
-    expect((row!.dataItems.metaEvidence as Blob).size).toBe(bundle.metaEvidence.byteCount);
-    expect((row!.dataItems.manifest as Blob).size).toBe(bundle.manifest.byteCount);
+    // Four byte arrays, each the byte length of the signed data item.
+    expect(row!.dataItems.publicMd.byteLength).toBe(bundle.publicMd.byteCount);
+    expect(row!.dataItems.privateEnc.byteLength).toBe(bundle.privateEnc.byteCount);
+    expect(row!.dataItems.metaEvidence.byteLength).toBe(bundle.metaEvidence.byteCount);
+    expect(row!.dataItems.manifest.byteLength).toBe(bundle.manifest.byteCount);
 
     const fa = row?.formArgs as {
       topUp: {

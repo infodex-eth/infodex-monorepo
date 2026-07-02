@@ -14,6 +14,8 @@ import type { Address, Hex, PublicClient } from "viem";
 
 // happy-dom's `Blob` is not structured-cloneable by Node's `structuredClone`
 // (fake-indexeddb uses it). Swap in the Node Blob only for the test process.
+// New-shape rows store `Uint8Array` and don't need this; the legacy-Blob-row
+// regression tests below still round-trip Blobs through fake-indexeddb.
 globalThis.Blob = NodeBlob as unknown as typeof globalThis.Blob;
 
 // Hoisted mocks for turbo — see vi.mock factory below.
@@ -36,6 +38,7 @@ import {
 import {
   _resetIntervalsForTesting,
   _setIntervalsForTesting,
+  PUBLISHED_LISTINGS_LINK_PHRASE,
   runUploads,
   resumeUpload,
 } from "./upload";
@@ -63,10 +66,10 @@ function makeRow(overrides: Partial<PendingUpload> = {}): PendingUpload {
     ivHex: IV_HEX,
     dataItems: {
       // Distinct byte counts pin item order without leaking content.
-      publicMd: new Blob([new Uint8Array(11)]),
-      privateEnc: new Blob([new Uint8Array(22)]),
-      metaEvidence: new Blob([new Uint8Array(33)]),
-      manifest: new Blob([new Uint8Array(44)]),
+      publicMd: new Uint8Array(11),
+      privateEnc: new Uint8Array(22),
+      metaEvidence: new Uint8Array(33),
+      manifest: new Uint8Array(44),
     },
     formArgs: {
       topUp: {
@@ -175,6 +178,81 @@ describe("runUploads", () => {
       },
     );
     expect(phases).toEqual([1, 2, 3, 4]);
+  });
+
+  // Rows persisted before the WebKit fix stored the data items as `Blob`s
+  // (see `SignedDataItemRefs`) — the read path must keep accepting them.
+  function makeLegacyBlobItems(): PendingUpload["dataItems"] {
+    return {
+      publicMd: new Blob([new Uint8Array(11)]),
+      privateEnc: new Blob([new Uint8Array(22)]),
+      metaEvidence: new Blob([new Uint8Array(33)]),
+      manifest: new Blob([new Uint8Array(44)]),
+    } as unknown as PendingUpload["dataItems"];
+  }
+
+  it("still uploads a legacy row whose dataItems are Blobs", async () => {
+    vi.mocked(turbo.uploadDataItem).mockImplementation(async ({ signedBytes }) => ({
+      id: `id-${signedBytes.byteLength}`,
+      winc: "100",
+      dataCaches: [],
+      fastFinalityIndexes: [],
+    }));
+
+    const row = makeRow({ burnerAddr: burner.address, dataItems: makeLegacyBlobItems() });
+    await putPendingUpload(row);
+
+    const result = await runUploads({ id: row.id }, { burner, chainId: CHAIN_ID });
+
+    const calls = vi.mocked(turbo.uploadDataItem).mock.calls;
+    expect(calls.map((c) => c[0].signedBytes.byteLength)).toEqual([11, 22, 33, 44]);
+    expect(result.manifestId).toBe("id-44");
+    expect(await getPendingUploadById(row.id)).toBeUndefined();
+  });
+
+  it("maps a purged legacy Blob (WebKit NotFoundError) to the recover guidance", async () => {
+    const row = makeRow({ burnerAddr: burner.address, dataItems: makeLegacyBlobItems() });
+    await putPendingUpload(row);
+
+    // WebKit's exact DOMException shape when the IDB blob backing file is gone.
+    vi.spyOn(NodeBlob.prototype, "arrayBuffer").mockRejectedValue(
+      Object.assign(new Error("The object can not be found here."), { name: "NotFoundError" }),
+    );
+
+    // The message must carry the exact phrase `ErrorText` linkifies to
+    // /account/published — see PUBLISHED_LISTINGS_LINK_PHRASE.
+    await expect(runUploads({ id: row.id }, { burner, chainId: CHAIN_ID })).rejects.toThrow(
+      new RegExp(
+        String.raw`purged this listing's saved upload data \(item 1/4\)\. Open ${PUBLISHED_LISTINGS_LINK_PHRASE} and .*Finish upload`,
+      ),
+    );
+    expect(vi.mocked(turbo.uploadDataItem)).not.toHaveBeenCalled();
+    // The row survives for the banner / "Finish upload" recover flow.
+    expect(await getPendingUploadById(row.id)).toBeDefined();
+  });
+
+  it("maps NotFoundError by name even when the message differs", async () => {
+    const row = makeRow({ burnerAddr: burner.address, dataItems: makeLegacyBlobItems() });
+    await putPendingUpload(row);
+
+    vi.spyOn(NodeBlob.prototype, "arrayBuffer").mockRejectedValue(
+      Object.assign(new Error("backing store gone"), { name: "NotFoundError" }),
+    );
+
+    await expect(runUploads({ id: row.id }, { burner, chainId: CHAIN_ID })).rejects.toThrow(
+      /purged this listing's saved upload data/,
+    );
+  });
+
+  it("passes unrelated legacy-Blob read failures through unchanged", async () => {
+    const row = makeRow({ burnerAddr: burner.address, dataItems: makeLegacyBlobItems() });
+    await putPendingUpload(row);
+
+    vi.spyOn(NodeBlob.prototype, "arrayBuffer").mockRejectedValue(new Error("boom"));
+
+    await expect(runUploads({ id: row.id }, { burner, chainId: CHAIN_ID })).rejects.toThrow(
+      /boom/,
+    );
   });
 });
 

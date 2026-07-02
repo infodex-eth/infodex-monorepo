@@ -23,6 +23,7 @@
 import type { Address, Hex, PublicClient } from "viem";
 
 import { createBurnerBroadcaster, type Burner } from "@/lib/burner";
+import { errMessage } from "@/lib/fmt";
 
 import {
   getById as getPendingUpload,
@@ -156,8 +157,41 @@ function readFormArgs(row: PendingUpload): StoredFormArgs {
   return fa as StoredFormArgs;
 }
 
-async function blobToBytes(blob: Blob): Promise<Uint8Array> {
-  return new Uint8Array(await blob.arrayBuffer());
+/** Phrase inside `mapReadError`'s purged-row guidance that error renderers
+ *  (`ErrorText` in `components/ui`) upgrade into a link to
+ *  `/account/published`. The message itself must stay plain text — it travels
+ *  as `Error.message` through `errMessage` into generic string state — so the
+ *  link can only be attached at render time, keyed on this exact literal. */
+export const PUBLISHED_LISTINGS_LINK_PHRASE = "your published listings";
+
+/** WebKit's DOMException for a purged IDB-Blob backing file. Only legacy
+ *  (pre-fix) rows store Blobs — see `SignedDataItemRefs` — so map the raw
+ *  "The object can not be found here." into guidance toward the M15 recover
+ *  flow (the row's `ivHex` lets it re-encrypt from a re-supplied file).
+ *  Anything else passes through `errMessage` untouched. The regex tolerates
+ *  WebKit's "can not"/"cannot" spelling drift; `name` is the primary signal. */
+function mapReadError(err: unknown, which: WhichUpload): string {
+  const name = (err as { name?: string })?.name;
+  const message = (err as { message?: string })?.message ?? "";
+  if (name === "NotFoundError" || /object can ?not be found/i.test(message)) {
+    return `The browser purged this listing's saved upload data (item ${which}/4). Open ${PUBLISHED_LISTINGS_LINK_PHRASE} and use "Finish upload" to re-supply the original file and finish publishing.`;
+  }
+  return errMessage(err);
+}
+
+/** New rows persist signed data items as inline `Uint8Array`s; legacy rows
+ *  persisted `Blob`s, whose WebKit backing store can vanish out from under
+ *  the read (see `SignedDataItemRefs`). */
+async function readStoredItem(
+  item: Uint8Array | Blob,
+  which: WhichUpload,
+): Promise<Uint8Array> {
+  if (item instanceof Uint8Array) return item;
+  try {
+    return new Uint8Array(await item.arrayBuffer());
+  } catch (err) {
+    throw new Error(mapReadError(err, which));
+  }
 }
 
 function checkAborted(signal: AbortSignal | undefined): void {
@@ -194,17 +228,17 @@ export async function runUploads(
   }
   await markPendingUploadStatus(id, "uploading");
 
-  const items: Array<{ which: WhichUpload; blob: Blob }> = [
-    { which: 1, blob: row.dataItems.publicMd },
-    { which: 2, blob: row.dataItems.privateEnc },
-    { which: 3, blob: row.dataItems.metaEvidence },
-    { which: 4, blob: row.dataItems.manifest },
+  const items: Array<{ which: WhichUpload; bytes: Uint8Array | Blob }> = [
+    { which: 1, bytes: row.dataItems.publicMd },
+    { which: 2, bytes: row.dataItems.privateEnc },
+    { which: 3, bytes: row.dataItems.metaEvidence },
+    { which: 4, bytes: row.dataItems.manifest },
   ];
 
   const ids: string[] = [];
   for (const item of items) {
     onPhase?.({ kind: "uploading", which: item.which });
-    const signedBytes = await blobToBytes(item.blob);
+    const signedBytes = await readStoredItem(item.bytes, item.which);
     const { id: uploadedId } = await uploadDataItem({ signedBytes });
     ids.push(uploadedId);
   }

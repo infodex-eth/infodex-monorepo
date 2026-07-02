@@ -9,6 +9,7 @@ import type { Hex } from "viem";
 
 import { fmtEth } from "@/lib/fmt";
 import type { FundingPlan } from "@/lib/publish";
+import { ErrorText } from "@/components/ui";
 import { FundingSplit } from "@/components/wallet/funding-split";
 
 export type PublishPhase =
@@ -300,7 +301,9 @@ export function StatusPanel({ phase }: Props) {
 
       {isError && (
         <div class="alert alert-error">
-          <span class="wrap-break-words text-sm">{phase.message}</span>
+          <span class="wrap-break-words text-sm">
+            <ErrorText message={phase.message} />
+          </span>
         </div>
       )}
     </div>

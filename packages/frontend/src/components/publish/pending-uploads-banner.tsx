@@ -28,7 +28,7 @@ import {
   type UploadPhase,
 } from "@/lib/publish";
 import { errMessage } from "@/lib/fmt";
-import { BusyButton, uploadPhaseLabel } from "@/components/ui";
+import { BusyButton, ErrorText, uploadPhaseLabel } from "@/components/ui";
 
 import { useChain } from "../providers/chain-provider";
 import { useViem } from "../providers/viem-provider";
@@ -176,7 +176,11 @@ export function PendingUploadsBanner() {
         </BusyButton>
       )}
 
-      {error && <span class="text-sm text-error wrap-break-words">{error}</span>}
+      {error && (
+        <span class="text-sm text-error wrap-break-words">
+          <ErrorText message={error} />
+        </span>
+      )}
     </div>
   );
 }

@@ -448,10 +448,10 @@ export async function runPreflight(
     manifestId,
     ivHex,
     dataItems: {
-      publicMd: new Blob([dataItems.publicMd.signedBytes as BlobPart]),
-      privateEnc: new Blob([dataItems.privateEnc.signedBytes as BlobPart]),
-      metaEvidence: new Blob([dataItems.metaEvidence.signedBytes as BlobPart]),
-      manifest: new Blob([dataItems.manifest.signedBytes as BlobPart]),
+      publicMd: dataItems.publicMd.signedBytes,
+      privateEnc: dataItems.privateEnc.signedBytes,
+      metaEvidence: dataItems.metaEvidence.signedBytes,
+      manifest: dataItems.manifest.signedBytes,
     },
     formArgs: {
       createListing: formArgs,

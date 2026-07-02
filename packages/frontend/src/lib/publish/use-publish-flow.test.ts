@@ -10,7 +10,6 @@
 
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { Blob as NodeBlob } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   decodeFunctionData,
@@ -28,10 +27,6 @@ import {
   FHEListingsGate,
 } from "@/contracts";
 import { deriveBurner, encodeFundAndRegister } from "@/lib/burner";
-
-// happy-dom's `Blob` is not structured-cloneable by Node's `structuredClone`
-// (fake-indexeddb uses it). Node's native Blob round-trips correctly.
-globalThis.Blob = NodeBlob as unknown as typeof globalThis.Blob;
 
 import { _resetFhevmInstanceForTesting, _setSdkLoaderForTesting as setFheLoader } from "./fhe";
 import { _resetTurboCachesForTesting, _setSdkLoaderForTesting as setTurboLoader } from "./turbo";
@@ -275,11 +270,11 @@ describe("runPreflight", () => {
     expect(row.burnerAddr).toBe(out.burnerAddr);
     expect(row.proxyAddr).toBe(out.proxyAddr);
     expect(row.status).toBe("preflight");
-    // All four data-item blobs survive structured clone.
-    expect(row.dataItems.publicMd.size).toBe(out.dataItems.publicMd.signedBytes.byteLength);
-    expect(row.dataItems.privateEnc.size).toBe(out.dataItems.privateEnc.signedBytes.byteLength);
-    expect(row.dataItems.metaEvidence.size).toBe(out.dataItems.metaEvidence.signedBytes.byteLength);
-    expect(row.dataItems.manifest.size).toBe(out.dataItems.manifest.signedBytes.byteLength);
+    // All four data-item byte arrays survive structured clone.
+    expect(row.dataItems.publicMd.byteLength).toBe(out.dataItems.publicMd.signedBytes.byteLength);
+    expect(row.dataItems.privateEnc.byteLength).toBe(out.dataItems.privateEnc.signedBytes.byteLength);
+    expect(row.dataItems.metaEvidence.byteLength).toBe(out.dataItems.metaEvidence.signedBytes.byteLength);
+    expect(row.dataItems.manifest.byteLength).toBe(out.dataItems.manifest.signedBytes.byteLength);
     // M12 needs the commit shape inside formArgs.
     const fa = row.formArgs as Record<string, unknown>;
     expect(fa.isFirstListing).toBe(true);

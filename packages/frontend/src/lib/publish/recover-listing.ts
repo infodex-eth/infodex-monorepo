@@ -228,10 +228,10 @@ export async function stageRecoveryUpload(
     manifestId: bundle.manifestId,
     ivHex,
     dataItems: {
-      publicMd: new Blob([bundle.publicMd.signedBytes as BlobPart]),
-      privateEnc: new Blob([bundle.privateEnc.signedBytes as BlobPart]),
-      metaEvidence: new Blob([bundle.metaEvidence.signedBytes as BlobPart]),
-      manifest: new Blob([bundle.manifest.signedBytes as BlobPart]),
+      publicMd: bundle.publicMd.signedBytes,
+      privateEnc: bundle.privateEnc.signedBytes,
+      metaEvidence: bundle.metaEvidence.signedBytes,
+      manifest: bundle.manifest.signedBytes,
     },
     formArgs: {
       topUp: {

@@ -32,13 +32,19 @@ export function _resetStoreForTesting(): void {
 export type PendingUploadStatus = "preflight" | "committed" | "uploading";
 
 /** Signed ANS-104 data-item bytes (M8 `SignedDataItem.signedBytes`) stored as
- *  `Blob` rather than `Uint8Array` to avoid the string-blow-up overhead of
- *  base64 / hex (M10 scope) and to let structured-clone stream them. */
+ *  plain `Uint8Array`, NOT `Blob`. WebKit backs IDB `Blob`s with separate
+ *  on-disk files and throws `NotFoundError` ("The object can not be found
+ *  here.") reading them back in iOS in-app webviews (wallet dapp browsers)
+ *  after the webview was suspended for the native signing sheet — bricking
+ *  the upload phase. A `Uint8Array` is structured-cloned inline into the
+ *  record, so it can't be purged out from under a read, and binary bytes
+ *  carry none of the base64/hex string blow-up that originally motivated
+ *  Blob (M10 scope). `upload.ts` still reads legacy `Blob` rows. */
 export interface SignedDataItemRefs {
-  readonly publicMd: Blob;
-  readonly privateEnc: Blob;
-  readonly metaEvidence: Blob;
-  readonly manifest: Blob;
+  readonly publicMd: Uint8Array;
+  readonly privateEnc: Uint8Array;
+  readonly metaEvidence: Uint8Array;
+  readonly manifest: Uint8Array;
 }
 
 export interface PendingUpload {
