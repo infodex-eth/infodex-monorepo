@@ -400,8 +400,11 @@ contract JurorCourt is IArbitrator, ZamaEthereumConfig, ReentrancyGuardTransient
 
     /// @notice Resolve the wallet that owns the burner controlling
     ///         `msg.sender` (a `BurnerProxy`). Reverts with
-    ///         `BurnerNotRegistered` if the registry is unset, the caller is
-    ///         not a proxy, or its burner has no recorded owner.
+    ///         `BurnerNotRegistered` if the registry is unset or the burner
+    ///         has no recorded owner, and with `NotCanonicalProxy` (M26.0,
+    ///         C1) if `msg.sender` is not the factory's canonical proxy for
+    ///         the burner it self-reports; a non-proxy caller reverts on the
+    ///         `burner()` call itself.
     /// @return wallet The wallet authorised at registry time.
     function _resolveWallet() internal view returns (address wallet) {
         BurnerRegistry registry = burnerRegistry;
