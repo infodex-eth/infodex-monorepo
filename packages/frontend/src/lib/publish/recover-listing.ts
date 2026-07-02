@@ -48,6 +48,8 @@ import {
 const TURBO_COST_BUFFER_NUM = 11n;
 const TURBO_COST_BUFFER_DEN = 10n;
 
+const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
+
 /** Inverse of the contract's `NumCopiesCategory.One → numCopies = 1`
  *  normalization (`FHEListingsGate.sol`). The publish form only ever wrote a
  *  real `numCopies` into metaEvidence for the Limited(`N`=1) case; Single
@@ -189,18 +191,32 @@ export async function stageRecoveryUpload(
   const expectedBalanceWinc =
     (cost.winc * TURBO_COST_BUFFER_NUM + TURBO_COST_BUFFER_DEN - 1n) / TURBO_COST_BUFFER_DEN;
 
-  const balance = await getBalance({ burnerAddress: burner.address, burnerPrivateKeyHex, chainId });
-  const deficitWinc =
-    expectedBalanceWinc > balance.winc ? expectedBalanceWinc - balance.winc : 0n;
-  const turboTopUpWei =
-    deficitWinc === 0n ? 0n : await wincToWei({ winc: deficitWinc, burnerPrivateKeyHex, chainId });
+  let turboTopUpWei = 0n;
+  let topUpFields: { to: Address; value: bigint; data: Hex };
+  if (cost.winc === 0n) {
+    // Free tier ⇒ no Payment-Service dependency — mirrors `runPreflight`
+    // step 10, so recovering a small listing survives a Payment-Service
+    // outage. `resumeUpload` skips its balance/funding block on
+    // `costWinc === 0n`, so the zero-shape is never used for a tx.
+    topUpFields = { to: ZERO_ADDRESS, value: 0n, data: "0x" };
+  } else {
+    const balance = await getBalance({
+      burnerAddress: burner.address,
+      burnerPrivateKeyHex,
+      chainId,
+    });
+    const deficitWinc =
+      expectedBalanceWinc > balance.winc ? expectedBalanceWinc - balance.winc : 0n;
+    turboTopUpWei =
+      deficitWinc === 0n ? 0n : await wincToWei({ winc: deficitWinc, burnerPrivateKeyHex, chainId });
 
-  const paymentWallet = await getTurboPaymentWallet({ chainId });
-  const topUpFields = buildTopUpTx({
-    amountWei: turboTopUpWei,
-    destinationAddress: burner.address,
-    paymentWallet: paymentWallet.ethereum,
-  });
+    const paymentWallet = await getTurboPaymentWallet({ chainId });
+    topUpFields = buildTopUpTx({
+      amountWei: turboTopUpWei,
+      destinationAddress: burner.address,
+      paymentWallet: paymentWallet.ethereum,
+    });
+  }
 
   const id = bundle.manifestId;
   await putPendingUpload({

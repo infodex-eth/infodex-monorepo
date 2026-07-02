@@ -57,7 +57,12 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
   [sepolia.id]: {
     ethUsdFeedAddress: "0x694AA1769357215DE4FAC081bf1f309aDC325306",
     turboEnabled: true,
-    turboPaymentBaseUrl: "https://payment.ardrive.dev",
+    // ArDrive's dev/staging Payment Service (the only one that credits
+    // Sepolia ETH). It dropped out of DNS in 2026-07 (dangling CloudFront
+    // CNAME) with no announced replacement — the env override lets a
+    // successor endpoint ship as config. Free-tier publishes don't touch it
+    // (see `runPreflight` step 10 / `resumeUpload`).
+    turboPaymentBaseUrl: import.meta.env.VITE_TURBO_PAYMENT_URL || "https://payment.ardrive.dev",
     fheWritesEnabled: true,
     label: "Sepolia (Testnet)",
     rpcUrls: [

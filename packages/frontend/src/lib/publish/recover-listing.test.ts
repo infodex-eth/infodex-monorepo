@@ -330,4 +330,40 @@ describe("stageRecoveryUpload", () => {
     const fa = row?.formArgs as { turboTopUpWei: bigint };
     expect(fa.turboTopUpWei).toBe(0n);
   });
+
+  it("free-tier bundles (cost 0n) stage without ever touching the Payment Service", async () => {
+    // Mirrors runPreflight step 10: zero cost ⇒ zero-shape topUp, and the
+    // Payment Service is never contacted — staging a small listing's recovery
+    // survives a Payment-Service outage.
+    vi.mocked(turbo.getCost).mockResolvedValue({ winc: 0n });
+    vi.mocked(turbo.getBalance).mockRejectedValue(new TypeError("Load failed"));
+    vi.mocked(turbo.getTurboPaymentWallet).mockRejectedValue(new TypeError("Load failed"));
+
+    const bundle = await referenceBundle({ copies: 1, numCopies: 100n });
+    await stageRecoveryUpload({
+      bundle,
+      burner,
+      walletAddr: WALLET,
+      proxyAddr: PROXY,
+      chainId: CHAIN_ID,
+      ivHex: FROZEN_IV_HEX,
+    });
+
+    expect(vi.mocked(turbo.getBalance)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.getTurboPaymentWallet)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.wincToWei)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.buildTopUpTx)).not.toHaveBeenCalled();
+
+    const row = await getPendingUploadById(bundle.manifestId);
+    const fa = row?.formArgs as {
+      topUp: { to: string; value: bigint; data: string; expectedBalanceWinc: bigint; costWinc: bigint };
+      turboTopUpWei: bigint;
+    };
+    expect(fa.turboTopUpWei).toBe(0n);
+    expect(fa.topUp.value).toBe(0n);
+    expect(fa.topUp.costWinc).toBe(0n);
+    expect(fa.topUp.expectedBalanceWinc).toBe(0n);
+    expect(fa.topUp.to).toBe("0x0000000000000000000000000000000000000000");
+    expect(fa.topUp.data).toBe("0x");
+  });
 });

@@ -18,7 +18,10 @@
 //  10. Size the Turbo top-up: query the burner's Turbo balance, compute
 //      `cost * 1.1` headroom, convert the deficit winc → wei, and build
 //      the standalone Payment-Service top-up tx fields. M12 signs and
-//      broadcasts that tx outside `executeBatch`.
+//      broadcasts that tx outside `executeBatch`. When every item fits
+//      Turbo's free tier the whole step is a zero-shape with NO
+//      Payment-Service calls, so a Payment-Service outage can't block a
+//      publish that needs no credit.
 //  11. Persist a `PendingUpload` row keyed by `manifestId` BEFORE
 //      returning — the user can reload between Publish click and the
 //      wallet popup without losing the pre-flight output.
@@ -160,7 +163,9 @@ export interface PreflightCreateListingArgs {
 
 /** Standalone Turbo top-up tx the burner broadcasts before `executeBatch`. */
 export interface PreflightTopUp {
-  /** Turbo's hosted Payment-Service ETH wallet. */
+  /** Turbo's hosted Payment-Service ETH wallet. Zero address when every data
+   *  item fits Turbo's free tier — preflight then never contacts the Payment
+   *  Service and no top-up tx is ever broadcast (`value` is `0n`). */
   readonly to: Address;
   /** Wei to forward. `0n` when the burner already has enough Turbo credit. */
   readonly value: bigint;
@@ -375,27 +380,38 @@ export async function runPreflight(
   // ceil(cost * 11 / 10)
   const expectedBalanceWinc =
     (costResp.winc * TURBO_COST_BUFFER_NUM + TURBO_COST_BUFFER_DEN - 1n) / TURBO_COST_BUFFER_DEN;
-  const balanceResp = await getBalance({
-    burnerAddress: burnerAddr,
-    burnerPrivateKeyHex,
-    chainId: deps.chainId,
-  });
-  const turboTopUpWinc =
-    expectedBalanceWinc > balanceResp.winc ? expectedBalanceWinc - balanceResp.winc : 0n;
-  const turboTopUpWei =
-    turboTopUpWinc === 0n
-      ? 0n
-      : await wincToWei({
-          winc: turboTopUpWinc,
-          burnerPrivateKeyHex,
-          chainId: deps.chainId,
-        });
-  const paymentWallet = await getTurboPaymentWallet({ chainId: deps.chainId });
-  const topUpFields = buildTopUpTx({
-    amountWei: turboTopUpWei,
-    destinationAddress: burnerAddr,
-    paymentWallet: paymentWallet.ethereum,
-  });
+  let turboTopUpWei = 0n;
+  let topUpFields: { to: Address; value: bigint; data: Hex };
+  if (costResp.winc === 0n) {
+    // Every item fits Turbo's free tier ⇒ no funding is needed, so the Payment
+    // Service is deliberately never contacted: a Payment-Service outage (the
+    // Sepolia endpoint payment.ardrive.dev dropped out of DNS, 2026-07) must
+    // not fail a publish that costs nothing. The zero-shape below is never
+    // broadcast — commitListing gates the top-up tx on `turboTopUpWei > 0`.
+    topUpFields = { to: ZERO_ADDRESS, value: 0n, data: "0x" };
+  } else {
+    const balanceResp = await getBalance({
+      burnerAddress: burnerAddr,
+      burnerPrivateKeyHex,
+      chainId: deps.chainId,
+    });
+    const turboTopUpWinc =
+      expectedBalanceWinc > balanceResp.winc ? expectedBalanceWinc - balanceResp.winc : 0n;
+    turboTopUpWei =
+      turboTopUpWinc === 0n
+        ? 0n
+        : await wincToWei({
+            winc: turboTopUpWinc,
+            burnerPrivateKeyHex,
+            chainId: deps.chainId,
+          });
+    const paymentWallet = await getTurboPaymentWallet({ chainId: deps.chainId });
+    topUpFields = buildTopUpTx({
+      amountWei: turboTopUpWei,
+      destinationAddress: burnerAddr,
+      paymentWallet: paymentWallet.ethereum,
+    });
+  }
   const topUp: PreflightTopUp = {
     to: topUpFields.to,
     value: topUpFields.value,

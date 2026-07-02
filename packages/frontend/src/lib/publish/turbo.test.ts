@@ -336,6 +336,41 @@ describe("getBalance", () => {
   });
 });
 
+describe("Payment-Service failure context", () => {
+  // WebKit reports a network-level fetch failure as a bare `TypeError: Load
+  // failed`, which the publish status panel would surface verbatim. Every
+  // Payment-Service call must rethrow with the service URL + operation named
+  // so an outage (e.g. the payment.ardrive.dev DNS removal) self-diagnoses.
+  it("getBalance names the service + operation around a bare network error", async () => {
+    const mocks = makeMockSdk({
+      getBalance: vi.fn().mockRejectedValue(new TypeError("Load failed")),
+    });
+    installMockSdk(mocks);
+    await expect(
+      getBalance({ burnerAddress: BURNER_ADDR, burnerPrivateKeyHex: BURNER_PK, chainId: sepolia.id }),
+    ).rejects.toThrow(
+      "Turbo payment service https://payment.ardrive.dev failed (getBalance): Load failed",
+    );
+  });
+
+  it("getTurboPaymentWallet names the service around a failed /info fetch (and still doesn't cache)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        if (String(input).includes("payment.ardrive.dev")) throw new TypeError("Load failed");
+        return { ok: true, json: async () => ({ freeUploadLimitBytes: 1 }) } as Response;
+      }),
+    );
+    await expect(getTurboPaymentWallet({ chainId: sepolia.id })).rejects.toThrow(
+      "Turbo payment service https://payment.ardrive.dev failed (info): Load failed",
+    );
+    // Failure not cached — a recovered service answers the next call.
+    stubInfoFetch();
+    const out = await getTurboPaymentWallet({ chainId: sepolia.id });
+    expect(out.ethereum).toBe(TURBO_WALLET.toLowerCase());
+  });
+});
+
 describe("submitFundTransaction (idempotency)", () => {
   it("re-submitting the same txId does not throw", async () => {
     const mocks = makeMockSdk();

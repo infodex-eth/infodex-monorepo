@@ -21,6 +21,7 @@
 import { generatePrivateKey } from "viem/accounts";
 
 import { featuresFor } from "@/lib/chain-config";
+import { errMessage } from "@/lib/fmt";
 
 type SdkModule = typeof import("@ardrive/turbo-sdk/web");
 type TurboAuthenticatedClient = ReturnType<SdkModule["TurboFactory"]["authenticated"]>;
@@ -55,6 +56,25 @@ function paymentBaseFor(chainId: number): string {
   const url = featuresFor(chainId).turboPaymentBaseUrl;
   if (!url) throw new Error(`Turbo not enabled for chainId ${chainId}`);
   return url;
+}
+
+/** Rethrow a Payment-Service failure with the service URL + operation named.
+ *  WebKit reports a network-level fetch failure as a bare `TypeError: Load
+ *  failed` (Chromium: `Failed to fetch`), and the publish status panel
+ *  surfaces `err.message` verbatim — undiagnosable without this context, as
+ *  when payment.ardrive.dev dropped out of DNS (2026-07). */
+async function withPaymentService<T>(
+  base: string,
+  op: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    throw new Error(`Turbo payment service ${base} failed (${op}): ${errMessage(e)}`, {
+      cause: e,
+    });
+  }
 }
 
 let _authClientCache: { key: string; client: TurboAuthenticatedClient } | null = null;
@@ -96,7 +116,7 @@ export async function getTurboPaymentWallet({
   const existing = _paymentWalletCache.get(base);
   if (existing) return existing;
   const promise = (async () => {
-    const resp = await fetch(`${base}/info`);
+    const resp = await withPaymentService(base, "info", () => fetch(`${base}/info`));
     if (!resp.ok) throw new Error(`Turbo /info ${base} -> HTTP ${resp.status}`);
     const data = (await resp.json()) as { addresses?: Record<string, string> };
     const eth = data?.addresses?.ethereum;
@@ -188,7 +208,9 @@ export async function getCost({
   const billable = items.filter((i) => i.byteCount > gate);
   if (billable.length === 0) return { winc: 0n };
   const client = await getAuthenticated({ burnerPrivateKeyHex, chainId });
-  const responses = await client.getUploadCosts({ bytes: billable.map((i) => i.byteCount) });
+  const responses = await withPaymentService(paymentBaseFor(chainId), "getUploadCosts", () =>
+    client.getUploadCosts({ bytes: billable.map((i) => i.byteCount) })
+  );
   const total = responses.reduce((sum, r) => sum + BigInt(r.winc), 0n);
   return { winc: total };
 }
@@ -205,7 +227,9 @@ export async function getBalance({
   chainId: number;
 }): Promise<{ winc: bigint }> {
   const client = await getAuthenticated({ burnerPrivateKeyHex, chainId });
-  const resp = await client.getBalance(burnerAddress);
+  const resp = await withPaymentService(paymentBaseFor(chainId), "getBalance", () =>
+    client.getBalance(burnerAddress)
+  );
   return { winc: BigInt(resp.winc) };
 }
 
@@ -251,7 +275,9 @@ export async function submitFundTransaction({
   chainId: number;
 }): Promise<void> {
   const client = await getAuthenticated({ burnerPrivateKeyHex, chainId });
-  await client.submitFundTransaction({ txId });
+  await withPaymentService(paymentBaseFor(chainId), "submitFundTransaction", () =>
+    client.submitFundTransaction({ txId })
+  );
 }
 
 /** Turbo upload service base. Both chains use the default (prod) service —
@@ -456,7 +482,9 @@ export async function wincToWei({
   // 0.1 ETH sample — big enough that rounding inside the rate oracle is
   // negligible, small enough not to overflow a fiat-priced rate.
   const SAMPLE_WEI = 10n ** 17n;
-  const rate = await client.getWincForToken({ tokenAmount: SAMPLE_WEI.toString() });
+  const rate = await withPaymentService(paymentBaseFor(chainId), "getWincForToken", () =>
+    client.getWincForToken({ tokenAmount: SAMPLE_WEI.toString() })
+  );
   const wincForSample = BigInt(rate.winc);
   if (wincForSample <= 0n) throw new Error("Turbo getWincForToken returned non-positive winc");
   return (winc * SAMPLE_WEI + wincForSample - 1n) / wincForSample;

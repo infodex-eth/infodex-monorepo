@@ -226,6 +226,26 @@ describe("getFhevmInstance (SDK init memoisation)", () => {
     expect(a).toBe(b);
     expect(mocks.createInstance).toHaveBeenCalledTimes(1);
   });
+
+  it("does not memoise a rejected init — the next call retries createInstance", async () => {
+    // A transient relayer / WASM-fetch failure during the page-open warmup
+    // must not poison every later encrypt in the session: the rejected
+    // promise is dropped from the memo, so the next call re-initialises.
+    const mocks = makeMockSdk();
+    mocks.createInstance.mockRejectedValueOnce(new TypeError("Load failed"));
+    installMockSdk(mocks);
+
+    await expect(
+      getFhevmInstance({ network: "https://rpc.example", chainId: sepolia.id })
+    ).rejects.toThrow(/Load failed/);
+
+    const instance = await getFhevmInstance({
+      network: "https://rpc.example",
+      chainId: sepolia.id,
+    });
+    expect(instance).toBeDefined();
+    expect(mocks.createInstance).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("fheWritesEnabled gate", () => {

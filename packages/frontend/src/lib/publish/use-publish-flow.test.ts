@@ -320,13 +320,55 @@ describe("runPreflight", () => {
 
   it("skips Turbo funding entirely when every data item fits the free tier (sub-limit ⇒ no top-up)", async () => {
     // Free limit larger than any of the four small ANS-104 items → cost 0 ⇒
-    // expectedBalanceWinc 0 ⇒ turboTopUpWei 0. No funding tx, no credit poll.
+    // expectedBalanceWinc 0 ⇒ turboTopUpWei 0. No funding tx, no credit poll,
+    // and the Payment Service is never contacted — the topUp is the zero-shape.
     pinFetch(TURBO_HOSTED, 10_000_000);
     const out = await runPreflight(makeForm(), makeDeps());
     expect(out.topUp.costWinc).toBe(0n);
     expect(out.topUp.expectedBalanceWinc).toBe(0n);
     expect(out.turboTopUpWei).toBe(0n);
     expect(out.topUp.value).toBe(0n);
+    expect(out.topUp.to).toBe(ZERO_ADDR);
+    expect(out.topUp.data).toBe("0x");
+  });
+
+  it("free-tier preflight succeeds with the Payment Service fully unreachable (outage-proof)", async () => {
+    // Simulates the payment.ardrive.dev DNS outage (2026-07): every Payment-
+    // Service touch — the SDK's cost/balance/rate calls AND the raw `/info`
+    // fetch — fails at the network layer with WebKit's literal error. Only the
+    // upload service's `/info` (free-tier limit) answers. A publish whose four
+    // items all fit the free tier must not notice.
+    setTurboLoader(
+      async () =>
+        ({
+          TurboFactory: {
+            authenticated: () => ({
+              getUploadCosts: async () => {
+                throw new TypeError("Load failed");
+              },
+              getBalance: async () => {
+                throw new TypeError("Load failed");
+              },
+              getWincForToken: async () => {
+                throw new TypeError("Load failed");
+              },
+            }),
+          },
+        }) as unknown as typeof import("@ardrive/turbo-sdk/web")
+    );
+    vi.spyOn(globalThis, "fetch").mockImplementation((async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("upload.ardrive.io")) {
+        return { ok: true, json: async () => ({ freeUploadLimitBytes: 10_000_000 }) } as Response;
+      }
+      throw new TypeError("Load failed");
+    }) as unknown as typeof fetch);
+
+    const out = await runPreflight(makeForm(), makeDeps());
+    expect(out.turboTopUpWei).toBe(0n);
+    expect(out.topUp.costWinc).toBe(0n);
+    expect(out.topUp.value).toBe(0n);
+    expect(out.topUp.to).toBe(ZERO_ADDR);
   });
 
   it("records the un-buffered costWinc and funds toward the larger buffer (>limit)", async () => {

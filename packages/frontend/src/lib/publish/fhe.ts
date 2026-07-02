@@ -97,12 +97,22 @@ export async function getFhevmInstance({
   assertFheWritesEnabled(chainId);
   if (_instancePromise && _instanceChainId === chainId) return _instancePromise;
   _instanceChainId = chainId;
-  _instancePromise = (async () => {
+  const promise = (async () => {
     const sdk = await _sdkLoader();
     await sdk.initSDK();
     return sdk.createInstance({ ...sdk.SepoliaConfig, network });
   })();
-  return _instancePromise;
+  // Never memoise a rejection: a transient relayer / WASM-fetch failure during
+  // the page-open warmup would otherwise hand the same rejected promise to
+  // every later encrypt in the session (no retry until a full reload).
+  promise.catch(() => {
+    if (_instancePromise === promise) {
+      _instancePromise = null;
+      _instanceChainId = null;
+    }
+  });
+  _instancePromise = promise;
+  return promise;
 }
 
 export type EncryptedAesKey = {

@@ -196,6 +196,40 @@ describe("resumeUpload", () => {
     expect(await getPendingUploadById(row.id)).toBeUndefined();
   });
 
+  it("free-tier rows (costWinc 0n) upload without ever touching the Payment Service", async () => {
+    // Payment Service fully down (payment.ardrive.dev DNS outage, 2026-07) —
+    // every balance read would throw. A row whose items all fit the free tier
+    // must resume straight to the uploads without a single Payment-Service call.
+    vi.mocked(turbo.getBalance).mockRejectedValue(new TypeError("Load failed"));
+    vi.mocked(turbo.uploadDataItem).mockResolvedValue({ id: "x", winc: "0", dataCaches: [], fastFinalityIndexes: [] });
+
+    const row = makeRow({
+      burnerAddr: burner.address,
+      formArgs: {
+        topUp: {
+          to: "0x0000000000000000000000000000000000000000" as Address,
+          value: 0n,
+          data: "0x" as Hex,
+          expectedBalanceWinc: 0n,
+          costWinc: 0n,
+        },
+        turboTopUpWei: 0n,
+      },
+    });
+    await putPendingUpload(row);
+
+    await resumeUpload(
+      { id: row.id },
+      { burner, chainId: CHAIN_ID, publicClient: makePublicClient() },
+    );
+
+    expect(vi.mocked(turbo.getBalance)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.getTurboPaymentWallet)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.submitFundTransaction)).not.toHaveBeenCalled();
+    expect(vi.mocked(turbo.uploadDataItem)).toHaveBeenCalledTimes(4);
+    expect(await getPendingUploadById(row.id)).toBeUndefined();
+  });
+
   it("nudges submitFundTransaction and proceeds once balance lands", async () => {
     vi.mocked(turbo.getBalance)
       .mockResolvedValueOnce({ winc: 0n })

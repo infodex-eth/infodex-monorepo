@@ -220,7 +220,9 @@ export async function runUploads(
 }
 
 /** Re-derive the credit state for a `"committed"` / `"uploading"` row and
- *  drive the uploads. Handles three top-up sub-cases:
+ *  drive the uploads. Handles four top-up sub-cases:
+ *   - `costWinc === 0n` (free tier) → uploads directly, Payment Service
+ *     never contacted
  *   - balance already ≥ target → uploads directly
  *   - `topUpTxId` set but balance below → submitFundTransaction nudge,
  *     rebroadcast `topUpSignedTxBytes` if the tx dropped from mempool, poll
@@ -252,129 +254,134 @@ export async function resumeUpload(
   const costWinc = fa.topUp.costWinc;
 
   checkAborted(signal);
-  onPhase?.({ kind: "checkingBalance" });
-  let bal = await getBalance({
-    burnerAddress: burner.address,
-    burnerPrivateKeyHex: burner.privateKeyHex,
-    chainId,
-  });
+  // costWinc === 0n ⇒ every item fit Turbo's free tier at preflight: no credit
+  // is needed, so the Payment Service is deliberately never contacted — a
+  // Payment-Service outage must not block resuming a free-tier row.
+  if (costWinc > 0n) {
+    onPhase?.({ kind: "checkingBalance" });
+    let bal = await getBalance({
+      burnerAddress: burner.address,
+      burnerPrivateKeyHex: burner.privateKeyHex,
+      chainId,
+    });
 
-  if (bal.winc < costWinc) {
-    // Sub-case A: a top-up tx was broadcast at commit time. Nudge the
-    // Payment Service and check the mempool.
-    let effectiveTxId: Hex | undefined = fa.topUpTxId;
-    let effectiveSignedBytes: Hex | undefined = fa.topUpSignedTxBytes;
+    if (bal.winc < costWinc) {
+      // Sub-case A: a top-up tx was broadcast at commit time. Nudge the
+      // Payment Service and check the mempool.
+      let effectiveTxId: Hex | undefined = fa.topUpTxId;
+      let effectiveSignedBytes: Hex | undefined = fa.topUpSignedTxBytes;
 
-    if (effectiveTxId === undefined) {
-      // Sub-case B: preflight skipped the top-up but the balance has since
-      // drained (e.g., the burner published a different listing in another
-      // tab). Build + sign + broadcast a fresh top-up tx using the same
-      // sizing as preflight.
-      onPhase?.({ kind: "buildingFreshTopUp" });
-      const deficit = expectedBalanceWinc - bal.winc;
-      const amountWei = await wincToWei({
-        winc: deficit,
-        burnerPrivateKeyHex: burner.privateKeyHex,
-        chainId,
-      });
-      const paymentWallet = await getTurboPaymentWallet({ chainId });
-      const txFields = buildTopUpTx({
-        amountWei,
-        destinationAddress: burner.address,
-        paymentWallet: paymentWallet.ethereum,
-      });
-      const broadcaster = await createBurnerBroadcaster({ burner, publicClient, chainId });
-      const { hash, serialized } = await broadcaster.send({
-        to: txFields.to,
-        value: txFields.value,
-        data: txFields.data,
-        // Mirror the M12 gas-limit constant. Importing the publish-flow
-        // module here would create a cycle (`use-publish-flow` imports this
-        // file via the barrel), so duplicate the value rather than import.
-        gas: 60_000n,
-      });
-      effectiveTxId = hash;
-      effectiveSignedBytes = serialized;
-      await updatePendingUpload(row.id, (existing) => ({
-        ...existing,
-        formArgs: {
-          ...existing.formArgs,
-          topUpTxId: hash,
-          topUpSignedTxBytes: serialized,
-        },
-      }));
-    } else {
-      onPhase?.({ kind: "submittingFundTx", txId: effectiveTxId });
-      await submitFundTransaction({
-        txId: effectiveTxId,
-        burnerPrivateKeyHex: burner.privateKeyHex,
-        chainId,
-      });
-    }
-
-    // Poll until balance clears the (un-buffered) cost bar, with periodic
-    // nudges + mempool recovery. Bounded by `_maxCreditWaitMs` so genuine
-    // underfunding throws (the row stays `uploading`, banner retries) instead
-    // of spinning forever; the banner can also cancel sooner via `signal`.
-    const startedAt = Date.now();
-    let lastNudgeAt = startedAt;
-    let mempoolCheckedAt = 0;
-    while (bal.winc < costWinc) {
-      if (Date.now() - startedAt >= _maxCreditWaitMs) {
-        throw new Error(
-          "Turbo credit didn't arrive within the time limit — the top-up may still be confirming. Resume again once it lands.",
-        );
+      if (effectiveTxId === undefined) {
+        // Sub-case B: preflight skipped the top-up but the balance has since
+        // drained (e.g., the burner published a different listing in another
+        // tab). Build + sign + broadcast a fresh top-up tx using the same
+        // sizing as preflight.
+        onPhase?.({ kind: "buildingFreshTopUp" });
+        const deficit = expectedBalanceWinc - bal.winc;
+        const amountWei = await wincToWei({
+          winc: deficit,
+          burnerPrivateKeyHex: burner.privateKeyHex,
+          chainId,
+        });
+        const paymentWallet = await getTurboPaymentWallet({ chainId });
+        const txFields = buildTopUpTx({
+          amountWei,
+          destinationAddress: burner.address,
+          paymentWallet: paymentWallet.ethereum,
+        });
+        const broadcaster = await createBurnerBroadcaster({ burner, publicClient, chainId });
+        const { hash, serialized } = await broadcaster.send({
+          to: txFields.to,
+          value: txFields.value,
+          data: txFields.data,
+          // Mirror the M12 gas-limit constant. Importing the publish-flow
+          // module here would create a cycle (`use-publish-flow` imports this
+          // file via the barrel), so duplicate the value rather than import.
+          gas: 60_000n,
+        });
+        effectiveTxId = hash;
+        effectiveSignedBytes = serialized;
+        await updatePendingUpload(row.id, (existing) => ({
+          ...existing,
+          formArgs: {
+            ...existing.formArgs,
+            topUpTxId: hash,
+            topUpSignedTxBytes: serialized,
+          },
+        }));
+      } else {
+        onPhase?.({ kind: "submittingFundTx", txId: effectiveTxId });
+        await submitFundTransaction({
+          txId: effectiveTxId,
+          burnerPrivateKeyHex: burner.privateKeyHex,
+          chainId,
+        });
       }
-      onPhase?.({
-        kind: "creditingWait",
-        expectedBalanceWinc,
-        currentBalanceWinc: bal.winc,
-      });
-      await sleep(_pollIntervalMs, signal);
 
-      // Mempool recovery: if the top-up tx isn't in the mempool or a
-      // block, rebroadcast the original signed bytes. viem's
-      // `getTransaction` throws when the tx is unknown — treat that as
-      // "dropped" and rebroadcast. Once-per-resume to keep noise low.
-      if (effectiveSignedBytes !== undefined && mempoolCheckedAt === 0) {
-        mempoolCheckedAt = Date.now();
-        try {
-          await publicClient.getTransaction({ hash: effectiveTxId });
-        } catch {
-          onPhase?.({ kind: "rebroadcastingTopUp", txId: effectiveTxId });
+      // Poll until balance clears the (un-buffered) cost bar, with periodic
+      // nudges + mempool recovery. Bounded by `_maxCreditWaitMs` so genuine
+      // underfunding throws (the row stays `uploading`, banner retries) instead
+      // of spinning forever; the banner can also cancel sooner via `signal`.
+      const startedAt = Date.now();
+      let lastNudgeAt = startedAt;
+      let mempoolCheckedAt = 0;
+      while (bal.winc < costWinc) {
+        if (Date.now() - startedAt >= _maxCreditWaitMs) {
+          throw new Error(
+            "Turbo credit didn't arrive within the time limit — the top-up may still be confirming. Resume again once it lands.",
+          );
+        }
+        onPhase?.({
+          kind: "creditingWait",
+          expectedBalanceWinc,
+          currentBalanceWinc: bal.winc,
+        });
+        await sleep(_pollIntervalMs, signal);
+
+        // Mempool recovery: if the top-up tx isn't in the mempool or a
+        // block, rebroadcast the original signed bytes. viem's
+        // `getTransaction` throws when the tx is unknown — treat that as
+        // "dropped" and rebroadcast. Once-per-resume to keep noise low.
+        if (effectiveSignedBytes !== undefined && mempoolCheckedAt === 0) {
+          mempoolCheckedAt = Date.now();
           try {
-            await publicClient.sendRawTransaction({
-              serializedTransaction: effectiveSignedBytes,
-            });
+            await publicClient.getTransaction({ hash: effectiveTxId });
           } catch {
-            // already-known is fine; any other failure surfaces on the
-            // next poll iteration's getBalance error path.
+            onPhase?.({ kind: "rebroadcastingTopUp", txId: effectiveTxId });
+            try {
+              await publicClient.sendRawTransaction({
+                serializedTransaction: effectiveSignedBytes,
+              });
+            } catch {
+              // already-known is fine; any other failure surfaces on the
+              // next poll iteration's getBalance error path.
+            }
           }
         }
-      }
 
-      // Nudge: re-POST submitFundTransaction every _nudgeIntervalMs.
-      if (Date.now() - lastNudgeAt >= _nudgeIntervalMs) {
-        lastNudgeAt = Date.now();
+        // Nudge: re-POST submitFundTransaction every _nudgeIntervalMs.
+        if (Date.now() - lastNudgeAt >= _nudgeIntervalMs) {
+          lastNudgeAt = Date.now();
+          try {
+            await submitFundTransaction({
+              txId: effectiveTxId,
+              burnerPrivateKeyHex: burner.privateKeyHex,
+              chainId,
+            });
+          } catch {
+            // Idempotent; transient failures are recovered by the next nudge.
+          }
+        }
+
         try {
-          await submitFundTransaction({
-            txId: effectiveTxId,
+          bal = await getBalance({
+            burnerAddress: burner.address,
             burnerPrivateKeyHex: burner.privateKeyHex,
             chainId,
           });
         } catch {
-          // Idempotent; transient failures are recovered by the next nudge.
+          // Transient Payment-Service hiccup — keep polling.
         }
-      }
-
-      try {
-        bal = await getBalance({
-          burnerAddress: burner.address,
-          burnerPrivateKeyHex: burner.privateKeyHex,
-          chainId,
-        });
-      } catch {
-        // Transient Payment-Service hiccup — keep polling.
       }
     }
   }
