@@ -46,12 +46,15 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
     label: "Ethereum (Mainnet)",
     // Multiple browser-CORS-friendly public nodes so the viem fallback() in
     // useViem (and every other rpcUrlsFor consumer) can fail over when node 0
-    // is down — no single-RPC pin on the money path.
+    // is down — no single-RPC pin on the money path. publicnode demoted to
+    // last-resort (M28): its Sepolia twin hard-403s browsers at slot 0, so
+    // both lists park it at the end (the block looks IP/WAF-scoped and can
+    // recover — kept as fallback, not dropped).
     rpcUrls: [
-      "https://ethereum-rpc.publicnode.com",
       "https://eth.llamarpc.com",
       "https://eth.drpc.org",
       "https://rpc.ankr.com/eth",
+      "https://ethereum-rpc.publicnode.com",
     ],
   },
   [sepolia.id]: {
@@ -82,11 +85,15 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
       // All browser-CORS-friendly, tried in order via viem fallback() so a down
       // node 0 fails over instead of breaking the money path. (Dropped
       // rpc.sepolia.org — CORS-blocked in browsers; sepolia.drpc.org replaces
-      // it, already trusted in the e2e fallback list.)
-      "https://ethereum-sepolia-rpc.publicnode.com",
+      // it, already trusted in the e2e fallback list.) publicnode demoted to
+      // last-resort (M28): it hard-403s browsers, so at slot 0 every read paid
+      // a wasted round-trip + a red console line per fetch before fallback()
+      // recovered on drpc. The block looks IP/WAF-scoped (curl from a VM gets
+      // 200) and can recover — kept as the final fallback, not dropped.
       "https://sepolia.drpc.org",
       "https://rpc.ankr.com/eth_sepolia",
       "https://1rpc.io/sepolia",
+      "https://ethereum-sepolia-rpc.publicnode.com",
     ],
   },
   [localhost.id]: {
