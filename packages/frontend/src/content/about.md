@@ -19,7 +19,7 @@ window, with an on-chain court to arbitrate disputes.
   derived from one wallet signature, so publishing doesn't spam your wallet with
   prompts. It lives in memory only and is re-derived on demand.
 
-## Honest about v1
+## Limitations of v1
 
 The v1 court is a small platform-controlled juror set, and to rule on a dispute a
 juror is granted decryption access to the disputed content — access that is never

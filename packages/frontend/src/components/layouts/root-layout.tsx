@@ -28,7 +28,7 @@ function Listings() {
       to="/listings"
       className={(active) => `nav-link ${active && "text-info"} hover:text-info`}
     >
-      <h6>Listings</h6>
+      <h6 class="text-base lg:text-lg">Listings</h6>
     </Link>
   );
 }
@@ -36,17 +36,19 @@ function Listings() {
 function Publish() {
   return (
     <Link to="/publish" className={(active) => `nav-link ${active && "text-info"} hover:text-info`}>
-      <h6>Publish</h6>
+      <h6 class="text-base lg:text-lg">Publish</h6>
     </Link>
   );
 }
 
 function AccountBtn() {
   return (
-    <Link to="/account">
-      <button className="btn btn-sm btn-square btn-primary">
+    // flex kills the line box inside the anchor — otherwise the button sits
+    // high on the text baseline and misaligns with its flex-row siblings
+    <Link to="/account" className="flex">
+      <button className="btn btn-xs lg:btn-sm btn-square btn-primary">
         <svg
-          className="h-7 w-8 stroke-current stroke-2"
+          className="h-5 w-6 lg:h-7 lg:w-8 stroke-current stroke-2"
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 24 24"
           fill="none"
@@ -58,6 +60,13 @@ function AccountBtn() {
     </Link>
   );
 }
+
+// Short labels for the closed chain selector; the popup shows the full option text.
+const CHAIN_SHORT_NAMES: Record<number, string> = {
+  [mainnet.id]: "Mainnet",
+  [sepolia.id]: "Sepolia",
+  [localhost.id]: "Hardhat",
+};
 
 const abi = parseAbi([
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
@@ -136,9 +145,9 @@ function TopHeader() {
       <div className="max-w-7xl h-full mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-2">
         {/* START */}
         <div className="flex items-center justify-self-start">
-          <div className="flex flex-row items-center space-x-8">
+          <div className="flex flex-row items-center space-x-4 lg:space-x-8">
             {/* Network status */}
-            <div className="text-sm items-center uppercase pr-2.5">
+            <div className="hidden lg:flex text-sm items-center uppercase pr-2.5">
               {online ? (
                 <div className="text-success animate-pulse">Live</div>
               ) : (
@@ -151,22 +160,30 @@ function TopHeader() {
               <div className="flex flex-row justify-center items-center">
                 <small className="text-secondary">Chain:</small>
               </div>
-              <select
-                className="select select-xs text-sm text-base-content/75 leading-normal font-mono w-fit"
-                value={String(chain.id)}
-                onChange={(e) => {
-                  const id = Number(e.currentTarget.value);
-                  const next =
-                    id === mainnet.id ? mainnet : id === localhost.id ? localhost : sepolia;
-                  setChain(next);
-                }}
-              >
-                <option value={mainnet.id} disabled>
-                  Ethereum (Mainnet) — coming soon
-                </option>
-                <option value={sepolia.id}>Sepolia (Testnet)</option>
-                <option value={localhost.id}>Hardhat (Local)</option>
-              </select>
+              {/* The visible span shows the short chain name; the invisible native
+                  select stretched over it provides the popup with the full labels.
+                  (Native selects can't show different text closed vs. open, and
+                  engines don't reliably clip/ellipsize their closed-state text.) */}
+              <label className="select select-xs text-sm text-base-content/75 leading-normal font-mono w-fit relative">
+                <span aria-hidden="true">{CHAIN_SHORT_NAMES[chain.id] ?? chain.name}</span>
+                <select
+                  className="absolute inset-0 m-0 w-full h-full opacity-0 cursor-pointer"
+                  aria-label="Chain"
+                  value={String(chain.id)}
+                  onChange={(e) => {
+                    const id = Number(e.currentTarget.value);
+                    const next =
+                      id === mainnet.id ? mainnet : id === localhost.id ? localhost : sepolia;
+                    setChain(next);
+                  }}
+                >
+                  <option value={mainnet.id} disabled>
+                    Ethereum (Mainnet) — coming soon
+                  </option>
+                  <option value={sepolia.id}>Sepolia (Testnet)</option>
+                  <option value={localhost.id}>Hardhat (Local)</option>
+                </select>
+              </label>
             </div>
 
             {/* ETH price (hidden on chains without a Chainlink feed) */}
@@ -180,7 +197,7 @@ function TopHeader() {
             )}
 
             {/* Gas price */}
-            <div className="flex-1 h-full flex flex-row space-x-1 justify-center items-center text-nowrap">
+            <div className="hidden flex-1 h-full lg:flex flex-row space-x-1 justify-center items-center text-nowrap">
               <div className="flex flex-row justify-center items-center">
                 <EthLogo />
                 <small className="text-secondary">Gas:</small>
@@ -209,9 +226,9 @@ function Header() {
       <header className="sticky h-15 top-0 z-50 bg-base-100 border-b border-base-content/10 shadow-xs">
         <div className="max-w-7xl h-full mx-auto px-6 py-2 flex items-center justify-between lg:grid lg:grid-cols-3">
           {/* START */}
-          <div className="flex items-center justify-self-start">
+          <div className="flex flex-row items-center justify-self-start">
             <Logo />
-            <div className="flex flex-row pl-10 space-x-8">
+            <div className="flex flex-row items-center mt-1 lg:mt-0 pl-7 lg:pl-10 space-x-5 lg:space-x-8">
               <Listings />
               <Publish />
             </div>
@@ -221,10 +238,8 @@ function Header() {
           <SearchBar />
 
           {/* END */}
-          <div className="flex items-center justify-self-end">
-            <div className="flex flex-row pr-4 space-x-4 items-center">
-              <AccountBtn />
-            </div>
+          <div className="flex gap-4 items-center justify-self-end">
+            <AccountBtn />
             <ConnectWallet />
           </div>
         </div>
@@ -278,7 +293,12 @@ function Footer() {
             <path d="M12.6.75h2.454l-5.36 6.142L16 15.25h-4.937l-3.867-5.07-4.425 5.07H.316l5.733-6.57L0 .75h5.063l3.495 4.633L12.601.75Zm-.86 13.028h1.36L4.323 2.145H2.865z" />
           </svg>
         </a>
-        <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="infodex on GitHub">
+        <a
+          href={GITHUB_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="infodex on GitHub"
+        >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             fill="currentColor"

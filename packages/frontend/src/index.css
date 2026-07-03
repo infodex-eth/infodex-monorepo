@@ -51,27 +51,27 @@
 
   h1 {
     /* Main page / hero title (only one per page) */
-    @apply text-5xl font-bold tracking-tighter leading-none;
+    @apply text-4xl lg:text-5xl font-bold tracking-tighter leading-none;
   }
 
   h2 {
     /* Major sections (e.g. "Features", "Pricing") */
-    @apply text-4xl font-semibold tracking-tight;
+    @apply text-3xl lg:text-4xl font-semibold tracking-tight;
   }
 
   h3 {
     /* Sub-sections (e.g. "Why choose us?") */
-    @apply text-3xl font-semibold tracking-tight;
+    @apply text-2xl lg:text-3xl font-semibold tracking-tight;
   }
 
   h4 {
     /* Smaller section titles, card titles, sidebar headings */
-    @apply text-2xl font-semibold;
+    @apply text-xl lg:text-2xl font-semibold;
   }
 
   h5 {
     /* Minor headings, widget titles */
-    @apply text-xl font-medium;
+    @apply text-lg lg:text-xl font-medium;
   }
 
   h6 {

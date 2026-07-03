@@ -67,7 +67,9 @@ export function StakeInput({
           Stake (ETH)
           <Tooltip tip="The ETH you lock to back disputes on this listing — it covers the snapshot court cost plus deterrence. Stake below the recommended amount and the listing lands in the low-trust feed." />
         </span>
-        <span class="label-text-alt text-base-content/60">
+        {/* daisyUI 5's .label sets white-space:nowrap — undo it here or this
+            long hint can't wrap and extrudes past the form on small screens */}
+        <span class="text-base-content/60 whitespace-normal text-right">
           recommended {recommendedEth ?? "…"} ETH (covers snapshot court cost + deterrence)
         </span>
       </div>
@@ -88,7 +90,7 @@ export function StakeInput({
       </label>
       {error && (
         <div class="label">
-          <span class="label-text-alt text-error">{error}</span>
+          <span class="text-error">{error}</span>
         </div>
       )}
       {!error && underStaked && (

@@ -46,34 +46,34 @@ export default function HomePage() {
         <h2>How it works</h2>
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Card class="p-4 flex flex-col gap-1.5">
-            <h3 class="text-lg font-semibold">Publish</h3>
-            <p class="text-sm text-base-content/70 m-0">
+            <h5>Publish</h5>
+            <small>
               Your file is encrypted in your browser (AES-128-GCM) and the key is sealed on-chain
               with FHE, so only an authorized buyer can recover it. The encrypted blob and a public
               description live permanently on Arweave.
-            </p>
+            </small>
           </Card>
           <Card class="p-4 flex flex-col gap-1.5">
-            <h3 class="text-lg font-semibold">Buy</h3>
-            <p class="text-sm text-base-content/70 m-0">
+            <h5>Buy</h5>
+            <small>
               Pay the listing price into escrow from your wallet in a single prompt. After the
               seller's finality window you decrypt and download the file.
-            </p>
+            </small>
           </Card>
           <Card class="p-4 flex flex-col gap-1.5">
-            <h3 class="text-lg font-semibold">Disputes</h3>
-            <p class="text-sm text-base-content/70 m-0">
-              Within the challenge window a buyer can raise a dispute. An on-chain court rules on it,
-              and staked collateral backs the outcome.
-            </p>
+            <h5>Disputes</h5>
+            <small>
+              Within the challenge window a buyer can raise a dispute. An on-chain court rules on
+              it, and staked collateral backs the outcome.
+            </small>
           </Card>
           <Card class="p-4 flex flex-col gap-1.5">
-            <h3 class="text-lg font-semibold">Burner identity</h3>
-            <p class="text-sm text-base-content/70 m-0">
+            <h5>Burner identity</h5>
+            <small>
               Write actions are signed by a burner key derived from one wallet signature, so
               publishing doesn't spam your wallet with prompts. It lives in memory only and is
               re-derived on demand.
-            </p>
+            </small>
           </Card>
         </div>
       </section>
@@ -113,8 +113,8 @@ export default function HomePage() {
           `## Honest about v1` section of src/content/about.md. */}
       <section>
         <Card class="p-4 flex flex-col gap-1.5 bg-base-200/40">
-          <h3 class="text-lg font-semibold">Honest about v1</h3>
-          <p class="text-sm text-base-content/70 m-0">
+          <h5>Limitations in v1</h5>
+          <small>
             This is an experimental testnet release. The v1 court is a small platform-controlled
             juror set, and to rule on a dispute a juror is granted decryption access to the disputed
             content — access that isn't revoked in v1. Don't publish anything you're unwilling to
@@ -123,7 +123,7 @@ export default function HomePage() {
               Read more
             </Link>
             .
-          </p>
+          </small>
         </Card>
       </section>
     </div>

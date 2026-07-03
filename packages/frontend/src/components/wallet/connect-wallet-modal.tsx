@@ -64,10 +64,19 @@ export function ConnectWallet() {
 
   return (
     <>
-      <button onClick={openModal} className="btn btn-sm btn-primary">
-        <h6>{address ? `${address.slice(0, 6)}...${address.slice(-5)}` : "Connect Wallet"}</h6>
+      <button onClick={openModal} className="btn btn-xs lg:btn-sm btn-primary">
+        <h6 class="text-base">
+          {address ? (
+            <>
+              <span className="lg:hidden">{`${address.slice(0, 4)}…${address.slice(-2)}`}</span>
+              <span className="hidden lg:inline">{`${address.slice(0, 6)}…${address.slice(-5)}`}</span>
+            </>
+          ) : (
+            "Connect Wallet"
+          )}
+        </h6>
         <svg
-          className="h-8 w-8 fill-current"
+          className="h-6 w-6 lg:h-8 lg:w-8 fill-current"
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 24 24"
         >

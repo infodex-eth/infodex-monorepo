@@ -389,7 +389,10 @@ export default function ListingDetailPage({ params }: Props) {
           <div class="alert alert-info text-sm">
             <span>
               Couldn't load the off-chain bundle from Arweave. The on-chain commitment (
-              <code class="font-mono text-base-content">{listing.manifestId}</code>) is recorded but
+              <code class="inline-block font-mono break-all text-base-content">
+                {listing.manifestId}
+              </code>
+              ) is recorded but
               the content may not be uploaded yet, or the gateway is unreachable.
             </span>
           </div>
@@ -401,11 +404,13 @@ export default function ListingDetailPage({ params }: Props) {
 
       <footer class="text-sm text-base-content/60">
         Manifest:{" "}
+        {/* the 43-char id has no break opportunities — inline-block + break-all
+            wraps it as a unit instead of overflowing (same as burner-gate) */}
         <a
           href={manifestGatewayUrl}
           target="_blank"
           rel="noreferrer"
-          class="font-mono hover:text-primary"
+          class="inline-block font-mono break-all hover:text-primary"
         >
           {listing.manifestId}
         </a>

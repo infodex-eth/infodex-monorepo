@@ -66,14 +66,19 @@ export function BurnerGate() {
   // overlay. The publish form below stays interactive.
   return (
     <div class="alert alert-success mt-2 mb-4 text-sm flex flex-col gap-2 items-start">
-      <span class="block m-0 text-nowrap">
+      {/* inline-block on the <code> makes the address wrap as a unit: it drops
+          to its own line when it doesn't fit after the label (break-all then
+          splits it on very narrow screens) but stays inline on desktop. The
+          spans must NOT be text-nowrap — that forbids all line breaks and
+          break-all never gets a chance, so the address just overflows. */}
+      <span class="block m-0">
         Burner ready:{" "}
-        <code class="font-mono break-all text-base-content/70">{burner?.address}</code>
+        <code class="inline-block font-mono break-all text-base-content/70">{burner?.address}</code>
       </span>
       {address && (
-        <span class="block m-0 text-nowrap">
+        <span class="block m-0">
           Authorised by wallet:{" "}
-          <code class="font-mono break-all text-base-content/70">{address}</code>
+          <code class="inline-block font-mono break-all text-base-content/70">{address}</code>
         </span>
       )}
     </div>

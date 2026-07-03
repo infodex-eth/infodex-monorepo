@@ -75,7 +75,8 @@ export default function SearchBar() {
 
   return (
     <div className="flex -my-2 items-center justify-self-center ml-auto mr-4 lg:mx-0 lg:w-full relative">
-      {/* 1. Mobile View: Square Button Link */}
+      {/* DISABLED: 1. Mobile View: Square Button Link */}
+      {/*
       <div className="flex lg:hidden ">
         <Link href="/listings" className="btn btn-sm btn-square btn-primary" aria-label="Search">
           <svg className="h-7 w-7 stroke-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -92,6 +93,7 @@ export default function SearchBar() {
           </svg>
         </Link>
       </div>
+      */}
 
       {/* 2. Desktop View: Expandable Input */}
       <div className="hidden lg:flex flex-col w-full relative group">
@@ -133,6 +135,7 @@ export default function SearchBar() {
               placeholder="What would you like to buy?"
               onFocus={() => setIsFocused(true)}
               onBlur={() => setIsFocused(false)}
+              disabled
             />
             <kbd className="kbd kbd-sm opacity-70">/</kbd>
           </label>

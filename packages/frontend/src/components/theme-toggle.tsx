@@ -1,30 +1,27 @@
-import { useState } from "preact/hooks"
+import { useState } from "preact/hooks";
 
 export default function ThemeToggle() {
   const [isDark, setIsDark] = useState(() => {
-    if (typeof document === "undefined") return false
-    return (
-      document.documentElement.getAttribute("data-theme") ===
-      "business"
-    )
-  })
+    if (typeof document === "undefined") return false;
+    return document.documentElement.getAttribute("data-theme") === "business";
+  });
 
   const toggle = () => {
-    const newIsDark = !isDark
-    const newTheme = newIsDark ? "business" : "corporate"
+    const newIsDark = !isDark;
+    const newTheme = newIsDark ? "business" : "corporate";
 
-    setIsDark(newIsDark)
-    document.documentElement.setAttribute("data-theme", newTheme)
-    localStorage.setItem("theme", newTheme)
-  }
+    setIsDark(newIsDark);
+    document.documentElement.setAttribute("data-theme", newTheme);
+    localStorage.setItem("theme", newTheme);
+  };
 
   return (
-    <label className="btn btn-sm btn-primary btn-square border-2 swap swap-rotate">
+    <label className="btn btn-xs lg:btn-sm btn-primary btn-square border-2 swap swap-rotate">
       <input type="checkbox" checked={isDark} onChange={toggle} />
 
       {/* sun icon */}
       <svg
-        className="swap-on h-8 w-8 fill-primary stroke-2 stroke-current"
+        className="swap-on h-6 w-6 lg:h-8 lg:w-8 fill-primary stroke-2 stroke-current"
         viewBox="0 0 24 24"
         xmlns="http://www.w3.org/2000/svg"
       >
@@ -37,7 +34,7 @@ export default function ThemeToggle() {
 
       {/* moon icon */}
       <svg
-        className="swap-off h-8 w-8 fill-primary stroke-2 stroke-current"
+        className="swap-off h-6 w-6 lg:h-8 lg:w-8  fill-primary stroke-2 stroke-current"
         viewBox="0 0 24 24"
         xmlns="http://www.w3.org/2000/svg"
       >
@@ -48,5 +45,5 @@ export default function ThemeToggle() {
         ></path>
       </svg>
     </label>
-  )
+  );
 }
