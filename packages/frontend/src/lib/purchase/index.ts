@@ -21,6 +21,7 @@ export {
   canApproveDelivery,
   isValidRating,
   listingRatingAverage,
+  escrowSelfRating,
   RATING_MIN,
   RATING_MAX,
   readEscrow,

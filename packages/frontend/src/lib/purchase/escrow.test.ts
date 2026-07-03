@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canApproveDelivery,
+  escrowSelfRating,
   escrowStatusLabel,
   isValidRating,
   RATING_MAX,
@@ -25,6 +26,20 @@ describe("canApproveDelivery", () => {
     for (const s of [1, 2, 3, 4, 5, 6, 7]) {
       expect(canApproveDelivery(s)).toBe(false);
     }
+  });
+});
+
+describe("escrowSelfRating (M27 plus-one sentinel decode)", () => {
+  it("decodes 0 (not rated: auto-settle / disputed / pre-decision) to undefined", () => {
+    expect(escrowSelfRating({ ratingPlusOne: 0 })).toBeUndefined();
+  });
+
+  it("decodes 1 to a real 0/10 rating (distinct from unrated)", () => {
+    expect(escrowSelfRating({ ratingPlusOne: 1 })).toBe(0);
+  });
+
+  it("decodes 11 to the 10/10 maximum", () => {
+    expect(escrowSelfRating({ ratingPlusOne: 11 })).toBe(10);
   });
 });
 

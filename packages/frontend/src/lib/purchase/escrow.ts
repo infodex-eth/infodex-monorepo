@@ -134,8 +134,19 @@ export const ESCROW_COMPLETED_EVENT = parseAbiItem(
 
 /** Sentinel `rating` written by paths that complete an escrow WITHOUT a buyer
  *  rating (auto-settle / `claimPassedDeadline`). Excluded from rating display +
- *  the on-chain `getListingRating` aggregate. */
+ *  the on-chain `getListingRating` aggregate. Event-only — the struct's
+ *  not-rated sentinel is `ratingPlusOne == 0` (see `escrowSelfRating`). */
 export const RATING_NOT_RATED = 255;
+
+/** The buyer's own 0–10 rating for an escrow, decoded from the struct's
+ *  plus-one sentinel (M27: `ratingPlusOne` is the rating PLUS ONE; `0` = not
+ *  rated — auto-settle / disputed / pre-decision). Reads state the Purchased
+ *  tab already multicalls, replacing the deleted `EscrowCompleted` scan
+ *  (`findMyRatings`, M28). Param narrowed to the one field used so pure unit
+ *  tests need no full-struct mock. */
+export function escrowSelfRating(escrow: Pick<EscrowData, "ratingPlusOne">): number | undefined {
+  return escrow.ratingPlusOne === 0 ? undefined : escrow.ratingPlusOne - 1;
+}
 
 /** Per-chain lower bound for the `CopyPurchased` getLogs scan — used by the
  *  retained chunked-scan fallbacks (sites 1–3) behind the M21.1 on-chain getters
