@@ -105,8 +105,8 @@ export function PurchasedListingsSection() {
     (async () => {
       try {
         // The buyer's own rating rides IN the escrows this already multicalls
-        // (`ratingPlusOne`, M27) — no companion scan (M28 deleted
-        // `findMyRatings`), so the load is getter-reads only.
+        // (`ratingPlusOne`, M27) — the companion `EscrowCompleted` ratings
+        // scan is gone (M28), so the load is getter-reads only.
         const found = await findMyPurchases(
           { walletAddr: address },
           { publicClient, chainId: chain.id }

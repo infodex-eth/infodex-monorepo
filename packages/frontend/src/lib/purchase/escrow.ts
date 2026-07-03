@@ -141,9 +141,9 @@ export const RATING_NOT_RATED = 255;
 /** The buyer's own 0–10 rating for an escrow, decoded from the struct's
  *  plus-one sentinel (M27: `ratingPlusOne` is the rating PLUS ONE; `0` = not
  *  rated — auto-settle / disputed / pre-decision). Reads state the Purchased
- *  tab already multicalls, replacing the deleted `EscrowCompleted` scan
- *  (`findMyRatings`, M28). Param narrowed to the one field used so pure unit
- *  tests need no full-struct mock. */
+ *  tab already multicalls, replacing the `EscrowCompleted` ratings scan M28
+ *  deleted. Param narrowed to the one field used so pure unit tests need no
+ *  full-struct mock. */
 export function escrowSelfRating(escrow: Pick<EscrowData, "ratingPlusOne">): number | undefined {
   return escrow.ratingPlusOne === 0 ? undefined : escrow.ratingPlusOne - 1;
 }

@@ -17,9 +17,7 @@ import type { PurchaseWriteDeps } from "./buy";
 import {
   COPY_PURCHASED_EVENT,
   COPY_PURCHASED_FROM_BLOCK,
-  ESCROW_COMPLETED_EVENT,
   ESCROW_STATUS,
-  RATING_NOT_RATED,
   readEscrow,
   type EscrowData,
 } from "./escrow";
@@ -104,37 +102,6 @@ export async function findMyPurchases(
   // Most recent purchase first.
   rows.sort((a, b) => (a.escrowId > b.escrowId ? -1 : a.escrowId < b.escrowId ? 1 : 0));
   return rows;
-}
-
-/** Scan the connected buyer's `EscrowCompleted` ratings into `escrowId → rating`
- *  (0–10), dropping the `RATING_NOT_RATED` (255) sentinel (D3). ONE bounded
- *  `getLogsChunked` scan filtered by the indexed `buyer` topic (server-side →
- *  only this buyer's logs), windowed ≤9k under the public-RPC cap.
- *
- *  Lower bound is the per-chain DEPLOY floor, not a sale block: `buyerToBlock-
- *  NumberAtSale` is keyed `(listingIdx, buyer)`, so a whole-buyer scan has no
- *  single sale-block floor (an older purchase's completion can predate a newer
- *  purchase's sale block). The floor + windowing satisfy the bounded-reads
- *  invariant (never an unbounded `deployBlock → latest` single call).
- *  `EscrowCompleted` has no seller topic, so this is buyer-only by construction —
- *  the publisher card reads the on-chain `getListingRating` aggregate instead. */
-export async function findMyRatings(
-  args: { walletAddr: Address },
-  deps: Pick<PurchaseWriteDeps, "publicClient" | "chainId">
-): Promise<Map<string, number>> {
-  const logs = await getLogsChunked(deps.publicClient, {
-    address: FHEListingsGate.address,
-    event: ESCROW_COMPLETED_EVENT,
-    args: { buyer: args.walletAddr },
-    fromBlock: COPY_PURCHASED_FROM_BLOCK[deps.chainId] ?? 0n,
-  });
-  const ratings = new Map<string, number>();
-  for (const log of logs) {
-    const rating = Number(log.args.rating);
-    if (rating === RATING_NOT_RATED) continue;
-    ratings.set((log.args.escrowId as bigint).toString(), rating);
-  }
-  return ratings;
 }
 
 /** Primary path: the on-chain per-buyer escrow index (M21.1). Pages

@@ -17,7 +17,7 @@ import {
 import { createBurnerBroadcaster } from "@/lib/burner";
 import { fetchEvidence } from "@/lib/arweave/fetch";
 
-import { ESCROW_STATUS } from "./escrow";
+import { COPY_PURCHASED_FROM_BLOCK, ESCROW_STATUS } from "./escrow";
 import {
   appealValueFor,
   availableAction,
@@ -569,7 +569,9 @@ describe("uploadEvidenceArtifact — credit-wait exits on the un-buffered cost",
 // ---------------------------------------------------------------------------
 
 const SEPOLIA = 11155111;
-const SEPOLIA_FLOOR = 11_091_094n; // COPY_PURCHASED_FROM_BLOCK[sepolia] (M23.3 deploy)
+// The live per-chain floor, imported so the mocked heads/sale blocks (floor-
+// relative below) track a redeploy's bump instead of stranding under it (M28).
+const SEPOLIA_FLOOR = COPY_PURCHASED_FROM_BLOCK[SEPOLIA];
 const BUYER = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as const;
 const SELLER = "0xcccccccccccccccccccccccccccccccccccccccc" as const;
 const COURT = "0xdddddddddddddddddddddddddddddddddddddddd" as const;

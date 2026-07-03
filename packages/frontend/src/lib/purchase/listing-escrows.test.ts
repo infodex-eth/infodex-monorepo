@@ -10,11 +10,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PublicClient } from "viem";
 
+import { COPY_PURCHASED_FROM_BLOCK } from "./escrow";
 import { findListingEscrows } from "./listing-escrows";
 
 const LISTING = 5n;
 const SEPOLIA = 11155111;
-const SEPOLIA_FLOOR = 11_091_094n; // COPY_PURCHASED_FROM_BLOCK[sepolia] (M23.3 deploy)
+// The live per-chain floor, imported so the mocked heads track a redeploy's
+// bump instead of stranding under it (head < floor ⇒ empty scan, M28).
+const SEPOLIA_FLOOR = COPY_PURCHASED_FROM_BLOCK[SEPOLIA];
 
 interface CopyLog {
   args: { listingIdx: bigint; escrowId: bigint };
