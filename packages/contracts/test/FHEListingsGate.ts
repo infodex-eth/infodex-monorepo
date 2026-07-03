@@ -2768,6 +2768,8 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const pre = await contract.getListingRating(0n);
       expect(pre.sum).to.eq(0n);
       expect(pre.count).to.eq(0n);
+      // M27: pre-decision escrows carry the `0` struct sentinel (not rated).
+      expect((await contract.getEscrow(0n)).ratingPlusOne).to.eq(0n);
 
       await contract.connect(signers.bob).approveDelivery(0, 8);
       await contract.connect(signers.charlie).approveDelivery(1, 10);
@@ -2775,6 +2777,10 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const agg = await contract.getListingRating(0n);
       expect(agg.sum).to.eq(18n); // 8 + 10
       expect(agg.count).to.eq(2n);
+
+      // M27: each rating is also persisted per-escrow as rating + 1.
+      expect((await contract.getEscrow(0n)).ratingPlusOne).to.eq(9n); // 8 + 1
+      expect((await contract.getEscrow(1n)).ratingPlusOne).to.eq(11n); // 10 + 1
     });
 
     it("auto-settle EXCLUDED: claimPassedDeadline (255 sentinel) does not accumulate → (rating, 1)", async () => {
@@ -2794,6 +2800,11 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const agg = await contract.getListingRating(0n);
       expect(agg.sum).to.eq(9n);
       expect(agg.count).to.eq(1n); // the auto-settled escrow added nothing — NOT 2
+
+      // M27: the rated escrow stores 9 + 1; the auto-settled one keeps the `0`
+      // struct sentinel (event sentinel 255 ↔ struct sentinel 0).
+      expect((await contract.getEscrow(0n)).ratingPlusOne).to.eq(10n);
+      expect((await contract.getEscrow(1n)).ratingPlusOne).to.eq(0n);
     });
 
     it("a 0 rating still counts: getListingRating == (0, 1) — distinct from the 255 sentinel", async () => {
@@ -2805,6 +2816,9 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
       const agg = await contract.getListingRating(0n);
       expect(agg.sum).to.eq(0n);
       expect(agg.count).to.eq(1n); // a genuine 0 increments count (≠ the 255 no-rating sentinel)
+
+      // M27: a genuine 0 rating stores 0 + 1 = 1 — distinct from unrated `0`.
+      expect((await contract.getEscrow(0n)).ratingPlusOne).to.eq(1n);
     });
   });
 

@@ -32,6 +32,13 @@ library EscrowLib {
 
         uint96 buyerDisputeFee; // Slot 3: 12 bytes
         uint48 retrialDeadline; // Slot 3: + 6 = 18 bytes
+        // M27: the buyer's 0–10 rating PLUS ONE; `0` = not rated (auto-settle /
+        // disputed / pre-decision). Written only by `approveDelivery` (the RATED
+        // success path). The plus-one sentinel mirrors
+        // `buyerListingEscrowIdPlusOne`: struct sentinel `0` ↔ the
+        // `EscrowCompleted` event sentinel `255`. Fresh-deploy field — no
+        // storage-upgrade concern.
+        uint8 ratingPlusOne;    // Slot 3: + 1 = 19 bytes
 
         // M22.3 (M-COVER): coverage committed to THIS escrow at buy time
         // (`min(freeStake, snapshotCourtCost + snapshotDeterrence)` the buyer
@@ -120,6 +127,7 @@ library EscrowLib {
             amount: _amount,
             buyerDisputeFee: 0,
             retrialDeadline: 0,
+            ratingPlusOne: 0,
             disputeDeadline: uint48(block.timestamp + _disputeWindow),
             status: Status.AwaitingBuyerDecision,
             reservedCoverageWei: _reservedCoverageWei
@@ -176,6 +184,12 @@ library EscrowLib {
         agg.sum += rating;
         agg.count += 1;
 
+        // M27: persist the rating on the escrow itself (plus-one sentinel; `0`
+        // = not rated) so buyer views read it back via `getEscrow` instead of
+        // scanning `EscrowCompleted` logs from the deploy floor. The
+        // `rating < 11` guard above bounds `rating + 1` inside `uint8`.
+        escrow.ratingPlusOne = rating + 1;
+
         emit EscrowCompleted(_escrowId, escrow.buyer, rating);
         emit FundsQueued(escrow.seller, escrow.amount);
     }
@@ -192,6 +206,8 @@ library EscrowLib {
         self.pendingWithdrawals[escrow.seller] += escrow.amount;
         self.publisherStakeOnSuccess[escrow.seller] += escrow.reservedCoverageWei;
 
+        // M27 correspondence: event sentinel `255` (unrated) ↔ struct sentinel
+        // `escrow.ratingPlusOne == 0` — this path writes no rating.
         emit EscrowCompleted(_escrowId, escrow.buyer, 255);
         emit FundsQueued(escrow.seller, escrow.amount);
     }
