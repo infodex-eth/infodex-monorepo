@@ -22,18 +22,18 @@ Semantic HTML elements **carry their own sizes** — they are styled once in `@l
 Use the right element; do not re-create a heading's look with utilities on a `<div>`, and
 do not override a heading's size to impersonate another level.
 
-| Element       | Baked-in style (`@layer base`)                  | Use for                                  |
-| ------------- | ----------------------------------------------- | ---------------------------------------- |
-| `h1`          | `text-5xl font-bold tracking-tighter leading-none` | One hero / page title per page        |
-| `h2`          | `text-4xl font-semibold tracking-tight`         | Major sections                           |
-| `h3`          | `text-3xl font-semibold tracking-tight`         | Sub-sections                             |
-| `h4`          | `text-2xl font-semibold`                         | Card titles, sidebar headings            |
-| `h5`          | `text-xl font-medium`                            | Minor headings, widget titles            |
-| `h6`          | `text-lg font-medium`                            | Smallest heading                         |
-| `p`           | `text-base leading-relaxed pb-3 text-base-content` | Body copy                             |
-| `small`, `figcaption` | `text-sm text-base-content/75`          | Captions, fine print, meta               |
-| `a`           | `link underline underline-offset-2`              | Links (header/`.nav-link`: no underline) |
-| `code`, `pre` | `text-sm font-mono bg-base-200`                  | Inline / block code                      |
+| Element               | Baked-in style (`@layer base`)                     | Use for                                  |
+| --------------------- | -------------------------------------------------- | ---------------------------------------- |
+| `h1`                  | `text-5xl font-bold tracking-tighter leading-none` | One hero / page title per page           |
+| `h2`                  | `text-4xl font-semibold tracking-tight`            | Major sections                           |
+| `h3`                  | `text-3xl font-semibold tracking-tight`            | Sub-sections                             |
+| `h4`                  | `text-2xl font-semibold`                           | Card titles, sidebar headings            |
+| `h5`                  | `text-xl font-medium`                              | Minor headings, widget titles            |
+| `h6`                  | `text-lg font-medium`                              | Smallest heading                         |
+| `p`                   | `text-base leading-relaxed pb-3 text-base-content` | Body copy                                |
+| `small`, `figcaption` | `text-sm text-base-content/75`                     | Captions, fine print, meta               |
+| `a`                   | `link underline underline-offset-2`                | Links (header/`.nav-link`: no underline) |
+| `code`, `pre`         | `text-sm font-mono bg-base-200`                    | Inline / block code                      |
 
 Rules:
 
@@ -74,8 +74,6 @@ Rules:
   `btn-warning`, …). **`btn-outline` is banned.** A plain secondary action is
   `btn btn-neutral`; a destructive one is `btn btn-error`; etc. `btn-ghost` is permitted
   for low-emphasis chrome (icon / close-`✕` buttons).
-- **🛡 Two sizes.** Default or `btn-sm`. **`btn-xs` is banned** (it pairs with sub-`text-sm`
-  labels — same legibility floor as Typography).
 - **Busy state via `<BusyButton>`.** Don't hand-roll a `<button>` + spinner + `disabled`.
   Use [`<BusyButton>`](../src/components/ui/busy-button.tsx) (`@/components/ui`) so the
   loading affordance is consistent everywhere.
@@ -86,15 +84,15 @@ Extract a shared primitive on the **second** occurrence — don't copy-paste a s
 The canonical primitives (shipped M23.4) live in [`@/components/ui`](../src/components/ui)
 and [`@/lib/fmt`](../src/lib/fmt.ts). Reach for these before re-styling:
 
-| Need                                   | Use                                   | Don't re-inline                                  |
-| -------------------------------------- | ------------------------------------- | ------------------------------------------------ |
-| Bordered panel shell                   | `<Card>` (`@/components/ui`)           | 🛡 `border border-base-content/25 rounded-box`    |
-| Button with a loading state            | `<BusyButton>`                        | a `<button>` + manual spinner + `disabled`       |
-| Empty-list placeholder                 | `<EmptyState>`                        | ad-hoc centered "nothing here" markup            |
-| SR1 over-commit alert                  | `<OverCommitWarning>`                 | a copy of the alert markup                       |
-| Upload-phase label                     | `uploadPhaseLabel(phase, fallback?)`  | a local `switch` over `UploadPhase`              |
-| Human error text                       | `errMessage(err)` (`@/lib/fmt`)       | 🛡 inline `shortMessage \|\| message \|\| String(err)` |
-| ETH amount / USD price display         | `fmtEth` / `trimEth` / `formatPriceUSD` (`@/lib/fmt`) | a local `formatEther` wrapper     |
+| Need                           | Use                                                   | Don't re-inline                                        |
+| ------------------------------ | ----------------------------------------------------- | ------------------------------------------------------ |
+| Bordered panel shell           | `<Card>` (`@/components/ui`)                          | 🛡 `border border-base-content/25 rounded-box`         |
+| Button with a loading state    | `<BusyButton>`                                        | a `<button>` + manual spinner + `disabled`             |
+| Empty-list placeholder         | `<EmptyState>`                                        | ad-hoc centered "nothing here" markup                  |
+| SR1 over-commit alert          | `<OverCommitWarning>`                                 | a copy of the alert markup                             |
+| Upload-phase label             | `uploadPhaseLabel(phase, fallback?)`                  | a local `switch` over `UploadPhase`                    |
+| Human error text               | `errMessage(err)` (`@/lib/fmt`)                       | 🛡 inline `shortMessage \|\| message \|\| String(err)` |
+| ETH amount / USD price display | `fmtEth` / `trimEth` / `formatPriceUSD` (`@/lib/fmt`) | a local `formatEther` wrapper                          |
 
 The two 🛡 patterns are grep-enforced: the raw `<Card>` shell string must appear **only**
 in `src/components/ui/card.tsx`, and the `shortMessage || …` extractor **only** in

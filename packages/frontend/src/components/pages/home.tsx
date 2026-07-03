@@ -30,10 +30,10 @@ export default function HomePage() {
           court arbitrates disputes — no central platform holds your keys or your funds.
         </p>
         <div class="flex flex-wrap gap-2">
-          <Link href="/listings" class="btn btn-neutral">
+          <Link href="/listings" class="btn btn-primary no-underline">
             Browse listings
           </Link>
-          <Link href="/publish" class="btn btn-primary">
+          <Link href="/publish" class="btn btn-primary no-underline">
             Publish a listing
           </Link>
         </div>
@@ -117,8 +117,7 @@ export default function HomePage() {
           <small>
             This is an experimental testnet release. The v1 court is a small platform-controlled
             juror set, and to rule on a dispute a juror is granted decryption access to the disputed
-            content — access that isn't revoked in v1. Don't publish anything you're unwilling to
-            disclose to the platform operator.{" "}
+            content. Anything that goes to dispute is disclosed to the platform in v1.{" "}
             <Link href="/notes/about" class="link">
               Read more
             </Link>

@@ -29,12 +29,6 @@ const RULES = [
     allow: [],
   },
   {
-    id: "btn-xs",
-    re: /\bbtn-xs\b/,
-    msg: "`btn-xs` is banned — button sizes are default or `btn-sm`.",
-    allow: [],
-  },
-  {
     // Fixed-length arbitrary sizing: a utility `-[…]` whose value is a bare number or
     // a rem/px length (has a scale equivalent). Responsive-unit brackets — vw/vh/em/
     // ch/%/calc(…) — have no scale token and are deliberately NOT matched.
@@ -99,7 +93,8 @@ if (violations.length === 0) {
 
 console.error(`✗ guard:design — ${violations.length} banned pattern(s):\n`);
 const byRule = new Map();
-for (const v of violations) (byRule.get(v.rule.id) ?? byRule.set(v.rule.id, []).get(v.rule.id)).push(v);
+for (const v of violations)
+  (byRule.get(v.rule.id) ?? byRule.set(v.rule.id, []).get(v.rule.id)).push(v);
 for (const [id, vs] of byRule) {
   console.error(`  [${id}] ${vs[0].rule.msg}`);
   for (const v of vs) console.error(`    src/${v.rel}:${v.line}  ${v.text}`);
