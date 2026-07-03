@@ -3,7 +3,7 @@
   "chainId": "11155111",
   "contracts": {
     "BurnerProxy": {
-      "address": "0xB51F478B9942749a2B2Bd1A31C61288BbB5BDa9c",
+      "address": "0x42f893DE6f0561E7Ca233C680a9b18CcCb0d6dd4",
       "abi": [
         {
           "inputs": [
@@ -71,7 +71,7 @@
       ]
     },
     "BurnerProxyFactory": {
-      "address": "0x5fc26BFc50969E77686E9A28a0005b24EB1D1a4E",
+      "address": "0xF837194B1D9E3fd753340af147bF7A17ca633CE4",
       "abi": [
         {
           "inputs": [],
@@ -138,7 +138,7 @@
       ]
     },
     "BurnerRegistry": {
-      "address": "0xdc4e182884c8d2e74ADe429443127BEccBa58f3a",
+      "address": "0x529Bd53F5E4814d4Cb993C48591ac3cFc3756097",
       "abi": [
         {
           "inputs": [],
@@ -393,7 +393,7 @@
       ]
     },
     "DoublyLinkedListingsLib": {
-      "address": "0xeFffa2Caa31399820A83686068e1EA464E8b8Bad",
+      "address": "0xB4c038F7Fe672597058c093f1B80254E8C8667b5",
       "abi": [
         {
           "inputs": [],
@@ -423,7 +423,7 @@
       ]
     },
     "EscrowLib": {
-      "address": "0x3c356c4c9ED9d23eBDcb60f5034Fd500B4909633",
+      "address": "0x8E6E957e22494162BCcF461A17B86c2f56f1DfF1",
       "abi": [
         {
           "inputs": [],
@@ -586,7 +586,7 @@
       ]
     },
     "FHEListingsGate": {
-      "address": "0x748A30BAE15927E5047660757011DEe81B7b0a86",
+      "address": "0xe36b2a8204b3330fE88137914291F37D7e8a4f45",
       "abi": [
         {
           "inputs": [
@@ -1845,6 +1845,11 @@
                   "type": "uint48"
                 },
                 {
+                  "internalType": "uint8",
+                  "name": "ratingPlusOne",
+                  "type": "uint8"
+                },
+                {
                   "internalType": "uint128",
                   "name": "reservedCoverageWei",
                   "type": "uint128"
@@ -2652,7 +2657,7 @@
       ]
     },
     "JurorCourt": {
-      "address": "0x40ba2CF1B5749c8Ea1583B8Cfd7188A08D9A93e7",
+      "address": "0x0AB959704F3e9B9286d209a2153eEBA7b16Ba8AD",
       "abi": [
         {
           "inputs": [
@@ -3615,7 +3620,7 @@
       ]
     },
     "SettlementLib": {
-      "address": "0x9Be9c50CF2f84D8F3Dd2b4B64d6d56A14c9f5039",
+      "address": "0x1050210D2cB8D8b00fbE6ADE0FE436F1c622169a",
       "abi": [
         {
           "inputs": [

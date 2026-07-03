@@ -140,13 +140,13 @@ export const RATING_NOT_RATED = 255;
 /** Per-chain lower bound for the `CopyPurchased` getLogs scan — used by the
  *  retained chunked-scan fallbacks (sites 1–3) behind the M21.1 on-chain getters
  *  AND as the missing-getter fallback floor for the M23.9 evidence-log scan
- *  (`readDisputeEvidence`). The M23.3 Sepolia redeploy of `FHEListingsGate`
- *  landed at block 11_091_094 — a safe floor: the address filter ignores
+ *  (`readDisputeEvidence`). The M27 Sepolia redeploy of `FHEListingsGate`
+ *  landed at block 11_197_158 — a safe floor: the address filter ignores
  *  anything before it, and a later redeploy only widens an empty prefix. Other
  *  chains scan from genesis (buying is Sepolia-only). Exported and shared with
  *  `purchases.ts` / `dispute.ts`. */
 export const COPY_PURCHASED_FROM_BLOCK: Record<number, bigint> = {
-  11155111: 11_091_094n, // sepolia (M23.3 deploy block)
+  11155111: 11_197_158n, // sepolia (M27 deploy block)
 };
 
 /** Single-listing purchase restore (B1, site 2). Reads the on-chain
