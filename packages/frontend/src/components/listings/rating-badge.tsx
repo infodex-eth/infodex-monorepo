@@ -13,7 +13,8 @@ import { Skeleton } from "@/components/ui";
 
 /** Two modes (D3):
  *  - `selfRating` set ⇒ the connected buyer's OWN 0–10 rating for one purchase
- *    ("★ N/10 · your rating"), joined from the `EscrowCompleted` scan.
+ *    ("★ N/10 · your rating"), decoded from the escrow's `ratingPlusOne`
+ *    state (`escrowSelfRating`, M28 — replaced the `EscrowCompleted` scan).
  *  - else the listing AGGREGATE (`getListingRating`): `rating === undefined` ⇒
  *    read in flight (placeholder); `count == 0` ⇒ "No ratings yet"; otherwise the
  *    client-side average + count. */
