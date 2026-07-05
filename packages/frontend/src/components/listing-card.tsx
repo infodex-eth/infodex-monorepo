@@ -125,7 +125,7 @@ export function ListingCard({
           <h5 class="m-0">
             <Link
               href={`/listings/${listingIdx}`}
-              class="text-base-content no-underline [.group:hover:not(:has(.hover-opt-out:hover))_&]:text-primary transition-colors focus:outline-none"
+              class="text-base-content no-underline [.group:hover:not(:has(.hover-opt-out:hover))_&]:text-accent transition-colors focus:outline-none"
             >
               {/* Invisible pseudo-element stretches the link across the entire card */}
               <span class="absolute inset-0 z-0" aria-hidden="true" />
@@ -138,7 +138,7 @@ export function ListingCard({
             <span class="text-sm text-base-content/70">by</span>
             <Link
               href={`/user/${listing.publisher}`}
-              class="hover-opt-out relative z-10 text-sm hover:text-primary font-mono"
+              class="hover-opt-out relative z-10 text-sm hover:text-accent font-mono"
               title={listing.publisher}
             >
               {shortPublisher}

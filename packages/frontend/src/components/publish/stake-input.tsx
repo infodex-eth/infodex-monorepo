@@ -62,14 +62,14 @@ export function StakeInput({
 
   return (
     <div class="form-control w-full">
-      <div class="label">
-        <span class="label-text inline-flex items-center gap-1">
+      <div class="label gap-0 flex flex-col items-start">
+        <span class="label-text inline-flex gap-1">
           Stake (ETH)
           <Tooltip tip="The ETH you lock to back disputes on this listing — it covers the snapshot court cost plus deterrence. Stake below the recommended amount and the listing lands in the low-trust feed." />
         </span>
         {/* daisyUI 5's .label sets white-space:nowrap — undo it here or this
             long hint can't wrap and extrudes past the form on small screens */}
-        <span class="text-base-content/60 whitespace-normal text-right">
+        <span class="text-base-content/60 whitespace-normal">
           recommended {recommendedEth ?? "…"} ETH (covers snapshot court cost + deterrence)
         </span>
       </div>
