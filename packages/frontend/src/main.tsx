@@ -5,6 +5,9 @@ import { OnlineStatusProvider } from "./components/providers/network-status-prov
 import { WalletProvider } from "./components/providers/viem-wallet-provider.tsx";
 import "./index.css";
 import { ChainProvider } from "./components/providers/chain-provider.tsx";
+import { installGlobalErrorHooks } from "./lib/global-error-hooks.ts";
+
+installGlobalErrorHooks();
 
 render(
   <OnlineStatusProvider>
