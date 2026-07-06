@@ -195,6 +195,13 @@ export function CourtProgress({
   // `canStillAppeal` so the window copy and the appeal button can't drift.
   const appealPossible = canStillAppeal(court.appealRound);
   const isTie = court.status === ESCROW_STATUS.AwaitingRetrial;
+  // A no-majority (tie) round resolves ROUND-AWARE once its window closes:
+  // round 0 is owned by `triggerDefaultFinalization` (defaults to the
+  // publisher — the buyer's free tie-appeal was the only path to a retrial),
+  // rounds 1|2 route to `executeAppealFallback` (50/50 split). Mirror
+  // availableAction's AwaitingRetrial branch so the copy and the offered
+  // button can't drift (that drift mislabeled a round-0 default as "50/50").
+  const tieDefaultsToPublisher = isTie && court.appealRound === 0;
 
   return (
     <div class="bg-base-200 rounded-box p-3 text-sm flex flex-col gap-1">
@@ -226,10 +233,21 @@ export function CourtProgress({
       {hasWindow &&
         (appealWindowOpen ? (
           appealPossible ? (
-            <p class="p-0">
-              Appeal window:{" "}
-              <span class="font-bold">{formatWindow(court.retrialDeadline - now)}</span> left
-            </p>
+            <>
+              <p class="p-0">
+                Appeal window:{" "}
+                <span class="font-bold">{formatWindow(court.retrialDeadline - now)}</span> left
+              </p>
+              {isTie && (
+                <p class="p-0 text-base-content/60">
+                  If it closes with no appeal,{" "}
+                  {tieDefaultsToPublisher
+                    ? "the dispute defaults to the publisher"
+                    : "the price splits 50/50"}
+                  .
+                </p>
+              )}
+            </>
           ) : (
             <>
               <p class="p-0">
@@ -238,13 +256,26 @@ export function CourtProgress({
                 further appeal is possible (2 appeals max).
               </p>
               <p class="p-0 text-base-content/60">
-                Once it closes, anyone can finalize {isTie ? "the 50/50 split" : "the verdict"}; the
-                winner then withdraws.
+                Once it closes, anyone can finalize{" "}
+                {isTie
+                  ? tieDefaultsToPublisher
+                    ? "the default (publisher wins)"
+                    : "the 50/50 split"
+                  : "the verdict"}
+                ;{" "}
+                {isTie && !tieDefaultsToPublisher
+                  ? "both parties then withdraw their share"
+                  : "the winner then withdraws"}
+                .
               </p>
             </>
           )
         ) : isTie ? (
-          <p class="p-0">Appeal window closed — the 50/50 split can now be applied.</p>
+          <p class="p-0">
+            {tieDefaultsToPublisher
+              ? "Appeal window closed — no appeal was filed, so the dispute defaults to the publisher."
+              : "Appeal window closed — the 50/50 split can now be applied."}
+          </p>
         ) : (
           <p class="p-0">Appeal window closed — the verdict can now be finalized.</p>
         ))}
