@@ -14,6 +14,7 @@ import type { Address, ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 
 import type { PurchaseWriteDeps } from "./buy";
+import { isResolvedDispute } from "./dispute";
 import {
   COPY_PURCHASED_EVENT,
   COPY_PURCHASED_FROM_BLOCK,
@@ -47,6 +48,11 @@ export interface MyPurchaseRow {
   /** `undefined` when the listing read failed (e.g. removed) — the row still
    *  renders from the escrow, just without a title. */
   readonly listing?: ListingData;
+  /** `wasFallback(escrowId)` — read ONLY for terminal-dispute rows (status
+   *  5|6), `undefined` otherwise. A real 50/50 fallback lands the SAME status
+   *  6 as a publisher win, so without this the badge / collapsed outcome line
+   *  mislabels a genuine 50/50 as "publisher won". */
+  readonly wasFallback?: boolean;
 }
 
 /** One deduped purchase (the most-recent escrow per listing) before the listing
@@ -79,24 +85,44 @@ export async function findMyPurchases(
   // getListing per row, all in parallel → one multicall (the viem client is
   // configured with `batch: { multicall: true }`). getListing tolerates failure
   // (the listing may have been removed) → `listing` undefined for that row.
-  const listings = await Promise.all(
-    grouped.map((g) =>
-      deps.publicClient
-        .readContract({
-          address: FHEListingsGate.address,
-          abi: FHEListingsGate.abi,
-          functionName: "getListing",
-          args: [g.listingIdx],
-        })
-        .catch(() => undefined)
-    )
-  );
+  // `wasFallback(escrowId)` rides the SAME tick, but ONLY for terminal-dispute
+  // rows (`isResolvedDispute`) — non-terminal rows never read it, and a failed
+  // read degrades that row to `undefined` rather than failing the whole set.
+  const [listings, fallbacks] = await Promise.all([
+    Promise.all(
+      grouped.map((g) =>
+        deps.publicClient
+          .readContract({
+            address: FHEListingsGate.address,
+            abi: FHEListingsGate.abi,
+            functionName: "getListing",
+            args: [g.listingIdx],
+          })
+          .catch(() => undefined)
+      )
+    ),
+    Promise.all(
+      grouped.map((g) =>
+        isResolvedDispute(Number(g.escrow.status))
+          ? deps.publicClient
+              .readContract({
+                address: FHEListingsGate.address,
+                abi: FHEListingsGate.abi,
+                functionName: "wasFallback",
+                args: [g.escrowId],
+              })
+              .catch(() => undefined)
+          : Promise.resolve(undefined)
+      )
+    ),
+  ]);
 
   const rows: MyPurchaseRow[] = grouped.map((g, i) => ({
     listingIdx: g.listingIdx,
     escrowId: g.escrowId,
     escrow: g.escrow,
     listing: listings[i],
+    wasFallback: fallbacks[i],
   }));
 
   // Most recent purchase first.

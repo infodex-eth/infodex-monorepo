@@ -33,11 +33,16 @@ export function DisputeHistory({
   status,
   isBuyer,
   now,
+  collapsedFallback,
 }: {
   escrowId: bigint;
   status: number;
   isBuyer: boolean;
   now: number;
+  /** Row-level `wasFallback(escrowId)` when the parent already fetched it
+   *  (e.g. `findMyPurchases` reads it for terminal rows), so the COLLAPSED
+   *  outcome line can say "Settled 50/50" without the lazy court read. */
+  collapsedFallback?: boolean;
 }) {
   const client = useViem();
   const { chain } = useChain();
@@ -69,13 +74,13 @@ export function DisputeHistory({
     }
   };
 
-  // Collapsed outcome line is status-only (no read): status alone separates
-  // buyer-won from publisher-won. The rare 50/50 fallback AND a buyer-abandoned
-  // default verdict both read "publisher won" collapsed; the accurate `isFallback`
-  // / `isAbandonment` correct it once expanded (a deliberate cheap-collapsed
-  // tradeoff — both are only knowable from the fetched `CourtState`).
-  // `disputeOutcomeLabel` is non-null for terminal 5/6.
-  const collapsedOutcome = disputeOutcomeLabel(status, false, isBuyer);
+  // Collapsed outcome line fires no read of its own: status separates
+  // buyer-won from publisher-won, and the 50/50 fallback is honored when the
+  // parent passed the row-level `wasFallback` (`collapsedFallback`). Only the
+  // abandonment distinction stays expand-only (it needs the fetched
+  // `CourtState`'s appealRound + ruling — a deliberate cheap-collapsed
+  // tradeoff). `disputeOutcomeLabel` is non-null for terminal 5/6.
+  const collapsedOutcome = disputeOutcomeLabel(status, collapsedFallback ?? false, isBuyer);
   const outcome =
     state.kind === "ready"
       ? disputeOutcomeLabel(status, state.court.isFallback, isBuyer, isAbandonment(state.court))

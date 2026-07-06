@@ -41,6 +41,10 @@ interface ClientOpts {
   head?: bigint;
   /** listingIdx strings whose getListing read should reject. */
   listingFails?: Set<string>;
+  /** Per-escrowId `wasFallback` answers (default false when read). */
+  wasFallback?: Record<string, boolean>;
+  /** escrowId strings whose wasFallback read should reject. */
+  wasFallbackFails?: Set<string>;
 }
 
 function makeClient(opts: ClientOpts): PublicClient {
@@ -81,6 +85,11 @@ function makeClient(opts: ClientOpts): PublicClient {
         const key = String(args[0]);
         if (opts.listingFails?.has(key)) throw new Error("getListing reverted");
         return { title: `0x${"00".repeat(32)}`, exists: true };
+      }
+      if (functionName === "wasFallback") {
+        const id = String(args[0]);
+        if (opts.wasFallbackFails?.has(id)) throw new Error("wasFallback reverted");
+        return opts.wasFallback?.[id] ?? false;
       }
       throw new Error(`unexpected read ${functionName}`);
     }),
@@ -299,5 +308,46 @@ describe("findMyPurchases — concurrent still-disputed escrows (D8)", () => {
     expect(client.getLogs).toHaveBeenCalled();
     expect(rows.map((r) => r.escrowId)).toEqual([105n, 100n]);
     expect(rows.every((r) => r.listingIdx === 5n)).toBe(true);
+  });
+});
+
+describe("findMyPurchases — terminal-row wasFallback (50/50 badge discriminator)", () => {
+  it("reads wasFallback ONLY for terminal-dispute rows and threads it onto the row", async () => {
+    // A genuine 50/50 fallback lands the SAME status 6 as a publisher win —
+    // `row.wasFallback` is the badge discriminator, and non-terminal rows must
+    // never pay the extra read.
+    const client = makeClient({
+      escrows: [
+        { escrowId: 100n, itemIdx: 5n, status: ESCROW_STATUS.DisputeEndedPublisherWon },
+        { escrowId: 200n, itemIdx: 7n, status: ESCROW_STATUS.AwaitingBuyerDecision },
+        { escrowId: 300n, itemIdx: 9n, status: ESCROW_STATUS.DisputeEndedBuyerWon },
+      ],
+      wasFallback: { "100": true },
+    });
+    const rows = await findMyPurchases(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA },
+    );
+
+    const byId = new Map(rows.map((r) => [r.escrowId, r]));
+    expect(byId.get(100n)?.wasFallback).toBe(true); // genuine 50/50
+    expect(byId.get(300n)?.wasFallback).toBe(false); // buyer-won: read, false
+    expect(byId.get(200n)?.wasFallback).toBeUndefined(); // non-terminal: never read
+    const fallbackReads = readCalls(client).filter((c) => c.functionName === "wasFallback");
+    expect(fallbackReads).toHaveLength(2);
+    expect(fallbackReads.map((c) => c.args)).toEqual(expect.arrayContaining([[100n], [300n]]));
+  });
+
+  it("degrades a failed wasFallback read to undefined instead of failing the set", async () => {
+    const client = makeClient({
+      escrows: [{ escrowId: 100n, itemIdx: 5n, status: ESCROW_STATUS.DisputeEndedPublisherWon }],
+      wasFallbackFails: new Set(["100"]),
+    });
+    const rows = await findMyPurchases(
+      { walletAddr: BUYER },
+      { publicClient: client, chainId: SEPOLIA },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].wasFallback).toBeUndefined();
   });
 });

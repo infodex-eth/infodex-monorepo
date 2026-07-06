@@ -245,9 +245,19 @@ function PurchasedRow({
   const showDispute = (awaitingDecision && windowOpen) || disputeActive;
   // A settled dispute (DisputeEnded*) keeps its outcome + round/evidence history
   // visible — mutually exclusive with the active path above. Lazy: the collapsed
-  // outcome line is status-only; the per-row court read fires only on expand, so
-  // a long purchase history with many resolved disputes stays scalable (M24.4).
+  // outcome line renders from the row (no court read); the per-row court read
+  // fires only on expand, so a long purchase history with many resolved disputes
+  // stays scalable (M24.4).
   const resolved = isResolvedDispute(status);
+  // A genuine 50/50 fallback lands the SAME status 6 as a publisher win —
+  // `row.wasFallback` (read by findMyPurchases for terminal rows only) is what
+  // separates them, else the badge would mislabel a split as "publisher won".
+  const isSettledFallback =
+    status === ESCROW_STATUS.DisputeEndedPublisherWon && row.wasFallback === true;
+  const badgeLabel = isSettledFallback
+    ? "Dispute ended — settled 50/50"
+    : escrowStatusLabel(status);
+  const badgeClass = isSettledFallback ? "badge-neutral" : statusBadgeClass(status);
 
   return (
     <Card class="p-3 flex flex-col gap-2" data-testid={`purchased-row-${escrowId.toString()}`}>
@@ -263,9 +273,7 @@ function PurchasedRow({
             {rating != null && <RatingBadge selfRating={rating} class="ml-2" />}
           </div>
         </div>
-        <span class={`badge badge-sm ${statusBadgeClass(status)}`}>
-          {escrowStatusLabel(status)}
-        </span>
+        <span class={`badge badge-sm ${badgeClass}`}>{badgeLabel}</span>
       </div>
 
       {awaitingDecision && (
@@ -298,7 +306,15 @@ function PurchasedRow({
 
       {showDispute && <DisputeRowActions row={row} now={now} refreshNonce={refreshNonce} />}
 
-      {resolved && <DisputeHistory escrowId={row.escrowId} status={status} isBuyer now={now} />}
+      {resolved && (
+        <DisputeHistory
+          escrowId={row.escrowId}
+          status={status}
+          isBuyer
+          now={now}
+          collapsedFallback={row.wasFallback}
+        />
+      )}
     </Card>
   );
 }
