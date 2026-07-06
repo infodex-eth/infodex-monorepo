@@ -31,6 +31,10 @@ const PROOF = "0x9200f"; // publicDecrypt → finalize decryptionProof
 function makeDeps() {
   const writeContract = vi.fn(async () => "0xhash");
   const waitForTransactionReceipt = vi.fn(async () => ({ logs: [] }));
+  // `preflightWrite` now simulates + estimates on the publicClient before every
+  // write; benign stubs keep the write path identical for these tests.
+  const simulateContract = vi.fn(async () => ({}));
+  const estimateContractGas = vi.fn(async () => 500_000n);
   const readContract = vi.fn(async (p: { functionName: string; args?: readonly unknown[] }) => {
     switch (p.functionName) {
       case "admin":
@@ -54,7 +58,12 @@ function makeDeps() {
     walletClient: { writeContract } as unknown as WalletClient,
     walletAddr: "0xdeadbeef00000000000000000000000000000000",
     walletChain: { id: SEPOLIA } as never,
-    publicClient: { readContract, waitForTransactionReceipt } as unknown as PublicClient,
+    publicClient: {
+      readContract,
+      waitForTransactionReceipt,
+      simulateContract,
+      estimateContractGas,
+    } as unknown as PublicClient,
     chainId: SEPOLIA,
   } as unknown as PurchaseWriteDeps;
   return { deps, writeContract, readContract, waitForTransactionReceipt };

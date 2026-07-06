@@ -54,6 +54,13 @@ import { fetchEvidence } from "@/lib/arweave/fetch";
 import type { PurchaseWriteDeps } from "./buy";
 import { COPY_PURCHASED_FROM_BLOCK, ESCROW_STATUS, readEscrow } from "./escrow";
 import { getLogsChunked, isMissingGetter } from "./log-scan";
+import {
+  GAS_ESTIMATE_BUFFER_FHE_NUM,
+  GATE_TERMINATOR_GAS_FALLBACK,
+  RAISE_DISPUTE_GAS_FALLBACK,
+  SUBMIT_EVIDENCE_GAS_FALLBACK,
+  preflightWrite,
+} from "./preflight-write";
 
 /** v1 court tiers. Only `Small` is live on-chain — Medium/Large revert
  *  `UnsupportedTierInV1`, so every dispute/appeal the UI sends is `Small`. */
@@ -109,18 +116,22 @@ export async function raiseDispute(
   deps: PurchaseWriteDeps
 ): Promise<{ txHash: Hex; disputeId: bigint | null }> {
   const value = args.snapshotCourtCostWei + args.snapshotDeterrenceWei;
-  const txHash = await deps.walletClient.writeContract({
-    address: FHEListingsGate.address,
-    abi: FHEListingsGate.abi,
-    functionName: "raiseDispute",
-    // 3-arg M23.2 raiseDispute: the non-empty `evidenceURI` (3rd positional arg,
-    // before `value`) clears the `EmptyEvidence` require. `useDisputeFlow.raise`
-    // guarantees it is non-empty (modal `canSubmit` gate + upload-or-paste).
-    args: [args.escrowId, CourtTier.Small, args.evidenceURI],
-    value,
-    account: deps.walletAddr,
-    chain: deps.walletChain,
-  });
+  const txHash = await preflightWrite(
+    {
+      address: FHEListingsGate.address,
+      abi: FHEListingsGate.abi,
+      functionName: "raiseDispute",
+      // 3-arg M23.2 raiseDispute: the non-empty `evidenceURI` (3rd positional arg,
+      // before `value`) clears the `EmptyEvidence` require. `useDisputeFlow.raise`
+      // guarantees it is non-empty (modal `canSubmit` gate + upload-or-paste).
+      args: [args.escrowId, CourtTier.Small, args.evidenceURI],
+      // Exact frozen snapshots — deterministic, and the contract refunds excess.
+      value,
+      gasFallback: RAISE_DISPUTE_GAS_FALLBACK,
+      gasBufferNum: GAS_ESTIMATE_BUFFER_FHE_NUM,
+    },
+    deps
+  );
   const receipt = await deps.publicClient.waitForTransactionReceipt({ hash: txHash });
   const logs = parseEventLogs({ abi: FHEListingsGate.abi, logs: receipt.logs, eventName: "Dispute" });
   const mine = logs.find((log) => (log.args._evidenceGroupID as bigint) === args.escrowId);
@@ -134,14 +145,16 @@ export async function submitEvidenceWrite(
   args: { escrowId: bigint; evidenceURI: string },
   deps: PurchaseWriteDeps
 ): Promise<{ txHash: Hex }> {
-  const txHash = await deps.walletClient.writeContract({
-    address: FHEListingsGate.address,
-    abi: FHEListingsGate.abi,
-    functionName: "submitEvidence",
-    args: [args.escrowId, args.evidenceURI],
-    account: deps.walletAddr,
-    chain: deps.walletChain,
-  });
+  const txHash = await preflightWrite(
+    {
+      address: FHEListingsGate.address,
+      abi: FHEListingsGate.abi,
+      functionName: "submitEvidence",
+      args: [args.escrowId, args.evidenceURI],
+      gasFallback: SUBMIT_EVIDENCE_GAS_FALLBACK,
+    },
+    deps
+  );
   await deps.publicClient.waitForTransactionReceipt({ hash: txHash });
   return { txHash };
 }
@@ -160,14 +173,16 @@ async function gateAnyoneWrite(
   escrowId: bigint,
   deps: PurchaseWriteDeps
 ): Promise<{ txHash: Hex }> {
-  const txHash = await deps.walletClient.writeContract({
-    address: FHEListingsGate.address,
-    abi: FHEListingsGate.abi,
-    functionName,
-    args: [escrowId],
-    account: deps.walletAddr,
-    chain: deps.walletChain,
-  });
+  const txHash = await preflightWrite(
+    {
+      address: FHEListingsGate.address,
+      abi: FHEListingsGate.abi,
+      functionName,
+      args: [escrowId],
+      gasFallback: GATE_TERMINATOR_GAS_FALLBACK,
+    },
+    deps
+  );
   await deps.publicClient.waitForTransactionReceipt({ hash: txHash });
   return { txHash };
 }

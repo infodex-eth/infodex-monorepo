@@ -32,6 +32,7 @@ import { rpcUrlsFor } from "@/lib/chain-config";
 import { assertFheWritesEnabled, getFhevmInstance } from "@/lib/publish/fhe";
 
 import type { PurchaseWriteDeps } from "./buy";
+import { FINALIZE_RULING_GAS_FALLBACK, preflightWrite } from "./preflight-write";
 
 /** The canonical fast-lane voter getters. `ballotOf` reads each juror's
  *  encrypted ballot handle in this exact order — it must match the tally
@@ -70,14 +71,19 @@ export async function finalizeCourtRound(
   // `friendlyDisputeError` maps to the relayer-retry copy.
   if (!allVoted) {
     try {
-      const requestHash = await deps.walletClient.writeContract({
-        address: JurorCourt.address,
-        abi: JurorCourt.abi,
-        functionName: "requestFinalize",
-        args: [disputeId],
-        account: deps.walletAddr,
-        chain: deps.walletChain,
-      });
+      // Preflight on our rpc: a retry-path `AlreadyDecryptable` revert now
+      // surfaces at simulate time — caught by this same swallow, so the retry
+      // proceeds to decrypt WITHOUT even opening a doomed popup (M-LOCK2).
+      const requestHash = await preflightWrite(
+        {
+          address: JurorCourt.address,
+          abi: JurorCourt.abi,
+          functionName: "requestFinalize",
+          args: [disputeId],
+          gasFallback: FINALIZE_RULING_GAS_FALLBACK,
+        },
+        deps
+      );
       await deps.publicClient.waitForTransactionReceipt({ hash: requestHash });
     } catch (err) {
       console.warn(
@@ -117,14 +123,16 @@ export async function finalizeCourtRound(
   });
   const { abiEncodedClearValues, decryptionProof } = await instance.publicDecrypt(handles);
 
-  const finalizeHash = await deps.walletClient.writeContract({
-    address: JurorCourt.address,
-    abi: JurorCourt.abi,
-    functionName: "finalize",
-    args: [disputeId, abiEncodedClearValues, decryptionProof],
-    account: deps.walletAddr,
-    chain: deps.walletChain,
-  });
+  const finalizeHash = await preflightWrite(
+    {
+      address: JurorCourt.address,
+      abi: JurorCourt.abi,
+      functionName: "finalize",
+      args: [disputeId, abiEncodedClearValues, decryptionProof],
+      gasFallback: FINALIZE_RULING_GAS_FALLBACK,
+    },
+    deps
+  );
   const receipt = await deps.publicClient.waitForTransactionReceipt({ hash: finalizeHash });
   const [executed] = parseEventLogs({
     abi: JurorCourt.abi,
