@@ -341,8 +341,8 @@ export default function ListingDetailPage({ params }: Props) {
             <div>
               <div class="text-base-content/60">
                 <span class="inline-flex items-center gap-1">
-                  Publisher locks (cap)
-                  <Tooltip tip="Total stake this publisher currently locks across all their listings. Trust is capped here — they can't show reputation they no longer back with slashable capital." />
+                  All-listings locked (trust cap)
+                  <Tooltip tip="Total slashable stake this publisher locks across ALL their listings — the cap on how much reputation they can display. Not this listing's coverage pool: coverage for THIS listing is the Free coverage / Reserved for buyers cells, and one listing's stake can never cover another listing's dispute." />
                 </span>
               </div>
               <div class="font-mono">
