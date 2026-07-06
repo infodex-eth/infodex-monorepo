@@ -16,6 +16,7 @@ import {
   canSubmitEvidence,
   disputeOutcomeLabel,
   ESCROW_STATUS,
+  isAbandonment,
   useDisputeFlow,
   type MyPurchaseRow,
 } from "@/lib/purchase";
@@ -83,7 +84,10 @@ export function DisputeRowActions({
         ? "Submitting evidence…"
         : null;
 
-  const outcome = disputeOutcomeLabel(court.status, court.isFallback, isBuyer);
+  // The full CourtState is fetched here, so the abandonment discriminator is
+  // accurate — a buyer-abandoned round-0 default reads "Publisher won by
+  // default…" instead of a contested "publisher won".
+  const outcome = disputeOutcomeLabel(court.status, court.isFallback, isBuyer, isAbandonment(court));
   const showEvidence = canSubmitEvidence(court.status);
   const isTie = court.status === ESCROW_STATUS.AwaitingRetrial;
   // The appeal panel needs the per-round base cost; derive it from `appealCost`

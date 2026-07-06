@@ -838,6 +838,7 @@ function ListingDisputes({
               status={Number(e.escrow.status)}
               isBuyer={false}
               now={now}
+              collapsedFallback={e.wasFallback}
             />
           ))}
         </>

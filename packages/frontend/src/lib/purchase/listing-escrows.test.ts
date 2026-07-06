@@ -10,7 +10,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PublicClient } from "viem";
 
-import { COPY_PURCHASED_FROM_BLOCK } from "./escrow";
+import { COPY_PURCHASED_FROM_BLOCK, ESCROW_STATUS } from "./escrow";
 import { findListingEscrows } from "./listing-escrows";
 
 const LISTING = 5n;
@@ -36,6 +36,10 @@ interface ClientOpts {
   /** Fallback path: canned CopyPurchased logs + chain head. */
   logs?: CopyLog[];
   head?: bigint;
+  /** Per-escrowId status override (default 0 AwaitingBuyerDecision). */
+  statuses?: Record<string, number>;
+  /** Per-escrowId `wasFallback` answers (default false when read). */
+  wasFallback?: Record<string, boolean>;
 }
 
 function makeClient(opts: ClientOpts): PublicClient {
@@ -61,7 +65,11 @@ function makeClient(opts: ClientOpts): PublicClient {
       }
       if (functionName === "getEscrow") {
         // Minimal escrow — findListingEscrows only forwards it opaquely.
-        return { status: 0, itemIdx: LISTING, escrowId: args[0] as bigint };
+        const status = opts.statuses?.[String(args[0])] ?? 0;
+        return { status, itemIdx: LISTING, escrowId: args[0] as bigint };
+      }
+      if (functionName === "wasFallback") {
+        return opts.wasFallback?.[String(args[0])] ?? false;
       }
       throw new Error(`unexpected read ${functionName}`);
     }),
@@ -163,5 +171,31 @@ describe("findListingEscrows — chunked CopyPurchased fallback (getter absent)"
     await findListingEscrows(LISTING, { publicClient: client, chainId: 1 });
     const call = vi.mocked(client.getLogs).mock.calls[0][0] as { fromBlock: bigint };
     expect(call.fromBlock).toBe(0n);
+  });
+});
+
+describe("findListingEscrows — terminal-row wasFallback (50/50 discriminator)", () => {
+  it("reads wasFallback ONLY for terminal-dispute escrows, mirroring findMyPurchases", async () => {
+    const client = makeClient({
+      escrowIds: [100n, 200n, 300n],
+      statuses: {
+        "100": ESCROW_STATUS.DisputeEndedPublisherWon,
+        "300": ESCROW_STATUS.DisputeEndedBuyerWon,
+        // 200 stays 0 (AwaitingBuyerDecision) → never read.
+      },
+      wasFallback: { "100": true },
+    });
+    const rows = await findListingEscrows(LISTING, { publicClient: client, chainId: SEPOLIA });
+
+    const byId = new Map(rows.map((r) => [r.escrowId, r]));
+    expect(byId.get(100n)?.wasFallback).toBe(true); // genuine 50/50
+    expect(byId.get(300n)?.wasFallback).toBe(false); // buyer-won: read, false
+    expect(byId.get(200n)?.wasFallback).toBeUndefined(); // non-terminal: never read
+    const fallbackReads = vi
+      .mocked(client.readContract)
+      .mock.calls.map((c) => c[0] as { functionName: string; args: readonly unknown[] })
+      .filter((p) => p.functionName === "wasFallback");
+    expect(fallbackReads).toHaveLength(2);
+    expect(fallbackReads.map((p) => p.args)).toEqual(expect.arrayContaining([[100n], [300n]]));
   });
 });

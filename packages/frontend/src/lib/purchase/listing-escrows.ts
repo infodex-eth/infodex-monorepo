@@ -29,6 +29,7 @@
 import { FHEListingsGate } from "@/contracts";
 
 import type { PurchaseWriteDeps } from "./buy";
+import { isResolvedDispute } from "./dispute";
 import {
   COPY_PURCHASED_EVENT,
   COPY_PURCHASED_FROM_BLOCK,
@@ -40,6 +41,11 @@ import { getLogsChunked, isMissingGetter } from "./log-scan";
 export interface ListingEscrow {
   readonly escrowId: bigint;
   readonly escrow: EscrowData;
+  /** `wasFallback(escrowId)` — read ONLY for terminal-dispute escrows (status
+   *  5|6), `undefined` otherwise. Same discriminator the buyer side threads
+   *  (`MyPurchaseRow.wasFallback`): a genuine 50/50 fallback lands the SAME
+   *  status 6 as a publisher win. */
+  readonly wasFallback?: boolean;
 }
 
 /** Contract cap: `getListingEscrows` reverts `CantFetchMoreEscrowsThan` for
@@ -68,8 +74,25 @@ export async function findListingEscrows(
   }
 
   const escrows = await Promise.all(escrowIds.map((id) => readEscrow(id, deps)));
+  // Follow-on `wasFallback` batch (one multicall tick) for terminal-dispute
+  // escrows only — non-terminal rows never pay the read, and a failed read
+  // degrades that row to `undefined` (old deploy) rather than failing the set.
+  const fallbacks = await Promise.all(
+    escrows.map((escrow, i) =>
+      isResolvedDispute(Number(escrow.status))
+        ? deps.publicClient
+            .readContract({
+              address: FHEListingsGate.address,
+              abi: FHEListingsGate.abi,
+              functionName: "wasFallback",
+              args: [escrowIds[i]],
+            })
+            .catch(() => undefined)
+        : Promise.resolve(undefined)
+    )
+  );
   return escrowIds
-    .map((escrowId, i) => ({ escrowId, escrow: escrows[i] }))
+    .map((escrowId, i) => ({ escrowId, escrow: escrows[i], wasFallback: fallbacks[i] }))
     .sort((a, b) => (a.escrowId > b.escrowId ? -1 : a.escrowId < b.escrowId ? 1 : 0));
 }
 
