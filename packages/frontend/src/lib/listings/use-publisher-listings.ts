@@ -1,9 +1,9 @@
 // Publisher gallery feed (M23.10) — the `/user/:address` analog of `useListings`.
 //
-// Where `useListings` seeds from the global `getListings(0n, 10, false)` feed,
-// this hook is seeded from a publisher's own `listingsIdxs` (the `uint64[]`
-// returned by `getPublisherProfile`) and resolves each into the same
-// `ListingCard`-ready shape. It mirrors `use-listings.ts`'s bounded stride
+// Where `useListings` seeds from the global `getListings` cursor walk
+// (newest-first), this hook is seeded from a publisher's own `listingsIdxs`
+// (the `uint64[]` returned by `getPublisherProfile`) and resolves each into
+// the same `ListingCard`-ready shape. It mirrors `use-listings.ts`'s bounded stride
 // `multicall` (M21 bounded-reads invariant: getters + one bounded multicall,
 // NEVER a `getLogs` scan) with two differences:
 //   - seeded from an index list, so each idx ALSO needs `getListing(idx)` (the
@@ -109,7 +109,10 @@ export function usePublisherListings(
         const reserved = new Map<bigint, bigint>();
         const rating = new Map<bigint, ListingRating>();
 
-        for (const batch of chunk(listingsIdxs, CHUNK)) {
+        // `listingsIdxs` is append-only (oldest→newest); resolve a reversed
+        // copy so the gallery renders newest-first, matching the global feed.
+        const newestFirstIdxs = [...listingsIdxs].reverse();
+        for (const batch of chunk(newestFirstIdxs, CHUNK)) {
           const contracts = batch.flatMap((idx) => [
             {
               address: FHEListingsGate.address,

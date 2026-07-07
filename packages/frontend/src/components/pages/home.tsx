@@ -4,8 +4,9 @@ import ListingsGroup, { ListingsGroupSkeleton } from "@/components/listings-grou
 import { useListings, type GetListingsReturn } from "@/lib/listings/use-listings";
 
 // Show only the first few listings on the landing; "View all" routes to the
-// full grid. The read itself is the same bounded `getListings(0n, 10, false)`
-// as `ListingsPage` (via `useListings`) — only the rendered slice differs.
+// full grid. The read itself is the same bounded newest-first `getListings`
+// page as `ListingsPage` (via `useListings`) — only the rendered slice differs,
+// so the preview shows the newest listings.
 const PREVIEW_COUNT = 4;
 
 export default function HomePage() {

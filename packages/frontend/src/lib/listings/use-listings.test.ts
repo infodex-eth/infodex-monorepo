@@ -3,7 +3,7 @@
 // `fetchListingsPage` is the pure page-fetch-and-advance seam the `useListings`
 // hook composes. The client is mocked to `Pick<PublicClient, "readContract">`
 // (mirrors `log-scan.ts`'s seam + `purchases.test.ts`): each call answers
-// `getListings(nodeIdxStart, cnt, false)` from a synthetic linked list, so the
+// `getListings(nodeIdxStart, cnt, true)` from a synthetic linked list, so the
 // walk's accumulate + short-page-stop + resume-cursor logic is unit-testable
 // with no chain. Driving the helper in a loop reproduces the hook's `loadMore`.
 
@@ -26,10 +26,11 @@ function makeListing(idx: bigint): GetListingsReturn[0][number] {
   return { listingIdx: idx } as unknown as GetListingsReturn[0][number];
 }
 
-/** Mock `getListings(nodeIdxStart, cnt, false)` over `orderedIdxs` (the linked
- *  list in traversal order). A sentinel head (`start < 4`) walks from the first
+/** Mock `getListings(nodeIdxStart, cnt, true)` over `orderedIdxs` (the linked
+ *  list in traversal order — the backward `prev` walk is NEWEST-FIRST, so
+ *  descending listing idxs). A sentinel head (`start < 4`) walks from the first
  *  listing; a listing node (`li + 4`) resumes EXCLUSIVE of `li` (the on-chain
- *  getter reads `node.next` first). Records each call's `(start, cnt)`. */
+ *  getter reads `node.prev` first). Records each call's `(start, cnt)`. */
 function makeClient(orderedIdxs: bigint[]) {
   const calls: Array<{ start: bigint; cnt: number }> = [];
   const client = {
@@ -37,7 +38,7 @@ function makeClient(orderedIdxs: bigint[]) {
       expect(params.functionName).toBe("getListings");
       const start = params.args[0] as bigint;
       const cnt = Number(params.args[1]);
-      expect(params.args[2]).toBe(false); // oldest-first walk
+      expect(params.args[2]).toBe(true); // newest-first walk
       calls.push({ start, cnt });
 
       let startPos: number;
@@ -75,7 +76,8 @@ async function walk(
 describe("fetchListingsPage — cursor walk", () => {
   it("walks a full page then a short page, accumulating ALL idxs and stopping", async () => {
     // 25 listings, page size 20 → page 1 full (20), page 2 short (5) → stop.
-    const all = Array.from({ length: 25 }, (_, i) => BigInt(i));
+    // Traversal order is newest-first: idxs 24 → 0.
+    const all = Array.from({ length: 25 }, (_, i) => BigInt(24 - i));
     const { client, calls } = makeClient(all);
 
     const { acc, pages } = await walk(client, 0n, 20);
@@ -85,36 +87,36 @@ describe("fetchListingsPage — cursor walk", () => {
     expect(pages).toHaveLength(2);
     expect(pages[0].idxs).toHaveLength(20);
     expect(pages[1].idxs).toHaveLength(5);
-    // Page 1 was full → resume cursor is its last listingIdx (19) + 4.
-    expect(pages[0].nextCursor).toBe(19n + LISTING_NODE_OFFSET);
+    // Page 1 was full → resume cursor is its last listingIdx (5) + 4.
+    expect(pages[0].nextCursor).toBe(5n + LISTING_NODE_OFFSET);
     // Page 2 was short → walk reached the sentinel, no further pages.
     expect(pages[1].nextCursor).toBeNull();
     // Page 2 resumed from page 1's tail cursor (exclusive) — no duplication.
     expect(calls).toEqual([
       { start: 0n, cnt: 20 },
-      { start: 23n, cnt: 20 },
+      { start: 9n, cnt: 20 },
     ]);
   });
 
   it("resumes at lastIdx + 4 for a single full page", async () => {
-    const all = Array.from({ length: 20 }, (_, i) => BigInt(i + 100));
+    const all = Array.from({ length: 20 }, (_, i) => BigInt(119 - i));
     const { client } = makeClient(all);
     const page = await fetchListingsPage(client, 0n, 20);
     expect(page.idxs).toHaveLength(20);
-    expect(page.nextCursor).toBe(119n + LISTING_NODE_OFFSET); // last (119) + 4
+    expect(page.nextCursor).toBe(100n + LISTING_NODE_OFFSET); // last (100) + 4
   });
 
   it("stops immediately when the first page is short", async () => {
-    const all = [0n, 1n, 2n];
+    const all = [2n, 1n, 0n];
     const { client, calls } = makeClient(all);
     const page = await fetchListingsPage(client, 0n, 20);
-    expect(page.idxs).toEqual([0n, 1n, 2n]);
+    expect(page.idxs).toEqual([2n, 1n, 0n]);
     expect(page.nextCursor).toBeNull();
     expect(calls).toHaveLength(1);
   });
 
   it("threads the starting sentinel node through to the first getListings call", async () => {
-    const all = Array.from({ length: 3 }, (_, i) => BigInt(i));
+    const all = Array.from({ length: 3 }, (_, i) => BigInt(2 - i));
     // Under-staked sentinel (node 3) — same walk, different head.
     const { client, calls } = makeClient(all);
     await fetchListingsPage(client, 3n, 20);
@@ -123,14 +125,14 @@ describe("fetchListingsPage — cursor walk", () => {
 
   it("terminates with one trailing empty page when the total is an exact multiple", async () => {
     // 20 listings, page size 20 → page 1 full (20), page 2 empty (0 < 20) → stop.
-    const all = Array.from({ length: 20 }, (_, i) => BigInt(i));
+    const all = Array.from({ length: 20 }, (_, i) => BigInt(19 - i));
     const { client, calls } = makeClient(all);
     const { acc, pages } = await walk(client, 0n, 20);
     expect(acc).toEqual(all);
     expect(pages).toHaveLength(2);
     expect(pages[1].idxs).toHaveLength(0);
     expect(pages[1].nextCursor).toBeNull();
-    expect(calls[1].start).toBe(19n + LISTING_NODE_OFFSET);
+    expect(calls[1].start).toBe(0n + LISTING_NODE_OFFSET);
   });
 });
 

@@ -8,7 +8,8 @@
 // listings, not a single capped page. `/listings` used to read one
 // `getListings(0n, 10, false)`, so the 11th+ unsold listing was unreachable and
 // most inventory was invisible. `loadMore()` now fetches the next
-// `getListings(cursorNode, PAGE_SIZE, false)` page and APPENDS it; a short page
+// `getListings(cursorNode, PAGE_SIZE, true)` page (a backward `prev` walk, so
+// the feed renders NEWEST-FIRST) and APPENDS it; a short page
 // (`idxs.length < PAGE_SIZE`) proves the walk reached a sentinel = end of list
 // (`hasMore = false`). The starting sentinel is a parameter, so the same walk
 // serves sentinel 0 (unsold, the only v1 feed) and the future sentinel 3
@@ -28,7 +29,7 @@ export type GetListingsReturn = ReadContractReturnType<typeof FHEListingsGate.ab
 
 /** Sentinel nodes occupy node idxs 0–3; a listing `li` lives at node `li + 4`.
  *  So the resume cursor after a page is its last `listingIdx + LISTING_NODE_OFFSET`
- *  (see `getListings` in `FHEListingsGate.sol` — the walk reads `node.next`, so a
+ *  (see `getListings` in `FHEListingsGate.sol` — the walk reads `node.prev`, so a
  *  start node is EXCLUSIVE and the cursor never re-fetches the prior tail). */
 export const LISTING_NODE_OFFSET = 4n;
 /** Sentinel node for the unsold-listings list (the only feed surfaced in v1). */
@@ -53,13 +54,15 @@ export interface ListingsPageResult {
 type ListingsReader = Pick<PublicClient, "readContract">;
 
 /**
- * Fetch one capped `getListings(cursorNode, pageSize, false)` page and derive the
- * resume cursor. The walk is EXCLUSIVE of `cursorNode` (the getter reads
- * `node.next` first), so passing the prior page's `nextCursor` resumes with no
- * duplication. A short page (`idxs.length < pageSize`) means the traversal hit a
- * sentinel → `nextCursor = null`. `cursorNode` is the starting sentinel on the
- * first call (0 unsold / 3 under-staked) and the prior page's `nextCursor`
- * thereafter. Pure (no React) so the hook composes it and the test drives it.
+ * Fetch one capped `getListings(cursorNode, pageSize, true)` page — a backward
+ * `prev` walk, so pages arrive NEWEST-FIRST (a sentinel head's `prev` is the
+ * tail = newest listing) — and derive the resume cursor. The walk is EXCLUSIVE
+ * of `cursorNode` (the getter reads `node.prev` first), so passing the prior
+ * page's `nextCursor` resumes with no duplication. A short page
+ * (`idxs.length < pageSize`) means the traversal hit a sentinel →
+ * `nextCursor = null`. `cursorNode` is the starting sentinel on the first call
+ * (0 unsold / 3 under-staked) and the prior page's `nextCursor` thereafter.
+ * Pure (no React) so the hook composes it and the test drives it.
  */
 export async function fetchListingsPage(
   client: ListingsReader,
@@ -70,7 +73,7 @@ export async function fetchListingsPage(
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,
     functionName: "getListings",
-    args: [cursorNode, pageSize, false],
+    args: [cursorNode, pageSize, true],
   })) as GetListingsReturn;
   // A full page might have more behind it; a short page reached a sentinel.
   const nextCursor =
