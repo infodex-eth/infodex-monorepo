@@ -19,7 +19,7 @@ export default function ListingsPage() {
 
   return (
     <div>
-      <h2 class="mb-4">Unsold Listings</h2>
+      <h2 class="mb-4">Listings</h2>
       {/* Initial load (empty + fetching) → skeleton grid instead of a blank
           area; once any page lands we show the real group. A `loadMore` fetch
           keeps the "Load more" BusyButton spinner, so it never hits this. */}

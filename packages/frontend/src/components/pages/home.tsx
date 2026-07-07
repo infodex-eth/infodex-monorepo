@@ -26,9 +26,9 @@ export default function HomePage() {
       <section>
         <h1 class="pb-2">Buy and sell information, privately.</h1>
         <p class="max-w-2xl">
-          infodex is a decentralized marketplace for encrypted digital goods. Every listing is
+          infodex is a decentralized encrypted marketplace for digital goods. Every listing is
           encrypted end-to-end, every purchase settles through on-chain escrow, and an on-chain
-          court arbitrates disputes — no central platform holds your keys or your funds.
+          court arbitrates disputes - no central platform holds your keys or your funds.
         </p>
         <div class="flex flex-wrap gap-2">
           <Link href="/listings" class="btn btn-primary no-underline">
@@ -49,16 +49,16 @@ export default function HomePage() {
           <Card class="p-4 flex flex-col gap-1.5">
             <h5>Publish</h5>
             <small>
-              Your file is encrypted in your browser (AES-128-GCM) and the key is sealed on-chain
-              with FHE, so only an authorized buyer can recover it. The encrypted blob and a public
+              Your file is encrypted (AES-128-GCM) in your browser and the key is sealed on-chain
+              with FHE, so only a buyer can recover it. The encrypted blob and its public
               description live permanently on Arweave.
             </small>
           </Card>
           <Card class="p-4 flex flex-col gap-1.5">
             <h5>Buy</h5>
             <small>
-              Pay the listing price into escrow from your wallet in a single prompt. After the
-              seller's finality window you decrypt and download the file.
+              Pay for the listing from your wallet in a single prompt. Download and decrypt the
+              file.
             </small>
           </Card>
           <Card class="p-4 flex flex-col gap-1.5">
@@ -81,7 +81,7 @@ export default function HomePage() {
 
       <section class="flex flex-col gap-3">
         <div class="flex items-center justify-between gap-2">
-          <h2>Available listings</h2>
+          <h2>Latest listings</h2>
           <Link href="/listings" class="link">
             View all
           </Link>
