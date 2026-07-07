@@ -4,9 +4,17 @@
 // Integration asserts pin the wallet-popup invariant: zero popups when
 // the burner can cover, exactly one popup otherwise; nonce locked once;
 // `BurnerProxy.executeBatch` is the only tx that hits `sendRawTransaction`.
+//
+// The silent-delist fix adds three guard rails to `executeBurnerBatch`, each
+// pinned below: `ensureBurnerStack` provisioning (a codeless proxy swallows
+// the batch as a successful no-op), a pre-broadcast simulate that rethrows
+// decoded reverts but tolerates transport faults, and an executeBatch
+// receipt-await that throws on a reverted status.
 
 import { describe, expect, it, vi } from "vitest";
 import {
+  BaseError,
+  ContractFunctionRevertedError,
   decodeFunctionData,
   encodeFunctionData,
   parseTransaction,
@@ -15,7 +23,7 @@ import {
 } from "viem";
 import { sepolia } from "viem/chains";
 
-import { BurnerProxy, FHEListingsGate } from "@/contracts";
+import { BurnerProxy, BurnerProxyFactory, BurnerRegistry, FHEListingsGate } from "@/contracts";
 import { deriveBurner } from "@/lib/burner";
 
 import {
@@ -37,20 +45,46 @@ for (let i = 0; i < 32; i++) BURNER_PRIVATE_KEY[i] = i + 1;
 
 const WALLET_ADDR: Address = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PROXY_ADDR: Address = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const ZERO_ADDR: Address = "0x0000000000000000000000000000000000000000";
 const WALLET_TX_HASH: Hex = "0xcafebabe" + "00".repeat(28) as Hex;
 
-const RECEIPT = { status: "success" as const, type: "eip1559" as const };
+/** Non-empty runtime bytecode — `ensureBurnerStack`'s "proxy deployed" case. */
+const DEPLOYED_CODE: Hex = "0x60806040";
+
+/** A viem-shaped decoded revert: `ContractFunctionRevertedError` nested under a
+ *  `BaseError` cause chain, exactly how `simulateContract` surfaces a revert. */
+function revertError(): BaseError {
+  const reverted = new ContractFunctionRevertedError({
+    abi: [],
+    functionName: "executeBatch",
+    message: "custom error NotPublisher()",
+  });
+  return new BaseError("execution reverted", { cause: reverted });
+}
 
 function makeMockPublicClient({
   burnerNonce = 7n,
   maxFeePerGas = 30_000_000_000n,
   maxPriorityFeePerGas = 1_000_000_000n,
   burnerBalance = 0n,
+  burnerOwner = WALLET_ADDR,
+  proxyCode = DEPLOYED_CODE,
+  simulateError,
+  receiptStatus = "success",
 }: {
   burnerNonce?: bigint;
   maxFeePerGas?: bigint;
   maxPriorityFeePerGas?: bigint;
   burnerBalance?: bigint;
+  /** `BurnerRegistry.burnerOwner(burner)` — zero address ⇒ needs register. */
+  burnerOwner?: Address;
+  /** `getCode(predictedProxy)` — `"0x"` ⇒ needs deploy. Defaults deployed so
+   *  the pre-fix tests keep their tx counts (ensure = 2 reads, 0 txs). */
+  proxyCode?: Hex;
+  /** When set, `simulateContract` rejects with this error. */
+  simulateError?: unknown;
+  /** Receipt status returned for every awaited tx. */
+  receiptStatus?: "success" | "reverted";
 } = {}) {
   const broadcast: Array<{ serialized: Hex; hash: Hex }> = [];
   let nextHashByte = 0xb0;
@@ -58,7 +92,16 @@ function makeMockPublicClient({
     getTransactionCount: vi.fn(async () => burnerNonce),
     getBalance: vi.fn(async () => burnerBalance),
     estimateFeesPerGas: vi.fn(async () => ({ maxFeePerGas, maxPriorityFeePerGas })),
-    waitForTransactionReceipt: vi.fn(async () => RECEIPT),
+    waitForTransactionReceipt: vi.fn(async () => ({
+      status: receiptStatus,
+      type: "eip1559" as const,
+    })),
+    readContract: vi.fn(async () => burnerOwner),
+    getCode: vi.fn(async () => proxyCode),
+    simulateContract: vi.fn(async () => {
+      if (simulateError !== undefined) throw simulateError;
+      return {};
+    }),
     sendRawTransaction: vi.fn(async ({ serializedTransaction }: { serializedTransaction: Hex }) => {
       const hash = `0x${nextHashByte.toString(16).padStart(2, "0").repeat(32)}` as Hex;
       nextHashByte++;
@@ -80,9 +123,9 @@ function makeMockWalletClient() {
   return { client, calls };
 }
 
-function makeDeps(): StakeOpDeps {
+function makeDeps(clientCfg: Parameters<typeof makeMockPublicClient>[0] = {}): StakeOpDeps {
   const burner = deriveBurner(BURNER_PRIVATE_KEY);
-  const { client: publicClient } = makeMockPublicClient();
+  const { client: publicClient } = makeMockPublicClient(clientCfg);
   const { client: walletClient } = makeMockWalletClient();
   return {
     burner,
@@ -171,6 +214,119 @@ describe("executeBurnerBatch", () => {
     expect(sendRaw).toHaveBeenCalledTimes(1);
     expect(result.walletTxHash).toBeUndefined();
     expect(result.executeBatchTxHash).toMatch(/^0x[0-9a-f]{64}$/);
+
+    // ensureBurnerStack's already-provisioned fast path: reads only.
+    const pub = deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"];
+    expect(pub.readContract).toHaveBeenCalledTimes(1); // burnerOwner
+    expect(pub.getCode).toHaveBeenCalledTimes(1); // proxy code
+  });
+
+  it("awaits the executeBatch receipt before resolving (post-mining refresh)", async () => {
+    const deps = makeDeps();
+    const wait = (deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"])
+      .waitForTransactionReceipt;
+
+    const result = await executeBurnerBatch(
+      {
+        calls: [encodeDelistListingCall({ listingIdx: 1n })],
+        executeBatchValueWei: 0n,
+        walletTopUpWei: 0n,
+      },
+      deps,
+    );
+
+    expect(wait).toHaveBeenCalledWith({ hash: result.executeBatchTxHash });
+  });
+
+  it("throws when the executeBatch receipt status is reverted", async () => {
+    const deps = makeDeps({ receiptStatus: "reverted" });
+
+    await expect(
+      executeBurnerBatch(
+        {
+          calls: [encodeDelistListingCall({ listingIdx: 1n })],
+          executeBatchValueWei: 0n,
+          walletTopUpWei: 0n,
+        },
+        deps,
+      ),
+    ).rejects.toThrow(/reverted on-chain/);
+  });
+
+  it("rethrows a simulated revert and never broadcasts", async () => {
+    const deps = makeDeps({ simulateError: revertError() });
+    const sendRaw = (deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"]).sendRawTransaction;
+
+    await expect(
+      executeBurnerBatch(
+        {
+          calls: [encodeDelistListingCall({ listingIdx: 1n })],
+          executeBatchValueWei: 0n,
+          walletTopUpWei: 0n,
+        },
+        deps,
+      ),
+    ).rejects.toThrow("execution reverted");
+    expect(sendRaw).toHaveBeenCalledTimes(0);
+  });
+
+  it("tolerates a simulate transport fault and still broadcasts", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const deps = makeDeps({ simulateError: new Error("fetch failed") });
+      const sendRaw = (deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"]).sendRawTransaction;
+
+      await executeBurnerBatch(
+        {
+          calls: [encodeDelistListingCall({ listingIdx: 1n })],
+          executeBatchValueWei: 0n,
+          walletTopUpWei: 0n,
+        },
+        deps,
+      );
+
+      expect(sendRaw).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("provisions an unregistered burner stack first: register popup → deploy → batch", async () => {
+    // The silent-delist bug: an unregistered burner / codeless proxy swallows
+    // the batch as a successful no-op tx. The batch must provision first.
+    const deps = makeDeps({ burnerOwner: ZERO_ADDR, proxyCode: "0x" });
+    const sendWallet = (deps.walletClient as unknown as ReturnType<typeof makeMockWalletClient>["client"]).sendTransaction;
+    const sendRaw = (deps.publicClient as unknown as ReturnType<typeof makeMockPublicClient>["client"]).sendRawTransaction;
+
+    await executeBurnerBatch(
+      {
+        calls: [encodeDelistListingCall({ listingIdx: 1n })],
+        executeBatchValueWei: 0n,
+        walletTopUpWei: 0n,
+      },
+      deps,
+    );
+
+    // One wallet popup: fundAndRegister on the REGISTRY (not a raw burner top-up).
+    expect(sendWallet).toHaveBeenCalledTimes(1);
+    expect((sendWallet.mock.calls[0][0].to as string).toLowerCase()).toBe(
+      BurnerRegistry.address.toLowerCase(),
+    );
+    // Two burner broadcasts: deployProxy (factory), then executeBatch (proxy).
+    expect(sendRaw).toHaveBeenCalledTimes(2);
+    const deployTx = parseTransaction(
+      sendRaw.mock.calls[0][0].serializedTransaction as Hex,
+    );
+    expect(deployTx.to?.toLowerCase()).toBe(BurnerProxyFactory.address.toLowerCase());
+    const batchTx = parseTransaction(
+      sendRaw.mock.calls[1][0].serializedTransaction as Hex,
+    );
+    expect(batchTx.to?.toLowerCase()).toBe(PROXY_ADDR.toLowerCase());
+    // The register popup precedes both broadcasts.
+    expect(sendWallet.mock.invocationCallOrder[0]).toBeLessThan(
+      sendRaw.mock.invocationCallOrder[0],
+    );
   });
 
   it("popup path: one wallet sendTransaction precedes the burner broadcast", async () => {

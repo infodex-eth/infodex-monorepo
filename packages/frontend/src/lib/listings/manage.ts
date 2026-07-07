@@ -21,13 +21,21 @@
 //     (proxy refund covers the new listing). When `newStake > oldStake`
 //     the caller computes `walletTopUpWei` and one wallet popup tops
 //     up the burner. Mirrors `commitListing`'s pay-from-wallet pattern.
+//   - First-ever use on a deployment (burner unregistered / proxy code
+//     missing): `executeBurnerBatch` provisions the stack via
+//     `ensureBurnerStack`, which adds one register-and-fund popup (and,
+//     worst case with an empty burner, a second gas top-up popup right
+//     after). Once provisioned the invariant above applies unchanged.
 //
 // Callers ensure `featuresFor(chainId).fheWritesEnabled && burner !== null`
 // before invoking — this lib does NOT re-gate the chain. Layer with
 // `BurnerGate` (or its equivalent) at the component boundary.
 
 import {
+  BaseError,
+  ContractFunctionRevertedError,
   encodeFunctionData,
+  type Abi,
   type Address,
   type Chain,
   type Hex,
@@ -35,11 +43,13 @@ import {
   type WalletClient,
 } from "viem";
 
-import { FHEListingsGate } from "@/contracts";
+import { BurnerProxy, FHEListingsGate } from "@/contracts";
 import {
   createBurnerBroadcaster,
   encodeExecuteBatch,
+  ensureBurnerStack,
   type Burner,
+  type EnsureStackPhase,
   type ProxyCall,
 } from "@/lib/burner";
 
@@ -88,8 +98,12 @@ export interface StakeOpDeps {
   readonly proxyAddr: Address;
 }
 
-/** Coarse-grained progress callback shared by the three flows. */
+/** Coarse-grained progress callback shared by the three flows.
+ *  `provisioning` mirrors `ensureBurnerStack`'s sub-phases (first use on a
+ *  deployment only); `broadcasting` now spans broadcast *through mining*. */
 export type StakeOpPhase =
+  | { kind: "provisioning"; sub: EnsureStackPhase["kind"] }
+  | { kind: "simulating" }
   | { kind: "awaitingWallet" }
   | { kind: "broadcasting"; walletTxHash?: Hex };
 
@@ -179,13 +193,43 @@ interface ExecuteBatchInput {
   readonly onPhase?: (phase: StakeOpPhase) => void;
 }
 
+/** Merged ABI for the pre-broadcast `executeBatch` simulation. The proxy
+ *  re-reverts with the inner callee's revert data verbatim, so appending the
+ *  gate's error defs lets viem decode `NotPublisher` / `HasLiveEscrows` /
+ *  `BurnerNotRegistered` / `NotCanonicalProxy` into a named custom error. */
+const EXECUTE_BATCH_SIM_ABI = [...BurnerProxy.abi, ...FHEListingsGate.abi] as Abi;
+
+/** A revert (decoded custom error, require string, or empty revert data) —
+ *  as opposed to a transport/rpc fault — anywhere in a viem error chain.
+ *  Duplicated from `lib/purchase/preflight-write.ts` rather than imported so
+ *  `lib/listings` gains no `lib/purchase` edge (the same cycle-avoidance
+ *  rationale as `RELIST_TURBO_TOPUP_GAS_LIMIT` above). */
+function isRevert(err: unknown): boolean {
+  return (
+    err instanceof BaseError && err.walk((e) => e instanceof ContractFunctionRevertedError) !== null
+  );
+}
+
 /** Run a single `BurnerProxy.executeBatch` from the burner EOA. When
  *  `walletTopUpWei > 0n`, do exactly one wallet popup that forwards
  *  raw value to the burner first; otherwise broadcast silently.
  *
+ *  Guard rails, in order:
+ *   1. `ensureBurnerStack` — a tx to a codeless proxy address SUCCEEDS as a
+ *      plain transfer that ignores calldata, so neither the simulate nor the
+ *      receipt check below can catch a missing stack (the silent-delist bug
+ *      on a fresh deployment). Idempotent: 2 reads / 0 txs once provisioned.
+ *      The appeal flow calls it once already — redundant there, but harmless.
+ *   2. simulate — a genuine revert surfaces as a decoded custom error before
+ *      anything is signed; transport faults on our rpc never block a legit tx.
+ *   3. receipt await — resolve only once mined (callers refresh on resolve;
+ *      a pre-mining refresh re-reads the old state), throwing on a reverted
+ *      status since `broadcaster.send` resolves at mempool acceptance.
+ *
  *  This is the shared composition target for `topUpListingStake`,
- *  `delistListing`, and `relistWithDifferentStake`. Direct callers can
- *  use it too (e.g., a future multi-listing bulk delist). */
+ *  `delistListing`, `relistWithDifferentStake`, and the dispute flow's
+ *  `appealViaProxy`. Direct callers can use it too (e.g., a future
+ *  multi-listing bulk delist). */
 export async function executeBurnerBatch(
   input: ExecuteBatchInput,
   deps: StakeOpDeps,
@@ -195,6 +239,8 @@ export async function executeBurnerBatch(
   const gas = input.gas ?? STAKE_BATCH_GAS_LIMIT;
   const onPhase = input.onPhase ?? (() => undefined);
   const { burner, walletClient, walletAddr, walletChain, publicClient, chainId, proxyAddr } = deps;
+
+  await ensureBurnerStack(deps, (p) => onPhase({ kind: "provisioning", sub: p.kind }));
 
   let walletTxHash: Hex | undefined;
   if (walletTopUpWei > 0n) {
@@ -208,6 +254,23 @@ export async function executeBurnerBatch(
     await publicClient.waitForTransactionReceipt({ hash: walletTxHash });
   }
 
+  // After the top-up so a value-carrying batch simulates against a burner
+  // that actually holds `executeBatchValueWei`.
+  onPhase({ kind: "simulating" });
+  try {
+    await publicClient.simulateContract({
+      account: burner.address,
+      address: proxyAddr,
+      abi: EXECUTE_BATCH_SIM_ABI,
+      functionName: "executeBatch",
+      args: [calls],
+      value: executeBatchValueWei,
+    });
+  } catch (err) {
+    if (isRevert(err)) throw err;
+    console.warn("[manage] executeBatch simulate failed for a non-revert reason — proceeding", err);
+  }
+
   const broadcaster = await createBurnerBroadcaster({ burner, publicClient, chainId });
   const data = encodeExecuteBatch({ calls });
 
@@ -218,6 +281,11 @@ export async function executeBurnerBatch(
     data,
     gas,
   });
+
+  const receipt = await publicClient.waitForTransactionReceipt({ hash: executeBatchTxHash });
+  if (receipt.status === "reverted") {
+    throw new Error(`The transaction reverted on-chain (${executeBatchTxHash}).`);
+  }
 
   return { walletTxHash, executeBatchTxHash };
 }

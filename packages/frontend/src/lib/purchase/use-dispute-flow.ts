@@ -129,8 +129,20 @@ function uploadLabel(p: EvidenceUploadPhase): string {
   }
 }
 
-const stakeLabel = (p: StakeOpPhase): string =>
-  p.kind === "awaitingWallet" ? "Confirm the appeal stake in your wallet…" : "Filing the appeal…";
+const stakeLabel = (p: StakeOpPhase): string => {
+  switch (p.kind) {
+    // In-batch re-check of the stack the hook's own `ensureBurnerStack` call
+    // already provisioned — normally flashes through `checking` only.
+    case "provisioning":
+      return ensureLabel({ kind: p.sub });
+    case "simulating":
+      return "Checking the appeal…";
+    case "awaitingWallet":
+      return "Confirm the appeal stake in your wallet…";
+    case "broadcasting":
+      return "Filing the appeal…";
+  }
+};
 
 export function useDisputeFlow({
   escrowId,

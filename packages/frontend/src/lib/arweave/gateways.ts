@@ -70,8 +70,11 @@ export const ARWEAVE_GATEWAY_TIMEOUT_MS = 8000;
 
 /** How many times a serve-by-id request is retried before giving up. Covers the
  *  post-upload window where the optimistic cache is still warming (503) or the
- *  request is rate-limited (429/503). */
-export const SERVE_BY_ID_MAX_ATTEMPTS = 7;
+ *  request is rate-limited (429/503). Kept low (was 7) so a permanently-missing
+ *  id — e.g. a seeded listing whose bundle was never uploaded — costs at most
+ *  `attempts × gateways` 404s per probe rather than a long backoff storm;
+ *  callers needing more patience pass `maxAttempts` explicitly. */
+export const SERVE_BY_ID_MAX_ATTEMPTS = 3;
 
 /** Base back-off (ms) between serve-by-id retries; doubles each attempt, capped
  *  at `SERVE_BY_ID_BACKOFF_MAX_MS`. A back-off (vs a fixed poll) keeps us off the

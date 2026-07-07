@@ -42,6 +42,7 @@ import {
   relistWithDifferentStake,
   topUpListingStake,
   type StakeOpDeps,
+  type StakeOpPhase,
 } from "@/lib/listings/manage";
 import { usePublisherListings } from "@/lib/listings/use-publisher-listings";
 import { isNotAPublisher, isUnderStaked } from "@/lib/listings/publisher";
@@ -335,6 +336,32 @@ export function MyListingsSection() {
   );
 }
 
+/** One-line status for the burner-batch stake ops (top-up / delist / re-list).
+ *  The `provisioning` sub-phases only surface on the first manage op after a
+ *  deployment (fresh registry) — register/fund open a wallet popup; the rest
+ *  of the flow (including the post-broadcast mining wait) is popup-free. */
+function stakePhaseHint(p: StakeOpPhase): string {
+  switch (p.kind) {
+    case "provisioning":
+      switch (p.sub) {
+        case "checking":
+          return "Checking your burner setup…";
+        case "registering":
+          return "Registering your burner — confirm in wallet…";
+        case "funding":
+          return "Funding your burner for gas — confirm in wallet…";
+        case "deploying":
+          return "Deploying your burner proxy…";
+      }
+    case "simulating":
+      return "Checking the transaction…";
+    case "awaitingWallet":
+      return "Waiting for wallet confirmation…";
+    case "broadcasting":
+      return "Confirming on-chain…";
+  }
+}
+
 interface OwnedListingRowProps {
   readonly row: OwnedRow;
   readonly writesReady: boolean;
@@ -372,6 +399,7 @@ function OwnedListingRow({
     null
   );
   const [actionError, setActionError] = useState<string | undefined>();
+  const [phaseHint, setPhaseHint] = useState<string | undefined>();
   const [relistOpen, setRelistOpen] = useState(false);
   const [recoverOpen, setRecoverOpen] = useState(false);
   const [delistConfirmOpen, setDelistConfirmOpen] = useState(false);
@@ -468,13 +496,23 @@ function OwnedListingRow({
     setPending("top-up");
     try {
       const { burnerBalanceWei, maxFeePerGas } = await readBurnerSituation(deps);
-      await topUpListingStake({ listingIdx, addedStakeWei, burnerBalanceWei, maxFeePerGas }, deps);
+      await topUpListingStake(
+        {
+          listingIdx,
+          addedStakeWei,
+          burnerBalanceWei,
+          maxFeePerGas,
+          onPhase: (p) => setPhaseHint(stakePhaseHint(p)),
+        },
+        deps
+      );
       setTopUpEth("");
       onActionDone();
     } catch (err: any) {
       setActionError(errMessage(err));
     } finally {
       setPending(null);
+      setPhaseHint(undefined);
     }
   }
 
@@ -502,7 +540,14 @@ function OwnedListingRow({
       // settlement can move it, and the publisher's own top-ups refresh the feed.
       const proxyBalanceWei = await deps.publicClient.getBalance({ address: deps.proxyAddr });
       await delistListing(
-        { listingIdx, stakedWei: listing.stakedWei, proxyBalanceWei, burnerBalanceWei, maxFeePerGas },
+        {
+          listingIdx,
+          stakedWei: listing.stakedWei,
+          proxyBalanceWei,
+          burnerBalanceWei,
+          maxFeePerGas,
+          onPhase: (p) => setPhaseHint(stakePhaseHint(p)),
+        },
         deps
       );
       onActionDone();
@@ -510,6 +555,7 @@ function OwnedListingRow({
       setActionError(errMessage(err));
     } finally {
       setPending(null);
+      setPhaseHint(undefined);
     }
   }
 
@@ -614,6 +660,11 @@ function OwnedListingRow({
         </form>
       )}
       {isActive && topUpError && <p class="text-sm text-error m-0">{topUpError}</p>}
+      {(pending === "top-up" || pending === "delist") && phaseHint && (
+        <p class="text-sm text-base-content/60 m-0" aria-live="polite">
+          {phaseHint}
+        </p>
+      )}
       {actionError && (
         <div class="alert alert-error text-sm">
           <span>{actionError}</span>
@@ -876,6 +927,10 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
   const [recoverError, setRecoverError] = useState<string | undefined>();
   const [recovered, setRecovered] = useState(false);
   const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
+  // Batch-phase hint shown on the submit button until the upload phase takes
+  // over (the batch — provisioning, simulate, mining wait — precedes the
+  // Turbo re-upload, so the two never overlap).
+  const [stakeHint, setStakeHint] = useState<string | null>(null);
 
   const newStakeWei = useMemo(() => {
     const t = stakeEth.trim();
@@ -1011,9 +1066,11 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
           burnerBalanceWei: balance,
           maxFeePerGas,
           turboTopUpWei: preflight.turboTopUpWei,
+          onPhase: (p) => setStakeHint(stakePhaseHint(p)),
         },
         deps
       );
+      setStakeHint(null);
 
       // relistWithDifferentStake commits the new Listing.manifestId on-chain
       // but bypasses commitListing, leaving the freshly-signed bundle that
@@ -1041,6 +1098,7 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
       setBusy(false);
       setPending(null);
       setUploadPhase(null);
+      setStakeHint(null);
     }
   }
 
@@ -1132,7 +1190,11 @@ function RelistModal({ row, getDeps, onClose, onDone, setPending }: RelistModalP
               Cancel
             </button>
             <BusyButton type="submit" busy={busy} class="btn-primary" spinnerClass="loading-sm">
-              {busy ? (uploadPhase ? uploadPhaseLabel(uploadPhase) : "Re-listing…") : "Re-list"}
+              {busy
+                ? uploadPhase
+                  ? uploadPhaseLabel(uploadPhase)
+                  : (stakeHint ?? "Re-listing…")
+                : "Re-list"}
             </BusyButton>
           </div>
         </form>
