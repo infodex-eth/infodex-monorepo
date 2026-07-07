@@ -20,32 +20,29 @@ const LIMITATIONS: readonly Limitation[] = [
   {
     title: "1. Verdicts are centralized",
     body:
-      "The v1 court is exactly {admin, ai1, ai2} — the platform admin plus two admin-controlled AI " +
-      "oracles — deciding every dispute by a 2-of-3 quorum. Trustless finalization secures the tally, " +
+      "The v1 court is exactly {admin, ai1, ai2} - the platform admin plus two AI " +
+      "oracles - deciding every dispute by a 2-of-3 quorum. Trustless finalization secures the tally, " +
       "not the votes: the platform still casts every vote. An independent, staked juror pool arrives " +
-      "in v2 (M19).",
+      "in v2.",
   },
   {
-    title: "2. Jurors can decrypt your content — permanently",
+    title: "2. In case of dispute - jurors can decrypt your content",
     body:
-      "To rule, a juror is granted decryption access to the disputed listing's content, and in v1 that " +
-      "access is never revoked. Because the jurors are the platform, listing content is not confidential " +
-      "from the platform operator. Don't publish anything you're unwilling to disclose to the operator.",
+      "To rule, a juror is granted decryption access to the disputed listing's content. " +
+      "Because the jurors are the platform, a dispute makes listing content not confidential " +
+      "from the platform operator.",
   },
   {
     title: "3. Reputation soft-signal can overstate backing",
     body:
-      "Your hard guarantee — the per-escrow coverage you reserve at buy — is always honest and " +
-      "un-dilutable. The soft cross-listing reputation signal can overstate a listing's slashable " +
-      "backing until per-publisher exposure-netting lands (M19). For a hard guarantee, rely on the " +
-      "coverage you reserve at buy.",
+      "Your hard guarantee - the per-escrow coverage you reserve at buy - is always honest and " +
+      "un-dilutable. For a hard guarantee, rely on the coverage you reserve at buy.",
   },
   {
     title: "4. Jurors are not slashed in v1",
     body:
-      "There is no on-chain juror slashing yet — non-participating or minority jurors aren't penalised. " +
-      "This is inert in v1 (the court is unstaked platform bots) and becomes a live gap only once jurors " +
-      "are independent and staked (M17 / M18 / M19).",
+      "There is no on-chain juror slashing yet - non-participating or minority jurors aren't penalised. " +
+      "This is inert in v1 (the court is unstaked platform bots) and is a requirement only for v2 court.",
   },
 ];
 

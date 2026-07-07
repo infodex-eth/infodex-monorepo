@@ -44,12 +44,10 @@ export function AppealModal({
       <div class="modal-box max-w-2xl">
         <h5 class="mb-2">{isTie ? "Appeal the tie" : "Appeal the verdict"}</h5>
         {isTie ? (
-          <div class="alert alert-info mt-3">
-            <small>
-              This round reached no majority. As the buyer you can re-open it for a fresh vote at no
-              extra stake — your prior court cost carries over. A second no-majority routes to a
-              50/50 split.
-            </small>
+          <div class="alert alert-info text-sm mt-3">
+            This round reached no majority. As the buyer you can re-open it for a fresh vote at no
+            extra stake — your prior court cost carries over. A second no-majority routes to a 50/50
+            split.
           </div>
         ) : (
           <div class="flex flex-col gap-1">

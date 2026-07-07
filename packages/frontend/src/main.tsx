@@ -27,6 +27,6 @@ if (container) {
   );
 } else {
   console.error(
-    "[main] #app mount node missing — served document is not this app's index.html (stale service worker?)"
+    "[main] #app mount node missing - served document is not this app's index.html (stale service worker?)"
   );
 }
