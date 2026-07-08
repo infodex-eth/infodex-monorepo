@@ -62,12 +62,18 @@ const VOTE_TRIGGER_GAS_MARGIN = 400_000n;
  *   (neither)       daemon: watch DisputeCreation / AppealDecision and vote +
  *                   finalize + settle every dispute per the policy
  *
+ * `--votes random` swaps the fixed policy for coin flips: fresh decisive
+ * {1,2} ballots per dispute/round in daemon mode, resolved once per run in
+ * the single-shot modes (the seed path pre-encrypts round 0 before the
+ * dispute opens, so its ballots must be pinned up front).
+ *
  * Usage:
  *   npx hardhat --network sepolia task:arbitrate --seed
  *   npx hardhat --network sepolia task:arbitrate --seed --votes "1,1,2|2,2,2" --appeals 1
  *   npx hardhat --network sepolia task:arbitrate --seed --votes "1,2,x" --appeals 2
  *   npx hardhat --network sepolia task:arbitrate --dispute 3
- *   npx hardhat --network sepolia task:arbitrate            # daemon
+ *   npx hardhat --network sepolia task:arbitrate                 # daemon
+ *   npx hardhat --network sepolia task:arbitrate --votes random  # daemon, coin-flip verdicts
  */
 
 /// EscrowLib.Status indices (EscrowLib.sol).
@@ -126,6 +132,16 @@ function parsePolicy(spec: string): RoundBallots[] {
 
 const ballotsFor = (round: number, policy: RoundBallots[]): RoundBallots =>
   policy[Math.min(round, policy.length - 1)];
+
+/// `--votes random`: one decisive ballot per voter, drawn fresh per use —
+/// {1,2} only (no abstains), so three binary votes always land a 2-of-3
+/// majority and every dispute ends in a ruling. No-majority / abstention
+/// traces stay scriptable through explicit policies.
+const randomBallots = (): RoundBallots => {
+  const ballots: RoundBallots = {};
+  for (const name of VOTER_NAMES) ballots[name] = Math.random() < 0.5 ? 1n : 2n;
+  return ballots;
+};
 
 const fmtBallots = (b: RoundBallots): string =>
   VOTER_NAMES.map((n) => `${n}=${b[n] ?? "abstain"}`).join(" ");
@@ -599,6 +615,7 @@ async function runDaemon(
   gate: FHEListingsGate,
   voters: CourtVoters,
   policy: RoundBallots[],
+  randomMode: boolean,
   settle: boolean,
   pollSecs: number,
   fromBlock: number,
@@ -608,7 +625,9 @@ async function runDaemon(
   const tracked = new Map<bigint, { escrowId: bigint; warned?: boolean }>();
   let cursor = fromBlock;
   console.log(
-    `Daemon watching ${courtAddr} from block ${cursor} (poll ${pollSecs}s, policy ${fmtBallots(ballotsFor(0, policy))})`,
+    `Daemon watching ${courtAddr} from block ${cursor} (poll ${pollSecs}s, policy ${
+      randomMode ? "random (fresh per dispute/round)" : fmtBallots(ballotsFor(0, policy))
+    })`,
   );
 
   // Funding happens OUTSIDE the vote race: a top-up tx inside the ~30s
@@ -651,7 +670,10 @@ async function runDaemon(
           const round = Number(dispute.appealRound);
           // Kick the relayer encryptions off first so they overlap the
           // bookkeeping reads — every second counts against the short window.
-          const ballots = ballotsFor(round, policy);
+          // Random mode redraws per tick, which stays self-consistent: the
+          // pre-encryptions below come from this same `ballots` object, and
+          // `hasVoted` keeps already-landed ballots from being re-cast.
+          const ballots = randomMode ? randomBallots() : ballotsFor(round, policy);
           const preEncrypted = new Map<VoterName, Promise<EncryptedBallot>>();
           for (const name of VOTER_NAMES) {
             const vote = ballots[name];
@@ -725,7 +747,7 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
   .addFlag("seed", "Seed listing+buy+dispute first (task:seed-dispute) and drive it")
   .addOptionalParam(
     "votes",
-    "Per-round ballots 'admin,ai1,ai2' joined by '|' (1=seller, 2=buyer, x=abstain); later rounds reuse the last spec. Default: JURY_POLICY env or '1,1,2'",
+    "Per-round ballots 'admin,ai1,ai2' joined by '|' (1=seller, 2=buyer, x=abstain); later rounds reuse the last spec. 'random' draws fresh decisive ballots per dispute. Default: JURY_POLICY env or '1,1,2'",
   )
   .addOptionalParam(
     "appeals",
@@ -740,9 +762,16 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
     const { ethers, deployments, fhevm } = hre;
     await fhevm.initializeCLIApi();
 
-    const policy = parsePolicy(
-      (taskArguments.votes as string) || process.env.JURY_POLICY || "1,1,2",
-    );
+    const spec = ((taskArguments.votes as string) || process.env.JURY_POLICY || "1,1,2")
+      .trim()
+      .toLowerCase();
+    const randomMode = spec === "random";
+    // Single-shot/seed runs resolve the coin flips ONCE: driveDispute and the
+    // seed path's round-0 pre-encryption must agree on the same ballots.
+    const policy = randomMode ? [randomBallots()] : parsePolicy(spec);
+    if (randomMode && (taskArguments.seed || taskArguments.dispute !== undefined)) {
+      console.log(`--votes random resolved for this run: ${fmtBallots(policy[0])}`);
+    }
     const appeals = parseInt(taskArguments.appeals as string, 10);
     const settle = !taskArguments.skipSettle;
 
@@ -840,6 +869,7 @@ task("task:arbitrate", "Dumb-AI juror bot: votes, finalizes, and settles court d
       gate,
       voters,
       policy,
+      randomMode,
       settle,
       parseInt(taskArguments.poll as string, 10),
       fromBlock,

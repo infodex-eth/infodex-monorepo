@@ -13,6 +13,7 @@
     "hardhat:deploy:localhost": "pnpm --filter ./packages/contracts run deploy:localhost",
     "hardhat:deploy:sepolia": "pnpm --filter ./packages/contracts run deploy:sepolia",
     "hardhat:test": "pnpm --filter ./packages/contracts run test",
+    "court:bots": "pnpm --filter ./packages/contracts run court:bots",
     "------frontend------": "------------",
     "frontend:dev": "pnpm --filter ./packages/frontend run dev",
     "frontend:build": "pnpm --filter ./packages/frontend run build",

@@ -96,7 +96,8 @@
     "chain": "hardhat node --network hardhat --no-deploy",
     "deploy:localhost": "hardhat deploy --network localhost",
     "deploy:sepolia": "hardhat deploy --network sepolia",
-    "verify:sepolia": "hardhat verify --network sepolia"
+    "verify:sepolia": "hardhat verify --network sepolia",
+    "court:bots": "npm run compile && hardhat --network sepolia task:sync-deployments && hardhat --network sepolia task:court-onboard && hardhat --network sepolia task:arbitrate --votes random"
   },
   "overrides": {
     "ws@>=7.0.0 <7.5.10": ">=7.5.10",

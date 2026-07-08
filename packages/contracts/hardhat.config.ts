@@ -24,6 +24,7 @@ import "./tasks/seedDispute";
 import "./tasks/arbitrate";
 import "./tasks/withdraw";
 import "./tasks/verifyRedeploy";
+import "./tasks/syncDeployments";
 
 // Run 'npx hardhat vars setup' to see the list of variables that need to be set
 const MNEMONIC: string = vars.get(
