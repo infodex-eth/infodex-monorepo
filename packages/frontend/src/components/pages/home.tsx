@@ -24,7 +24,8 @@ export default function HomePage() {
   return (
     <div class="flex flex-col gap-8">
       <section>
-        <h1 class="pb-2">Buy and sell information, privately.</h1>
+        <h1 class="pb-2">Buy and sell information, anon.</h1>
+        <p class="text-lg font-medium text-base-content/70">Permissionless. Arbitrated. On-chain.</p>
         <p class="max-w-2xl">
           infodex is a decentralized encrypted marketplace for digital goods. Every listing is
           encrypted end-to-end, every purchase settles through on-chain escrow, and an on-chain

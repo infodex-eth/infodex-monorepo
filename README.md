@@ -11,7 +11,7 @@ trusted operator that ever holds the plaintext.
 **[infodex.eth.limo](https://infodex.eth.limo)** — the live app, served from
 Arweave via ENS.
 
-![infodex — buy and sell information, privately.](packages/frontend/public/og-image.png)
+![infodex — buy and sell information, anon.](packages/frontend/public/og-image.png)
 
 - **Demo video:** _coming soon_
 - **Launch thread:** _coming soon_

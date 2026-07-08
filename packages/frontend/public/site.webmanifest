@@ -1,7 +1,7 @@
 {
   "name": "infodex",
   "short_name": "infodex",
-  "description": "Buy and sell encrypted information, privately, on Ethereum.",
+  "description": "Buy and sell encrypted information on Ethereum.",
   "start_url": "/",
   "display": "standalone",
   "theme_color": "#0291d5",

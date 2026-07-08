@@ -1,64 +1,55 @@
-// Arweave app-bundle deploy (M14).
+// Arweave app-bundle deploy (M14; modernized for the M26.4 launch cutover).
 //
 // Walks Vite's `dist/` output, signs each emitted file as an ANS-104 data
-// item with a deterministic Ethereum signer (RFC-6979), uploads it through
-// Turbo (skipping items already on Arweave), and assembles an app manifest
-// whose `index.path = "index.html"`. The manifest's id is the SPA's
-// permanent URL at `https://arweave.net/<id>`.
+// item with a deterministic Ethereum signer (RFC-6979), uploads the ones not
+// yet on Arweave through Turbo, and assembles an `arweave/paths` manifest
+// (version 0.2.0, `index` + `fallback` → index.html). The manifest id is the
+// SPA's permanent URL at `https://arweave.net/<id>` — and, set as the ENS
+// contenthash (`ar://<id>`), the site at `https://infodex.eth.limo`.
 //
-// Determinism: arbundles' `EthereumSigner` uses RFC-6979, so identical
-// `(privateKey, data, tags)` → identical signed bytes → identical
-// data-item id. A no-op rebuild re-derives the same ids; the HEAD check
-// against `arweave.net/<id>` then short-circuits before any Turbo call,
-// so unchanged chunks cost zero winc on re-deploy.
+// Determinism / cheap re-deploys: arbundles' `EthereumSigner` uses RFC-6979,
+// so identical `(privateKey, data, tags)` → identical signed bytes →
+// identical data-item id. A rebuild re-derives the same ids for unchanged
+// files; the presence check (Turbo status endpoint, gateway HEAD fallback)
+// then short-circuits before any upload. The heavy chunks (fhe-sdk / turbo-sdk JS + the two
+// FHE WASM blobs, ~10 MB) only change on dependency bumps, so routine
+// re-deploys upload just the changed app chunks + a new manifest.
+// ⚠ KEEP THE DEPLOY KEY — the dedupe only re-derives the same ids under the
+// same key; a new key re-uploads everything.
 //
-// Env:
-//   ARWEAVE_DEPLOY_PRIVATE_KEY  0x-prefixed secp256k1 hex. Required.
-//   ARWEAVE_DEPLOY_CHAIN_ID     11155111 (Sepolia, default) or 1 (mainnet).
+// The `fallback` entry makes gateways serve index.html for unknown paths
+// (e.g. `infodex.eth.limo/listings`); the app's strict hash-location hook
+// then rewrites the path into `/#/listings` client-side.
+//
+// Env (process environment — no dotenv; see .env.example):
+//   ARWEAVE_DEPLOY_PRIVATE_KEY  0x secp256k1 hex. Required.
+//   ARWEAVE_DEPLOY_CHAIN_ID     1 (mainnet, default) or 11155111 (Sepolia).
+//                               Selects the Turbo Payment Service that bills
+//                               the upload. Mainnet is the live production
+//                               service; the Sepolia one is DNS-dead (2026-07).
+//   ARWEAVE_DEPLOY_PAYMENT_URL  Payment Service override — same escape hatch
+//                               as VITE_TURBO_PAYMENT_URL in chain-config.ts.
+//   ARWEAVE_DEPLOY_ETH_RPC      Ethereum RPC used by --top-up's funding tx.
+//                               Defaults to the SDK's public endpoint.
 //   ARWEAVE_DEPLOY_DIST         dist dir. Defaults to ./dist.
-//   ARWEAVE_GATEWAY             gateway origin. Defaults to https://arweave.net.
+//   ARWEAVE_GATEWAY             gateway origin for HEAD dedupe checks.
+//                               Defaults to https://arweave.net.
 //
-// Invocation: `pnpm --filter ./packages/frontend run deploy:arweave`.
+// Flags:
+//   --dry-run   Sign + HEAD-check + print the cost quote and the projected
+//               manifest id (deterministic, so it is knowable up front);
+//               uploads nothing, spends nothing.
+//   --top-up    If the Turbo credit balance can't cover the quote, convert
+//               the deficit (+20% headroom) from the deploy key's ETH into
+//               credits via the SDK's topUpWithTokens before uploading.
+//   --yes       Skip the interactive top-up confirmation (required when
+//               stdin is not a TTY).
 //
-// =============================================================================
-//
-// What is this:
-//
-// ⏺ scripts/deploy-arweave.ts is the M14 app-bundle Arweave deploy script — a Node ESM tool run via tsx. It uploads the built frontend SPA
-//   (packages/frontend/dist/) to Arweave as a single self-contained app manifest, so the whole SPA is reachable at
-//   https://arweave.net/<appManifestId>.
-//
-//   What it does, step by step:
-//
-//   1. Reads ARWEAVE_DEPLOY_PRIVATE_KEY from env (plus optional ARWEAVE_DEPLOY_CHAIN_ID for which Turbo Payment Service to bill against — Sepolia
-//    default, mainnet supported).
-//   2. Walks dist/ recursively, building a sorted list of {relPath, bytes, contentType} (sorted so the resulting manifest bytes are
-//   deterministic).
-//   3. For each file: signs it as an ANS-104 data item using arbundles' Node EthereumSigner (RFC-6979 → byte-deterministic, same property M8's
-//   browser-side buildSignedBundle relies on).
-//   4. Before paying Turbo to upload, HEADs https://arweave.net/<id> — if a 200 comes back, the bytes are already on Arweave and we skip the
-//   upload entirely. This is what makes re-deploys cheap: a no-op rebuild signs the same bytes → same ids → every asset is found on the gateway →
-//    0 winc spent.
-//   5. New assets get uploaded via @ardrive/turbo-sdk/node's authenticated client.
-//   6. Builds an Arweave path manifest JSON: {manifest: "arweave/paths", version: "0.2.0", index: {path: "index.html"}, paths: {<relPath>: {id:
-//   <base64url>}, ...}}. The index.path field makes arweave.net/<manifestId> resolve at the root to index.html, so visitors hit a normal SPA URL.
-//   7. Signs + uploads the manifest. Prints appManifestId + the public URL + summary (N uploaded, M cached, X winc spent).
-//
-//   Why it exists:
-//
-//   M6 switched the Vite build from single-file to multi-chunk (the FHE relayer SDK and Turbo SDK are huge and shouldn't ship on non-publish
-//   pages). That broke the old "one file, deploy as a single ANS-104 data item" deploy story. M14's scope explicitly called out this gap —
-//   index.html, assets/index-*.js, fhe-sdk-*.js, turbo-sdk-*.js, the two WASM blobs, and workerHelpers-*.js now have to be uploaded individually
-//   and stitched together via an app manifest. The script does exactly that.
-//
-//   Invocation: pnpm --filter ./packages/frontend run deploy:arweave (which runs tsx scripts/deploy-arweave.ts).
-//
-//   Note: the script is not what publishes individual listings — that's the per-listing four-item upload driven by runUploads / resumeUpload in
-//   src/lib/publish/upload.ts. This script is for shipping the frontend itself to the permaweb so users can load it from arweave.net/<id> instead
-//    of a centralized host.
+// Invocation: `pnpm --filter ./packages/frontend run deploy:arweave [--dry-run]`.
 
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
+import { createInterface } from "node:readline/promises";
 
 import { EthereumSigner, createData } from "@dha-team/arbundles";
 import { TurboFactory } from "@ardrive/turbo-sdk/node";
@@ -69,11 +60,32 @@ const ARWEAVE_MANIFEST_VERSION = "0.2.0";
 // Payment Service endpoints — copied verbatim from
 // `src/lib/chain-config.ts` (not imported because plain Node doesn't see the
 // `@/` alias and importing across the boundary would drag in the whole
-// frontend module graph). Update both files together if Turbo moves.
+// frontend module graph — including `import.meta.env`). Update both files
+// together if Turbo moves. The Sepolia entry dropped out of DNS in 2026-07
+// (dangling CloudFront CNAME); it stays only as the testnet-billing option
+// behind ARWEAVE_DEPLOY_PAYMENT_URL-less legacy runs.
 const PAYMENT_BASE_BY_CHAIN: Record<number, string> = {
   1: "https://payment.ardrive.io",
   11155111: "https://payment.ardrive.dev",
 };
+
+// Upload-service /info — source of `freeUploadLimitBytes` (data items at or
+// under the limit are subsidized and never bill the Payment Service). The
+// fallback is deliberately a little UNDER the live value (~107,520) so an
+// /info fetch failure over-funds rather than wrongly skipping payment —
+// same rationale as `getFreeUploadLimitBytes` in src/lib/publish/turbo.ts.
+const UPLOAD_SERVICE_URL = "https://upload.ardrive.io";
+const UPLOAD_INFO_URL = `${UPLOAD_SERVICE_URL}/info`;
+const FREE_UPLOAD_LIMIT_FALLBACK_BYTES = 100 * 1024;
+const FREE_TIER_SAFETY_MARGIN_BYTES = 1024;
+
+// Probe amount for winc→wei conversion (0.001 ETH in wei) — mirrors
+// `wincToWei` in src/lib/publish/turbo.ts.
+const WEI_PROBE = 10n ** 15n;
+
+// Files that may appear under dist/ but must never ship in the manifest.
+const SKIP_FILE_NAMES = new Set([".DS_Store"]);
+const SKIP_FILE_SUFFIXES = [".map"];
 
 const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -81,6 +93,7 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
   ".wasm": "application/wasm",
   ".map": "application/json",
   ".svg": "image/svg+xml",
@@ -108,11 +121,40 @@ interface SignedAsset extends DeployAsset {
   readonly signedBytes: Uint8Array;
 }
 
+interface CheckedAsset extends SignedAsset {
+  readonly onGateway: boolean;
+  readonly billable: boolean;
+}
+
+interface Flags {
+  readonly dryRun: boolean;
+  readonly topUp: boolean;
+  readonly yes: boolean;
+}
+
+function parseFlags(argv: string[]): Flags {
+  const known = new Set(["--dry-run", "--top-up", "--yes"]);
+  for (const a of argv) {
+    if (!known.has(a)) throw new Error(`deploy-arweave: unknown flag ${a}`);
+  }
+  const set = new Set(argv);
+  return {
+    dryRun: set.has("--dry-run"),
+    topUp: set.has("--top-up"),
+    yes: set.has("--yes"),
+  };
+}
+
 function contentTypeFor(relPath: string): string {
   const dot = relPath.lastIndexOf(".");
   if (dot < 0) return "application/octet-stream";
   const ext = relPath.slice(dot).toLowerCase();
   return EXTENSION_CONTENT_TYPES[ext] ?? "application/octet-stream";
+}
+
+function shouldSkip(name: string): boolean {
+  if (SKIP_FILE_NAMES.has(name)) return true;
+  return SKIP_FILE_SUFFIXES.some((s) => name.endsWith(s));
 }
 
 async function walk(root: string): Promise<DeployAsset[]> {
@@ -123,7 +165,7 @@ async function walk(root: string): Promise<DeployAsset[]> {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         await visit(full);
-      } else if (entry.isFile()) {
+      } else if (entry.isFile() && !shouldSkip(entry.name)) {
         const bytes = new Uint8Array(await readFile(full));
         const rel = relative(root, full).split(sep).join("/");
         out.push({ relPath: rel, bytes, contentType: contentTypeFor(rel) });
@@ -148,7 +190,20 @@ async function signAsset(asset: DeployAsset, signer: EthereumSigner): Promise<Si
   };
 }
 
-async function existsOnGateway(gateway: string, id: string): Promise<boolean> {
+// Presence check for the dedupe skip. The Turbo upload service's status
+// endpoint is authoritative for anything uploaded through Turbo (200 =
+// received/confirmed) and is immune to gateway propagation lag. The gateway
+// HEAD stays as a fallback for items that reached Arweave by other routes —
+// but note arweave.net 302-redirects EVERY /<id> to a per-id sandbox
+// subdomain (even unknown ids) and the sandbox can 404 until the item
+// propagates, so only a followed 2xx counts, never the bare redirect.
+async function itemExists(gateway: string, id: string): Promise<boolean> {
+  try {
+    const status = await fetch(`${UPLOAD_SERVICE_URL}/v1/tx/${id}/status`);
+    if (status.ok) return true;
+  } catch {
+    // fall through to the gateway check
+  }
   try {
     const resp = await fetch(`${gateway}/${id}`, { method: "HEAD" });
     return resp.ok;
@@ -157,55 +212,146 @@ async function existsOnGateway(gateway: string, id: string): Promise<boolean> {
   }
 }
 
-async function uploadIfMissing(
-  asset: SignedAsset,
-  turbo: ReturnType<typeof TurboFactory.authenticated>,
-  gateway: string
-): Promise<{ uploaded: boolean; winc: string }> {
-  if (await existsOnGateway(gateway, asset.id)) {
-    return { uploaded: false, winc: "0" };
+async function getFreeUploadLimitBytes(): Promise<number> {
+  try {
+    const resp = await fetch(UPLOAD_INFO_URL);
+    if (!resp.ok) return FREE_UPLOAD_LIMIT_FALLBACK_BYTES;
+    const info = (await resp.json()) as { freeUploadLimitBytes?: unknown };
+    const limit = info.freeUploadLimitBytes;
+    if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
+      return limit;
+    }
+    return FREE_UPLOAD_LIMIT_FALLBACK_BYTES;
+  } catch {
+    return FREE_UPLOAD_LIMIT_FALLBACK_BYTES;
   }
+}
+
+type Turbo = ReturnType<typeof TurboFactory.authenticated>;
+
+async function uploadAsset(asset: SignedAsset, turbo: Turbo): Promise<bigint> {
   const buf = Buffer.from(asset.signedBytes);
   const resp = await turbo.uploadSignedDataItem({
     dataItemStreamFactory: () => buf,
     dataItemSizeFactory: () => buf.length,
   });
-  return { uploaded: true, winc: resp.winc };
+  // `winc` is absent on some 2xx shapes — e.g. the "already received" reply
+  // for a duplicate data-item id (identical bytes → identical id, like
+  // icon-512.png vs avatar-512.png) and free-tier receipts.
+  return BigInt(resp.winc ?? "0");
 }
 
-function buildAppManifest(assets: SignedAsset[]): {
-  json: Uint8Array;
-  preview: Record<string, { id: string }>;
-} {
+// Quote the winc cost of the billable (over-free-limit) uploads. Items at or
+// under the free limit are subsidized by the upload service and are excluded
+// from the quote entirely — mirroring `getCost` in src/lib/publish/turbo.ts.
+async function quoteWinc(turbo: Turbo, billableSizes: number[]): Promise<bigint> {
+  if (billableSizes.length === 0) return 0n;
+  const costs = await turbo.getUploadCosts({ bytes: billableSizes });
+  return costs.reduce((acc, c) => acc + BigInt(c.winc), 0n);
+}
+
+// Invert the Payment Service's ETH→winc rate to size a wei amount for a winc
+// deficit (ceil-rounded so the funded credits always cover the target).
+async function weiForWinc(turbo: Turbo, winc: bigint): Promise<bigint> {
+  const probe = await turbo.getWincForToken({ tokenAmount: WEI_PROBE.toString() });
+  const wincPerProbe = BigInt(probe.winc);
+  if (wincPerProbe <= 0n) {
+    throw new Error("deploy-arweave: Payment Service returned a zero ETH→winc rate");
+  }
+  return (winc * WEI_PROBE + wincPerProbe - 1n) / wincPerProbe;
+}
+
+async function confirmTopUp(flags: Flags, prompt: string): Promise<boolean> {
+  if (flags.yes) return true;
+  if (!process.stdin.isTTY) {
+    console.error(
+      "deploy-arweave: stdin is not a TTY — pass --yes to authorize the top-up non-interactively"
+    );
+    return false;
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (await rl.question(`${prompt} [y/N] `)).trim().toLowerCase();
+    return answer === "y" || answer === "yes";
+  } finally {
+    rl.close();
+  }
+}
+
+async function getBalanceWinc(turbo: Turbo): Promise<bigint> {
+  const balance = await turbo.getBalance();
+  return BigInt(balance.winc);
+}
+
+function formatEth(wei: bigint): string {
+  const whole = wei / 10n ** 18n;
+  const frac = (wei % 10n ** 18n).toString().padStart(18, "0").slice(0, 8);
+  return `${whole.toString()}.${frac}`;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// Convert the winc deficit (+20% headroom against rate drift) from the deploy
+// key's ETH into Turbo credits, then wait for the Payment Service to credit
+// the balance. topUpWithTokens broadcasts the L1 tx from the deploy key and
+// registers it with the Payment Service; crediting lands after confirmations.
+async function topUpDeficit(turbo: Turbo, deficitWinc: bigint, targetWinc: bigint): Promise<void> {
+  const wei = await weiForWinc(turbo, (deficitWinc * 120n) / 100n);
+  console.log(`Topping up ${formatEth(wei)} ETH → Turbo credits …`);
+  const fund = await turbo.topUpWithTokens({ tokenAmount: wei.toString() });
+  console.log(`  funding tx: ${fund.id}${fund.status ? `  (${fund.status})` : ""}`);
+
+  const deadline = Date.now() + 10 * 60 * 1000;
+  for (;;) {
+    const balance = await getBalanceWinc(turbo);
+    if (balance >= targetWinc) {
+      console.log(`  credited. balance: ${balance.toString()} winc`);
+      return;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        "deploy-arweave: top-up sent but credits have not landed after 10 min — " +
+          "the Payment Service credits after L1 confirmations; re-run WITHOUT --top-up shortly"
+      );
+    }
+    console.log(`  waiting for credits … (balance ${balance.toString()} winc)`);
+    await sleep(15_000);
+  }
+}
+
+function buildAppManifest(assets: SignedAsset[]): Uint8Array {
   const paths: Record<string, { id: string }> = {};
   // Sorted relPaths in walk(); preserve order in the serialized JSON so the
   // manifest bytes (and therefore its data-item id) are deterministic for
   // unchanged builds.
   for (const a of assets) paths[a.relPath] = { id: a.id };
-  if (!paths["index.html"]) {
+  const index = paths["index.html"];
+  if (!index) {
     throw new Error("deploy-arweave: dist/ is missing index.html");
   }
   const manifest = {
     manifest: "arweave/paths",
     version: ARWEAVE_MANIFEST_VERSION,
     index: { path: "index.html" },
+    // Unknown paths (e.g. /listings deep links) resolve to the SPA instead of
+    // a gateway 404; useStrictHashLocation then rewrites them to /#/… .
+    fallback: { id: index.id },
     paths,
   };
-  return {
-    json: new TextEncoder().encode(JSON.stringify(manifest)),
-    preview: paths,
-  };
+  return new TextEncoder().encode(JSON.stringify(manifest));
 }
 
 async function main(): Promise<void> {
+  const flags = parseFlags(process.argv.slice(2));
+
   const privateKey = process.env.ARWEAVE_DEPLOY_PRIVATE_KEY;
   if (!privateKey || !/^0x[0-9a-fA-F]{64}$/.test(privateKey)) {
     throw new Error(
       "deploy-arweave: ARWEAVE_DEPLOY_PRIVATE_KEY must be a 0x-prefixed 32-byte hex string"
     );
   }
-  const chainId = Number(process.env.ARWEAVE_DEPLOY_CHAIN_ID ?? "11155111");
-  const paymentBase = PAYMENT_BASE_BY_CHAIN[chainId];
+  const chainId = Number(process.env.ARWEAVE_DEPLOY_CHAIN_ID ?? "1");
+  const paymentBase = process.env.ARWEAVE_DEPLOY_PAYMENT_URL ?? PAYMENT_BASE_BY_CHAIN[chainId];
   if (!paymentBase) {
     throw new Error(
       `deploy-arweave: chainId ${chainId} has no Turbo Payment Service URL configured`
@@ -213,6 +359,7 @@ async function main(): Promise<void> {
   }
   const distDir = process.env.ARWEAVE_DEPLOY_DIST ?? "./dist";
   const gateway = process.env.ARWEAVE_GATEWAY ?? "https://arweave.net";
+  const ethRpc = process.env.ARWEAVE_DEPLOY_ETH_RPC;
 
   // Sanity-check the dist dir exists.
   try {
@@ -227,6 +374,7 @@ async function main(): Promise<void> {
     privateKey,
     token: "ethereum",
     paymentServiceConfig: { url: paymentBase },
+    ...(ethRpc ? { gatewayUrl: ethRpc } : {}),
   });
 
   console.log(`Scanning ${distDir} …`);
@@ -239,41 +387,93 @@ async function main(): Promise<void> {
   const signed: SignedAsset[] = [];
   for (const a of assets) signed.push(await signAsset(a, signer));
 
-  let uploadedCount = 0;
-  let cachedCount = 0;
-  let totalWinc = 0n;
-  for (const a of signed) {
-    const result = await uploadIfMissing(a, turbo, gateway);
-    if (result.uploaded) {
-      uploadedCount++;
-      totalWinc += BigInt(result.winc);
-      console.log(`  + ${a.relPath}  (${a.signedBytes.length} bytes)  → ${a.id}`);
-    } else {
-      cachedCount++;
-      console.log(`  · ${a.relPath}  cached  → ${a.id}`);
-    }
+  // The manifest is derivable up front: its paths only reference the (already
+  // deterministic) asset ids, so the projected manifest id is exact even in
+  // --dry-run.
+  const signedManifest = await signAsset(
+    {
+      relPath: "__app_manifest__",
+      bytes: buildAppManifest(signed),
+      contentType: ARWEAVE_MANIFEST_CONTENT_TYPE,
+    },
+    signer
+  );
+
+  console.log(`Checking ${gateway} for already-uploaded items …`);
+  const freeGate = (await getFreeUploadLimitBytes()) - FREE_TIER_SAFETY_MARGIN_BYTES;
+  const checked: CheckedAsset[] = await Promise.all(
+    [...signed, signedManifest].map(async (a) => ({
+      ...a,
+      onGateway: await itemExists(gateway, a.id),
+      billable: a.signedBytes.length > freeGate,
+    }))
+  );
+  const missing = checked.filter((a) => !a.onGateway);
+  const billableMissing = missing.filter((a) => a.billable);
+
+  const quote = await quoteWinc(
+    turbo,
+    billableMissing.map((a) => a.signedBytes.length)
+  );
+  const balance = await getBalanceWinc(turbo);
+
+  console.log("");
+  for (const a of checked) {
+    const status = a.onGateway ? "cached  " : a.billable ? "billable" : "free    ";
+    console.log(`  ${status}  ${a.relPath}  (${a.signedBytes.length} bytes)  → ${a.id}`);
+  }
+  console.log("");
+  console.log(`  to upload: ${missing.length}/${checked.length} items`);
+  console.log(`  billable:  ${billableMissing.length} items ≈ ${quote.toString()} winc`);
+  if (quote > 0n) {
+    console.log(`             ≈ ${formatEth(await weiForWinc(turbo, quote))} ETH at current rate`);
+  }
+  console.log(`  balance:   ${balance.toString()} winc`);
+  console.log(`  projected appManifestId: ${signedManifest.id}`);
+  console.log(`  projected url:           ${gateway}/${signedManifest.id}`);
+
+  if (flags.dryRun) {
+    console.log("");
+    console.log("--dry-run: nothing uploaded, nothing spent.");
+    return;
   }
 
-  console.log("Building app manifest …");
-  const { json: manifestBytes } = buildAppManifest(signed);
-  const manifestAsset: DeployAsset = {
-    relPath: "__app_manifest__",
-    bytes: manifestBytes,
-    contentType: ARWEAVE_MANIFEST_CONTENT_TYPE,
-  };
-  const signedManifest = await signAsset(manifestAsset, signer);
-  const manifestResult = await uploadIfMissing(signedManifest, turbo, gateway);
-  if (manifestResult.uploaded) {
-    totalWinc += BigInt(manifestResult.winc);
+  if (quote > balance) {
+    const deficit = quote - balance;
+    if (!flags.topUp) {
+      const wei = await weiForWinc(turbo, (deficit * 120n) / 100n);
+      throw new Error(
+        `deploy-arweave: Turbo balance short by ${deficit.toString()} winc. ` +
+          `Fund the deploy address with ~${formatEth(wei)} ETH (plus gas for one L1 tx) ` +
+          `and re-run with --top-up, or buy credits for it out-of-band.`
+      );
+    }
+    const wei = await weiForWinc(turbo, (deficit * 120n) / 100n);
+    const ok = await confirmTopUp(
+      flags,
+      `Convert ~${formatEth(wei)} ETH from the deploy key into Turbo credits?`
+    );
+    if (!ok) throw new Error("deploy-arweave: top-up declined; aborting before any spend");
+    await topUpDeficit(turbo, deficit, quote);
+  }
+
+  let uploadedCount = 0;
+  let totalWinc = 0n;
+  for (const a of missing) {
+    totalWinc += await uploadAsset(a, turbo);
+    uploadedCount++;
+    console.log(`  + ${a.relPath}  (${a.signedBytes.length} bytes)  → ${a.id}`);
   }
 
   console.log("");
   console.log("=== Deploy summary ===");
-  console.log(`  uploaded:  ${uploadedCount} asset${uploadedCount === 1 ? "" : "s"}`);
-  console.log(`  cached:    ${cachedCount}`);
+  console.log(`  uploaded:  ${uploadedCount} item${uploadedCount === 1 ? "" : "s"}`);
+  console.log(`  cached:    ${checked.length - missing.length}`);
   console.log(`  winc:      ${totalWinc.toString()}`);
   console.log(`  appManifestId:  ${signedManifest.id}`);
   console.log(`  url:            ${gateway}/${signedManifest.id}`);
+  console.log("");
+  console.log(`  ENS Content Hash record for infodex.eth:  ar://${signedManifest.id}`);
 }
 
 main().catch((err) => {

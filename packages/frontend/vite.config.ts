@@ -213,14 +213,26 @@ export default defineConfig({
     sourcemap: false, // Turn off sourcemap for actual size measurement
     rollupOptions: {
       output: {
-        // Split the Zama relayer SDK and the Turbo bundler into their own
-        // dynamically-loaded chunks so the publish page is the only place
-        // that pays their weight (FHE = ~MB JS + two WASM blobs; Turbo =
-        // ~MB JS via the @dha-team/arbundles ANS-104 codec).
-        manualChunks: (id) => {
-          if (id.includes("@zama-fhe/relayer-sdk")) return "fhe-sdk";
-          if (id.includes("@ardrive/turbo-sdk") || id.includes("@dha-team/arbundles")) return "turbo-sdk";
-          return undefined;
+        // Lazy-loading fix: the previous function-form `manualChunks`
+        // (fhe-sdk / turbo-sdk by package id) forced the two SDK chunk
+        // boundaries but left their SHARED transitive deps (viem internals,
+        // @noble/*, ethers, the Buffer polyfill, and Vite's virtual
+        // preload-helper) unassigned — Rollup co-located those shared modules
+        // INTO the SDK chunks and back-linked the eager entry to them with
+        // STATIC import edges, so every page downloaded ~5 MB of publish-only
+        // SDK code. Rollup's default reachability-based chunking already keeps
+        // dynamically-imported subtrees lazy (and hoists deps shared by two
+        // lazy subtrees into their own lazy chunk), so manualChunks is removed
+        // rather than patched. `chunkFileNames` only restores stable,
+        // self-describing names for the SDK facade chunks — their facade
+        // basenames (`web`, `index`, `webIndex`) would otherwise collide with
+        // the entry (`index-*`) and each other.
+        chunkFileNames: (chunk) => {
+          const id = chunk.facadeModuleId ?? "";
+          if (id.includes("@zama-fhe/relayer-sdk")) return "assets/fhe-sdk-[hash].js";
+          if (id.includes("@ardrive/turbo-sdk")) return "assets/turbo-sdk-[hash].js";
+          if (id.includes("@dha-team/arbundles")) return "assets/arbundles-[hash].js";
+          return "assets/[name]-[hash].js";
         },
       },
       treeshake: {
