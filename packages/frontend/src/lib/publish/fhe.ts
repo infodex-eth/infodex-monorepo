@@ -18,8 +18,8 @@
 // Module shape — `getFhevmInstance` memoises one `FhevmInstance` per
 // `chainId` so the heavy `initSDK` + `createInstance` round-trip (WASM
 // load + multi-MB FHE public-key fetch) only runs once per session.
-// `encryptAesKey` is the only public path-of-use; it returns the on-chain
-// ABI-shaped `{handle, proof}` pair.
+// `encryptAesKey` (publish) and `publicDecrypt` (court finalize) are the
+// public paths-of-use; both dispatch to the FHE worker in production.
 //
 // Bundle handling — the relayer-sdk plus its transitive `ethers` and two
 // WASM blobs (`tfhe_bg.wasm`, `kms_lib_bg.wasm`) is multi-MB. M6 splits
@@ -185,6 +185,38 @@ export async function encryptAesKey(args: EncryptArgs): Promise<EncryptedAesKey>
     ? await callFheWorker<{ handles: Uint8Array[]; inputProof: Uint8Array }>("encrypt", args)
     : await runEncrypt(args);
   return { handle: prefix(raw.handles[0]), proof: prefix(raw.inputProof) };
+}
+
+export type PublicDecryptArgs = {
+  /** Ballot (or other publicly-decryptable) ciphertext handles. */
+  handles: `0x${string}`[];
+  network: FheNetwork;
+  chainId: number;
+};
+
+export type PublicDecryptResult = Awaited<ReturnType<FhevmInstance["publicDecrypt"]>>;
+
+/** The raw SDK public-decryption call. Runs inside the worker in production,
+ *  or directly on the caller under the test seam — mirrors `runEncrypt`. */
+export async function runPublicDecrypt({
+  handles,
+  network,
+  chainId,
+}: PublicDecryptArgs): Promise<PublicDecryptResult> {
+  const instance = await getFhevmInstance({ network, chainId });
+  return instance.publicDecrypt(handles);
+}
+
+/** KMS public decryption (court finalize). Worker-dispatched like every other
+ *  SDK op — the worker's own SDK chunk (`web-*.js`) is byte-stable across
+ *  deploys, so this path never fetches the main-thread `fhe-sdk` chunk, and
+ *  the threshold-decrypt verification never blocks the UI. Payload and result
+ *  are hex strings — structured-clone safe. */
+export async function publicDecrypt(args: PublicDecryptArgs): Promise<PublicDecryptResult> {
+  assertFheWritesEnabled(args.chainId);
+  return fheWorkerAvailable()
+    ? callFheWorker<PublicDecryptResult>("public-decrypt", args)
+    : runPublicDecrypt(args);
 }
 
 /** Eagerly initialise the FHE instance — download + compile the WASM and fetch

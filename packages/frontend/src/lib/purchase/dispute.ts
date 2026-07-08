@@ -942,6 +942,17 @@ export function friendlyDisputeError(err: unknown): string {
   if (/InsufficientFunds|insufficient funds/i.test(msg)) {
     return "Your wallet doesn't have enough ETH for the dispute stake + gas.";
   }
+  // A failed lazy-chunk fetch (gateway hiccup / fresh-deploy propagation lag)
+  // surfaces as a dynamic-import TypeError naming the SDK chunk (Chrome /
+  // WebKit / Firefox wordings below). Nothing is on-chain at that point —
+  // retrying simply re-fetches the module.
+  if (
+    /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module/i.test(
+      msg
+    )
+  ) {
+    return "Couldn't load the encryption module from the permaweb — a gateway hiccup. Retry in a moment.";
+  }
   // The party-driven finalize (`finalizeRuling`) reveals the verdict through
   // Zama's decryption relayer (`publicDecrypt`). A relayer outage is transient
   // and finalizing is permissionless, so surface both — the fix is simply to

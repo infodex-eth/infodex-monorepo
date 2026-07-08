@@ -17,8 +17,9 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { Link } from "wouter-preact";
 import { formatEther, hexToString } from "viem";
 
-import { featuresFor } from "@/lib/chain-config";
+import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
 import { BusyButton, Card } from "@/components/ui";
+import { warmFheInstance } from "@/lib/publish";
 import {
   ESCROW_STATUS,
   escrowSelfRating,
@@ -91,6 +92,16 @@ export function PurchasedListingsSection() {
   // Escrows whose window already crossed `now` and have triggered their one-shot
   // refetch — keyed by escrowId so a closed window never refetches twice.
   const triggered = useRef<Set<string>>(new Set());
+
+  // Warm the FHE worker on mount so the buyer-side court actions (finalize's
+  // `publicDecrypt`, receive's `userDecrypt`) don't pay the cold WASM +
+  // public-key fetch inside the click. Chain-gated; fire-and-forget. Mirrors
+  // `my-listings-section.tsx`'s warm for the seller surface.
+  useEffect(() => {
+    if (!features.fheWritesEnabled) return;
+    const network = rpcUrlsFor(chain.id)[0];
+    if (network) void warmFheInstance({ network, chainId: chain.id }).catch(() => {});
+  }, [chain.id, features.fheWritesEnabled]);
 
   useEffect(() => {
     // CopyPurchased logs only exist where buying is enabled (Sepolia). Skip the

@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicClient, WalletClient } from "viem";
 
-// Mock the FHE instance so `publicDecrypt` returns a canned tally without loading
-// the multi-MB relayer SDK. Spread the real module so `assertFheWritesEnabled`
-// (the Sepolia gate the helper calls first) stays intact. `vi.hoisted` lets the
-// hoisted `vi.mock` factory reference the mocks the test also asserts on.
-const { getFhevmInstanceMock, publicDecryptMock } = vi.hoisted(() => {
-  const publicDecryptMock = vi.fn();
-  const getFhevmInstanceMock = vi.fn(async () => ({ publicDecrypt: publicDecryptMock }));
-  return { getFhevmInstanceMock, publicDecryptMock };
+// Mock the worker-dispatched `publicDecrypt` wrapper so finalize gets a canned
+// tally without spawning the FHE worker (happy-dom's Worker is non-functional)
+// or loading the multi-MB relayer SDK. Spread the real module so
+// `assertFheWritesEnabled` (the Sepolia gate the helper calls first) stays
+// intact. `vi.hoisted` lets the hoisted `vi.mock` factory reference the mock
+// the test also asserts on.
+const { publicDecryptMock } = vi.hoisted(() => {
+  return { publicDecryptMock: vi.fn() };
 });
 vi.mock("@/lib/publish/fhe", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/publish/fhe")>();
-  return { ...actual, getFhevmInstance: getFhevmInstanceMock };
+  return { ...actual, publicDecrypt: publicDecryptMock };
 });
 
 import { finalizeCourtRound } from "./finalize";
@@ -76,7 +76,6 @@ const argsOf = (writeContract: ReturnType<typeof vi.fn>, i: number) =>
 
 describe("finalizeCourtRound — party-driven court finalize (M2 port)", () => {
   beforeEach(() => {
-    getFhevmInstanceMock.mockClear();
     publicDecryptMock.mockReset();
     publicDecryptMock.mockResolvedValue({ abiEncodedClearValues: CLEAR, decryptionProof: PROOF });
   });
@@ -88,8 +87,13 @@ describe("finalizeCourtRound — party-driven court finalize (M2 port)", () => {
 
     expect(fnNames(writeContract)).toEqual(["requestFinalize", "finalize"]);
     expect(argsOf(writeContract, 0)).toEqual([7n]); // requestFinalize(disputeId)
-    // publicDecrypt receives the three ballot handles in {admin, ai1, ai2} order.
-    expect(publicDecryptMock).toHaveBeenCalledWith([H_ADMIN, H_AI1, H_AI2]);
+    // publicDecrypt receives the three ballot handles in {admin, ai1, ai2} order,
+    // plus the worker-safe RPC string + chainId the wrapper dispatches with.
+    expect(publicDecryptMock).toHaveBeenCalledWith({
+      handles: [H_ADMIN, H_AI1, H_AI2],
+      network: expect.any(String),
+      chainId: SEPOLIA,
+    });
     // finalize forwards the decrypted cleartexts + proof.
     expect(argsOf(writeContract, 1)).toEqual([7n, CLEAR, PROOF]);
   });
@@ -106,7 +110,9 @@ describe("finalizeCourtRound — party-driven court finalize (M2 port)", () => {
     const res = await finalizeCourtRound({ disputeId: 7n, round: 0, allVoted: false }, deps);
 
     expect(fnNames(writeContract)).toEqual(["requestFinalize", "finalize"]);
-    expect(publicDecryptMock).toHaveBeenCalledWith([H_ADMIN, H_AI1, H_AI2]);
+    expect(publicDecryptMock).toHaveBeenCalledWith(
+      expect.objectContaining({ handles: [H_ADMIN, H_AI1, H_AI2] })
+    );
     expect(argsOf(writeContract, 1)).toEqual([7n, CLEAR, PROOF]);
     expect(res.round).toBe(0);
   });
@@ -118,7 +124,9 @@ describe("finalizeCourtRound — party-driven court finalize (M2 port)", () => {
 
     expect(fnNames(writeContract)).toEqual(["finalize"]);
     expect(argsOf(writeContract, 0)).toEqual([9n, CLEAR, PROOF]);
-    expect(publicDecryptMock).toHaveBeenCalledWith([H_ADMIN, H_AI1, H_AI2]);
+    expect(publicDecryptMock).toHaveBeenCalledWith(
+      expect.objectContaining({ handles: [H_ADMIN, H_AI1, H_AI2] })
+    );
   });
 
   it("reads each juror's ballot for the given round (ballotOf args)", async () => {

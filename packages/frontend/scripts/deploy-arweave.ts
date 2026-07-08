@@ -178,9 +178,27 @@ async function walk(root: string): Promise<DeployAsset[]> {
   return out;
 }
 
+// Escape hatch for data items WEDGED in arweave.net's indexing pipeline: the
+// bundle L1 tx confirms on-chain and Turbo reports FINALIZED, but the item
+// never becomes resolvable (GraphQL empty, /raw 404, eth.limo 500) while
+// sibling items index within minutes (seen 2026-07-08 with the entry below).
+// Re-uploading identical bytes is a no-op — same (key, data, tags) → same
+// data-item id → Turbo dedupes to the stuck item. Adding a Deploy-Salt tag
+// changes the id (fresh upload, fresh bundle, fresh indexing) while the
+// payload, Content-Type, and manifest path stay identical. Keyed by exact
+// relPath, so entries self-expire when the file's content-hash name rotates;
+// prune dead entries whenever convenient.
+const DEPLOY_SALTS: Record<string, string> = {
+  "assets/provider-jsonrpc-BiQnAolg.js": "2026-07-08",
+};
+
 async function signAsset(asset: DeployAsset, signer: EthereumSigner): Promise<SignedAsset> {
+  const salt = DEPLOY_SALTS[asset.relPath];
   const item = createData(asset.bytes, signer, {
-    tags: [{ name: "Content-Type", value: asset.contentType }],
+    tags: [
+      { name: "Content-Type", value: asset.contentType },
+      ...(salt ? [{ name: "Deploy-Salt", value: salt }] : []),
+    ],
   });
   await item.sign(signer);
   return {
@@ -210,6 +228,55 @@ async function itemExists(gateway: string, id: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// Post-upload propagation gate. eth.limo resolves through arweave.net, which
+// indexes Turbo bundles minutes-to-hours after upload — updating the ENS
+// contenthash before every item is indexed serves a manifest whose
+// sub-resources 500 through limo (2026-07-08: one straggler chunk broke the
+// FHE SDK's dynamic-import graph on the live site while everything else
+// worked). `/raw/<id>` is served directly (no per-id sandbox redirect), so a
+// HEAD 200 there is a clean "indexed" signal. Non-fatal by design: on timeout
+// the stragglers are printed and the ENS decision stays with the operator.
+const INDEXING_POLL_MS = 15_000;
+const INDEXING_WAIT_CAP_MS = 15 * 60_000;
+
+async function rawIndexed(gateway: string, id: string): Promise<boolean> {
+  try {
+    const resp = await fetch(`${gateway}/raw/${id}`, { method: "HEAD", redirect: "follow" });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForIndexing(
+  gateway: string,
+  items: ReadonlyArray<{ relPath: string; id: string }>
+): Promise<void> {
+  console.log("");
+  console.log(`Waiting for ${gateway} to index all ${items.length} manifest items …`);
+  const deadline = Date.now() + INDEXING_WAIT_CAP_MS;
+  let pending = [...items];
+  for (;;) {
+    const indexed = await Promise.all(pending.map((it) => rawIndexed(gateway, it.id)));
+    pending = pending.filter((_, i) => !indexed[i]);
+    if (pending.length === 0) {
+      console.log("  all items indexed — safe to update the ENS Content Hash.");
+      return;
+    }
+    if (Date.now() >= deadline) break;
+    console.log(
+      `  still propagating: ${pending.length} item${pending.length === 1 ? "" : "s"} … ` +
+        `(rechecking in ${INDEXING_POLL_MS / 1000}s)`
+    );
+    await sleep(INDEXING_POLL_MS);
+  }
+  console.log(`  ⚠ not yet indexed after ${INDEXING_WAIT_CAP_MS / 60_000} min:`);
+  for (const it of pending) console.log(`    - ${it.relPath}  → ${gateway}/raw/${it.id}`);
+  console.log(
+    "  Wait until these return 200 before updating ENS — eth.limo will 500 on them until then."
+  );
 }
 
 async function getFreeUploadLimitBytes(): Promise<number> {
@@ -474,6 +541,11 @@ async function main(): Promise<void> {
   console.log(`  url:            ${gateway}/${signedManifest.id}`);
   console.log("");
   console.log(`  ENS Content Hash record for infodex.eth:  ar://${signedManifest.id}`);
+
+  await waitForIndexing(
+    gateway,
+    checked.map(({ relPath, id }) => ({ relPath, id }))
+  );
 }
 
 main().catch((err) => {

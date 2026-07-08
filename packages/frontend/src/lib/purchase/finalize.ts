@@ -13,8 +13,8 @@
 // Three port adaptations vs. the e2e source:
 //   (a) threads `PurchaseWriteDeps` (walletClient/publicClient) for the e2e
 //       `pc`/`sender`;
-//   (b) swaps the `/node` relayer SDK for the memoized browser `getFhevmInstance`
-//       (`publish/fhe.ts`, `/web`, already `publicDecrypt`-capable);
+//   (b) swaps the `/node` relayer SDK for the worker-dispatched `publicDecrypt`
+//       (`publish/fhe.ts`, `/web` — runs in the FHE Web Worker in production);
 //   (c) drops the e2e `waitForChainTimestamp` block-wait — `disputeId` / `round`
 //       / the all-voted signal arrive from the already-read `CourtState`
 //       (`votedThisRound === 3` ⇒ the in-`castVote` trigger already marked the
@@ -29,7 +29,7 @@ import type { Address, Hex } from "viem";
 
 import { JurorCourt } from "@/contracts";
 import { rpcUrlsFor } from "@/lib/chain-config";
-import { assertFheWritesEnabled, getFhevmInstance } from "@/lib/publish/fhe";
+import { assertFheWritesEnabled, publicDecrypt } from "@/lib/publish/fhe";
 
 import type { PurchaseWriteDeps } from "./buy";
 import { FINALIZE_RULING_GAS_FALLBACK, preflightWrite } from "./preflight-write";
@@ -115,13 +115,15 @@ export async function finalizeCourtRound(
     )
   )) as Hex[];
 
-  // (b) Memoized browser `/web` instance (not the e2e `/node` SDK). `publicDecrypt`
-  // returns the KMS-signed cleartext tally + proof — no wallet signature.
-  const instance = await getFhevmInstance({
+  // (b) Worker-dispatched KMS public decryption (not the e2e `/node` SDK) —
+  // returns the KMS-signed cleartext tally + proof, no wallet signature. Runs
+  // in the FHE Web Worker like every other SDK op, so it reuses the worker's
+  // deploy-stable SDK chunk and never blocks the main thread.
+  const { abiEncodedClearValues, decryptionProof } = await publicDecrypt({
+    handles,
     network: rpcUrlsFor(deps.chainId)[0],
     chainId: deps.chainId,
   });
-  const { abiEncodedClearValues, decryptionProof } = await instance.publicDecrypt(handles);
 
   const finalizeHash = await preflightWrite(
     {

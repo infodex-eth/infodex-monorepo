@@ -10,7 +10,12 @@
 // Behaviour is identical across the two because we deliberately do NOT
 // enable cross-origin isolation — what you test in dev is what ships.
 
-export type FheWorkerRequestType = "encrypt" | "decrypt-prepare" | "decrypt-finish" | "warmup";
+export type FheWorkerRequestType =
+  | "encrypt"
+  | "decrypt-prepare"
+  | "decrypt-finish"
+  | "public-decrypt"
+  | "warmup";
 
 interface PendingEntry {
   resolve: (value: unknown) => void;
