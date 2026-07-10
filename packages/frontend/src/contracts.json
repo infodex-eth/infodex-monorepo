@@ -3,7 +3,7 @@
   "chainId": "11155111",
   "contracts": {
     "BurnerProxy": {
-      "address": "0x42f893DE6f0561E7Ca233C680a9b18CcCb0d6dd4",
+      "address": "0xB34f3cD594344FF449f940127AF9332e9dBeC9d6",
       "abi": [
         {
           "inputs": [
@@ -71,7 +71,7 @@
       ]
     },
     "BurnerProxyFactory": {
-      "address": "0xF837194B1D9E3fd753340af147bF7A17ca633CE4",
+      "address": "0x35881dC15231aeCC5cC7Cd9Cd287DDB802d54BdF",
       "abi": [
         {
           "inputs": [],
@@ -138,7 +138,7 @@
       ]
     },
     "BurnerRegistry": {
-      "address": "0x529Bd53F5E4814d4Cb993C48591ac3cFc3756097",
+      "address": "0xf552ADa6527eEd5dCf08e51e3b7643B202AA4380",
       "abi": [
         {
           "inputs": [],
@@ -393,7 +393,7 @@
       ]
     },
     "DoublyLinkedListingsLib": {
-      "address": "0xB4c038F7Fe672597058c093f1B80254E8C8667b5",
+      "address": "0xCA0Ea5986814240c29AC57d6c9C8bAF7E459E446",
       "abi": [
         {
           "inputs": [],
@@ -423,7 +423,7 @@
       ]
     },
     "EscrowLib": {
-      "address": "0x8E6E957e22494162BCcF461A17B86c2f56f1DfF1",
+      "address": "0x666b32F3a3401465164ff25eE160ABf6741571A2",
       "abi": [
         {
           "inputs": [],
@@ -586,7 +586,7 @@
       ]
     },
     "FHEListingsGate": {
-      "address": "0xe36b2a8204b3330fE88137914291F37D7e8a4f45",
+      "address": "0x568b9e38575b9190C5DA35Aa9B8c6ca4F8AB7A5c",
       "abi": [
         {
           "inputs": [
@@ -2657,7 +2657,7 @@
       ]
     },
     "JurorCourt": {
-      "address": "0x0AB959704F3e9B9286d209a2153eEBA7b16Ba8AD",
+      "address": "0xdAA4aCA492C69d00FC75EDd13c16B2b6e3959326",
       "abi": [
         {
           "inputs": [
@@ -3620,7 +3620,7 @@
       ]
     },
     "SettlementLib": {
-      "address": "0x1050210D2cB8D8b00fbE6ADE0FE436F1c622169a",
+      "address": "0x7c4a696742899C6e12fff818bdb15dA3A90596D2",
       "abi": [
         {
           "inputs": [
