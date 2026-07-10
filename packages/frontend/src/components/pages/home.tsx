@@ -34,7 +34,9 @@ export default function HomePage() {
     <div class="flex flex-col gap-8">
       <section>
         <h1 class="pb-2">Buy and sell information, anon.</h1>
-        <p class="text-lg font-medium text-base-content/70">Permissionless. Arbitrated. On-chain.</p>
+        <p class="text-lg font-medium text-base-content/70">
+          Permissionless. Arbitrated. On-chain.
+        </p>
         <p class="max-w-2xl">
           infodex is a decentralized encrypted marketplace for digital goods. Every listing is
           encrypted end-to-end, every purchase settles through on-chain escrow, and an on-chain
@@ -74,8 +76,8 @@ export default function HomePage() {
           <Card class="p-4 flex flex-col gap-1.5">
             <h5>Disputes</h5>
             <small>
-              Within the challenge window a buyer can raise a dispute. An on-chain court rules on
-              it, and staked collateral backs the outcome.
+              Within the challenge window a buyer can raise a dispute. An FHE-encrypted on-chain
+              court rules on it, and staked collateral backs the outcome.
             </small>
           </Card>
           <Card class="p-4 flex flex-col gap-1.5">
