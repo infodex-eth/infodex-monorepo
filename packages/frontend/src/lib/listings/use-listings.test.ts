@@ -136,6 +136,19 @@ describe("fetchListingsPage — cursor walk", () => {
   });
 });
 
+describe("fetchListingsPage — error propagation (RPC resilience)", () => {
+  it("propagates read failures to the caller — never a fake-empty page", async () => {
+    // The 2026-07-08 incident: an RPC failure swallowed into an empty result
+    // renders as "No listings yet". The page helper must THROW so the hook's
+    // retry/error surface (use-listings.hook.test.ts) can do its job.
+    const readContract = vi.fn(async () => {
+      throw new Error('The contract function "getListings" returned no data ("0x")');
+    });
+    const client = { readContract } as unknown as Pick<PublicClient, "readContract">;
+    await expect(fetchListingsPage(client, 0n, 20)).rejects.toThrow(/returned no data/);
+  });
+});
+
 describe("PAGE_SIZE", () => {
   it("stays within the contract MAX_LISTINGS_IN_FETCH cap (20)", () => {
     expect(PAGE_SIZE).toBeGreaterThan(0);

@@ -24,6 +24,19 @@ const WalletContext = createContext<{
   initializing: boolean;
   address: Address | null;
   wallet: WalletClient | null;
+  /** The raw EIP-1193 provider backing the connection (null when
+   *  disconnected). Exposed so the read path (`viem-provider.tsx`) can route
+   *  reads through the wallet's own RPC — independent quota, trustworthy
+   *  state (the public free-tier endpoints intermittently serve empty state;
+   *  see `src/lib/rpc-health.ts`). */
+  provider: Eip1193Provider | null;
+  /** The chain the wallet is ACTUALLY on (from `eth_chainId` +
+   *  `chainChanged`), which can differ from the app's selected chain — users
+   *  switch chains inside the wallet after connecting. Consumers must only
+   *  read through `provider` when this matches the app chain, else
+   *  wrong-chain data comes back looking legitimate. Null when disconnected
+   *  or not yet resolved. */
+  walletChainId: number | null;
   isConnected: boolean;
   isConnecting: boolean;
   connect: (detail?: EIP6963ProviderDetail) => Promise<void>;
@@ -32,6 +45,13 @@ const WalletContext = createContext<{
   switchAccount: () => Promise<void>;
   disconnect: () => void;
 } | null>(null);
+
+/** `eth_chainId` / `chainChanged` deliver the chain as a hex string. */
+function parseChainIdHex(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const parsed = Number.parseInt(value, 16);
+  return Number.isNaN(parsed) ? null : parsed;
+}
 
 export function WalletProvider({
   children,
@@ -50,6 +70,11 @@ export function WalletProvider({
   // derived from it (see the derive effect below) so account/chain switches and
   // auto-reconnect always re-bind to the SAME wallet the user selected.
   const [provider, setProvider] = useState<Eip1193Provider | null>(null);
+  // The wallet's ACTUAL chain — resolved from `eth_chainId` when a provider is
+  // set and kept fresh by the `chainChanged` listener below. Distinct from the
+  // dApp's selected chain (chain-provider): the read path only routes through
+  // the wallet while the two agree.
+  const [walletChainId, setWalletChainId] = useState<number | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   // In-app notice shown when a connect attempt finds no injected wallet —
   // replaces a blocking window.alert so the message renders inside the app shell
@@ -110,6 +135,27 @@ export function WalletProvider({
     }
     setWallet(createWalletClient({ chain, transport: custom(provider) }));
   }, [provider, chain]);
+
+  // Resolve the wallet's actual chain whenever a provider is (re)set — connect
+  // and auto-reconnect both land here. `chainChanged` keeps it fresh afterwards
+  // (its handler uses the event's own chainId argument, no re-request).
+  useEffect(() => {
+    if (!provider) {
+      setWalletChainId(null);
+      return;
+    }
+    let cancelled = false;
+    Promise.resolve(provider.request({ method: "eth_chainId" }))
+      .then((hex) => {
+        if (!cancelled) setWalletChainId(parseChainIdHex(hex));
+      })
+      .catch(() => {
+        if (!cancelled) setWalletChainId(null); // unknown chain → wallet reads stay off
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [provider]);
 
   // Keep a ref to the live address so the provider-event listeners can read the
   // current value WITHOUT re-subscribing on every account change. The old effect
@@ -195,13 +241,16 @@ export function WalletProvider({
       applyAccount(list[0] ?? null);
     };
 
-    const handleChainChanged = () => {
-      // The provider has switched chains under us. The chain-config selector is
-      // the source of truth for the dApp's chain context; burner caches are
-      // keyed by chainId so a real chain mismatch surfaces via the existing
-      // `{wallet, chainId}` key change. We still clear here as a
-      // belt-and-suspenders measure for the case where the user accepts a
+    const handleChainChanged = (nextChainId: unknown) => {
+      // The provider has switched chains under us. Track the new chain (the
+      // event delivers it as a hex string — no need to re-request) so the read
+      // path can drop/resume the wallet transport immediately. The chain-config
+      // selector remains the source of truth for the dApp's chain context;
+      // burner caches are keyed by chainId so a real chain mismatch surfaces
+      // via the existing `{wallet, chainId}` key change. We still clear here as
+      // a belt-and-suspenders measure for the case where the user accepts a
       // wallet-side switch before the chain selector catches up.
+      setWalletChainId(parseChainIdHex(nextChainId));
       clearBurnerCaches();
     };
 
@@ -379,13 +428,15 @@ export function WalletProvider({
       initializing,
       address,
       wallet,
+      provider,
+      walletChainId,
       isConnected: !!address,
       isConnecting,
       connect,
       switchAccount,
       disconnect,
     }),
-    [address, wallet, isConnecting, initializing, chain]
+    [address, wallet, provider, walletChainId, isConnecting, initializing, chain]
   );
 
   return (

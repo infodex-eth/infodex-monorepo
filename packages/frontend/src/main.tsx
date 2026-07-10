@@ -16,11 +16,15 @@ if (container) {
   render(
     <OnlineStatusProvider>
       <ChainProvider>
-        <ViemProvider>
-          <WalletProvider>
+        {/* WalletProvider sits ABOVE ViemProvider: the public (read) client
+            routes reads through the connected wallet's own RPC first (see
+            src/lib/rpc-health.ts), so ViemProvider consumes useWallet().
+            WalletProvider itself never reads through useViem. */}
+        <WalletProvider>
+          <ViemProvider>
             <App />
-          </WalletProvider>
-        </ViemProvider>
+          </ViemProvider>
+        </WalletProvider>
       </ChainProvider>
     </OnlineStatusProvider>,
     container

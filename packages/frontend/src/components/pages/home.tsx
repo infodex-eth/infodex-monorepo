@@ -1,5 +1,6 @@
 import { Link } from "wouter-preact";
 import { Card, EmptyState } from "@/components/ui";
+import ListingsFeedError from "@/components/listings-feed-error";
 import ListingsGroup, { ListingsGroupSkeleton } from "@/components/listings-group";
 import { useListings, type GetListingsReturn } from "@/lib/listings/use-listings";
 
@@ -10,8 +11,16 @@ import { useListings, type GetListingsReturn } from "@/lib/listings/use-listings
 const PREVIEW_COUNT = 4;
 
 export default function HomePage() {
-  const { listings, trustValuesBps, reservedStakeWei, publisherLockedStakeWei, ratings, loading } =
-    useListings();
+  const {
+    listings,
+    trustValuesBps,
+    reservedStakeWei,
+    publisherLockedStakeWei,
+    ratings,
+    loading,
+    error,
+    retry,
+  } = useListings();
 
   // Slice the `[objs, idxs]` tuple to a preview subset; the aggregate Maps stay
   // full (keyed by `listingIdx`, so extra entries are harmless lookups).
@@ -97,6 +106,13 @@ export default function HomePage() {
           />
         ) : loading ? (
           <ListingsGroupSkeleton count={PREVIEW_COUNT} />
+        ) : error ? (
+          // Zero rows because the READ failed, not because none exist — the
+          // home page never paginates, so without this card a failed load had
+          // NO recovery path and masqueraded as "No listings yet" (the
+          // 2026-07-08 incident's face). Genuine empty success (e.g.
+          // localhost) still renders the plain empty state below.
+          <ListingsFeedError onRetry={retry} />
         ) : (
           <Card class="p-4">
             <EmptyState

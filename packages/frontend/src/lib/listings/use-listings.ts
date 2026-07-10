@@ -37,6 +37,10 @@ export const UNSOLD_SENTINEL_NODE = 0n;
 /** Listings fetched per page. Must stay ≤ the contract `MAX_LISTINGS_IN_FETCH`
  *  (20) cap or `getListings` reverts `CantFetchMoreListingsThan`. */
 export const PAGE_SIZE = 20;
+/** Delay before the ONE automatic retry of a failed page read — long enough
+ *  for a transient rate-limit / failover hiccup to clear, short enough that
+ *  the user just sees a slightly longer skeleton. */
+export const AUTO_RETRY_DELAY_MS = 2_000;
 
 /** One page of the sentinel-rooted `getListings` walk plus its resume state. */
 export interface ListingsPageResult {
@@ -127,10 +131,20 @@ export interface ListingsFeed {
  *  They live here, NOT on `ListingsFeed`, because `usePublisherListings` extends
  *  `ListingsFeed` differently (index-seeded, no cursor). */
 export interface PaginatedListingsFeed extends ListingsFeed {
-  /** True while a page fetch (initial load or `loadMore`) is in flight. */
+  /** True while a page fetch (initial load or `loadMore`) is in flight —
+   *  including the short automatic-retry window after a first failure. */
   loading: boolean;
   /** True until a short page proves the walk reached the end sentinel. */
   hasMore: boolean;
+  /** Terminal page-read failure: set only after the ONE automatic retry also
+   *  failed (RPC-resilience track — a swallowed failure used to render as a
+   *  fake-empty "No listings yet"). Cleared by the next successful page,
+   *  `retry()`, or a feed reset. The cursor does NOT advance on failure, so
+   *  retrying resumes exactly where the walk stopped. */
+  error: unknown;
+  /** Clear `error` and re-attempt the failed page from the un-advanced
+   *  cursor (fresh auto-retry budget). */
+  retry: () => void;
   /** Fetch + append the next page. No-op while a fetch is in flight or once
    *  `hasMore` is false. */
   loadMore: () => void;
@@ -170,6 +184,10 @@ export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): Pagina
   const [ratings, setRatings] = useState<ReadonlyMap<bigint, ListingRating>>(new Map());
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
+  // Terminal page-read failure — only set after the automatic retry below also
+  // failed. The RPC-resilience fix: a failed read used to be console-only, so
+  // the UI rendered the empty grid as a fake "No listings yet".
+  const [error, setError] = useState<unknown>(null);
   // The walked sentinel's on-chain count for "showing X of Y" (M24.7). `null`
   // until read (and on any failure — see `fetchSentinelLength`).
   const [total, setTotal] = useState<number | null>(null);
@@ -183,36 +201,72 @@ export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): Pagina
   const cursorRef = useRef<bigint | null>(sentinelNode);
   const inFlightRef = useRef(false);
   const genRef = useRef(0);
+  // Pending auto-retry timer (attempt 0 failed, attempt 1 scheduled). Cleared
+  // on reset so a chain switch can't resurrect a stale retry.
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const loadMore = useCallback(async () => {
-    if (inFlightRef.current) return;
-    const cursor = cursorRef.current;
-    if (cursor === null) return; // walk already reached the end sentinel
-    const gen = genRef.current;
-    inFlightRef.current = true;
-    setLoading(true);
-    try {
-      const page = await fetchListingsPage(client, cursor, PAGE_SIZE);
-      if (gen !== genRef.current) return; // superseded by a reset — drop the page
-      cursorRef.current = page.nextCursor;
-      setHasMore(page.nextCursor !== null);
-      if (page.idxs.length > 0) {
-        // Merge appended pages INTO `listings` state (not a side array) so the
-        // multicall effect below re-fires and resolves badges for every new row.
-        setListings((prev) => [
-          [...prev[0], ...page.objs],
-          [...prev[1], ...page.idxs],
-        ] as GetListingsReturn);
-      }
-    } catch (err) {
-      console.error("Error reading listings page:", err);
-    } finally {
-      if (gen === genRef.current) {
+  const runLoad = useCallback(
+    async (attempt: number) => {
+      if (inFlightRef.current) return;
+      const cursor = cursorRef.current;
+      if (cursor === null) return; // walk already reached the end sentinel
+      const gen = genRef.current;
+      inFlightRef.current = true;
+      setLoading(true);
+      try {
+        const page = await fetchListingsPage(client, cursor, PAGE_SIZE);
+        if (gen !== genRef.current) return; // superseded by a reset — drop the page
+        cursorRef.current = page.nextCursor;
+        setError(null);
+        setHasMore(page.nextCursor !== null);
+        if (page.idxs.length > 0) {
+          // Merge appended pages INTO `listings` state (not a side array) so the
+          // multicall effect below re-fires and resolves badges for every new row.
+          setListings((prev) => [
+            [...prev[0], ...page.objs],
+            [...prev[1], ...page.idxs],
+          ] as GetListingsReturn);
+        }
         inFlightRef.current = false;
         setLoading(false);
+      } catch (err) {
+        console.error("Error reading listings page:", err);
+        if (gen !== genRef.current) return; // reset owns the flags now
+        inFlightRef.current = false;
+        if (attempt === 0) {
+          // One short automatic retry before surfacing — transient RPC blips
+          // (rate limits, a mid-failover hiccup) recover without the user ever
+          // seeing an error. `loading` stays true so the skeleton/spinner rides
+          // through the retry window instead of flashing an error card.
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (gen === genRef.current) void runLoadRef.current(1);
+          }, AUTO_RETRY_DELAY_MS);
+          return;
+        }
+        setError(err);
+        setLoading(false);
       }
-    }
-  }, [client]);
+    },
+    [client]
+  );
+  // Self-reference seam for the retry timer: a useCallback can't close over
+  // itself, and Preact renders synchronously, so a render-time ref assign is
+  // race-free.
+  const runLoadRef = useRef(runLoad);
+  runLoadRef.current = runLoad;
+
+  const loadMore = useCallback(() => {
+    void runLoad(0);
+  }, [runLoad]);
+
+  // Clear the surfaced error and re-attempt from the un-advanced cursor with a
+  // fresh auto-retry budget. (While `error` is set nothing is in flight and no
+  // retry timer is pending — the timer only lives in the pre-error window.)
+  const retry = useCallback(() => {
+    setError(null);
+    void runLoad(0);
+  }, [runLoad]);
 
   // Reset + load the first page on mount and whenever the client (chain) or
   // starting sentinel changes. Bumping `gen` invalidates any page in flight.
@@ -221,12 +275,21 @@ export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): Pagina
     const gen = genRef.current;
     cursorRef.current = sentinelNode;
     inFlightRef.current = false;
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setListings([[], []]);
     setHasMore(true);
+    setError(null);
     loadMore();
     return () => {
       // Invalidate an in-flight page on unmount / before the next reset so it
-      // can't setState late.
+      // can't setState late; drop any pending auto-retry with it.
+      if (retryTimerRef.current !== null) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       if (genRef.current === gen) genRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -336,6 +399,8 @@ export function useListings(sentinelNode: bigint = UNSOLD_SENTINEL_NODE): Pagina
     ratings,
     loading,
     hasMore,
+    error,
+    retry,
     loadMore,
     total,
   };

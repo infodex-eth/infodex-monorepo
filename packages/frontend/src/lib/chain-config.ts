@@ -8,6 +8,8 @@
 
 import { mainnet, sepolia, localhost } from "viem/chains";
 
+import { BurnerProxyFactory, BurnerRegistry, FHEListingsGate, JurorCourt } from "@/contracts";
+
 export type SupportedChainId =
   | typeof mainnet.id
   | typeof sepolia.id
@@ -44,16 +46,23 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
     turboPaymentBaseUrl: "https://payment.ardrive.io",
     fheWritesEnabled: false,
     label: "Ethereum (Mainnet)",
-    // Multiple browser-CORS-friendly public nodes so the viem fallback() in
-    // useViem (and every other rpcUrlsFor consumer) can fail over when node 0
-    // is down — no single-RPC pin on the money path. publicnode demoted to
-    // last-resort (M28): its Sepolia twin hard-403s browsers at slot 0, so
-    // both lists park it at the end (the block looks IP/WAF-scoped and can
-    // recover — kept as fallback, not dropped).
+    // Multiple browser-CORS-friendly public nodes, ordered by trust — the
+    // resilient transport (src/lib/rpc-health.ts) health-orders this list at
+    // request time and fails over past endpoints that error OR lie (HTTP 200
+    // with `"result":"0x"` for known-deployed contracts), so no single-RPC pin
+    // on the money path. Curl-vetted 2026-07-08 (eth_chainId + eth_getCode of
+    // the Chainlink feed ×3 + latestRoundData eth_call + CORS preflight with
+    // the production origin): tenderly + onfinality clean; rpc.ankr.com
+    // REMOVED (keyless access decommissioned — hard "Unauthorized … API key"
+    // error on every call); llamarpc was hard-down (Cloudflare 521) at vet
+    // time, demoted from slot 0 to guarded tail capacity; publicnode stays
+    // last (its Sepolia twin hard-403s some browsers — the block looks
+    // IP/WAF-scoped and can recover, so kept as final fallback, not dropped).
     rpcUrls: [
-      "https://eth.llamarpc.com",
+      "https://mainnet.gateway.tenderly.co",
+      "https://eth.api.onfinality.io/public",
       "https://eth.drpc.org",
-      "https://rpc.ankr.com/eth",
+      "https://eth.llamarpc.com",
       "https://ethereum-rpc.publicnode.com",
     ],
   },
@@ -82,16 +91,26 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
       // popup take 10–20s to open. A keyed endpoint here cuts that to ~1–2s; the
       // public defaults below stay as fallback. See .env.example.
       ...(import.meta.env.VITE_SEPOLIA_RPC_URL ? [import.meta.env.VITE_SEPOLIA_RPC_URL] : []),
-      // All browser-CORS-friendly, tried in order via viem fallback() so a down
-      // node 0 fails over instead of breaking the money path. (Dropped
-      // rpc.sepolia.org — CORS-blocked in browsers; sepolia.drpc.org replaces
-      // it, already trusted in the e2e fallback list.) publicnode demoted to
-      // last-resort (M28): it hard-403s browsers, so at slot 0 every read paid
-      // a wasted round-trip + a red console line per fetch before fallback()
-      // recovered on drpc. The block looks IP/WAF-scoped (curl from a VM gets
-      // 200) and can recover — kept as the final fallback, not dropped.
+      // All browser-CORS-friendly, ordered by trust — the resilient transport
+      // (src/lib/rpc-health.ts) health-orders this list at request time and
+      // fails over past endpoints that error OR lie. Lying is the 2026-07-08
+      // incident class: free endpoints intermittently answer HTTP 200 with
+      // `"result":"0x"` for contract state their backend can't serve (while
+      // reporting the current block height and correct chainId), which used to
+      // render as a wiped marketplace ("No listings yet" with 26 listings
+      // on-chain). Curl-vetted 2026-07-08 (eth_chainId + eth_getCode(gate) ×3
+      // + sentinelLength eth_call + CORS preflight with the production
+      // origin): ethpandaops, tenderly, and onfinality clean → front;
+      // sepolia.drpc.org (caught returning "0x" for the deployed gate in the
+      // same sweep) and 1rpc.io (same lie in earlier probes that day) demoted
+      // to lie-detector-guarded tail capacity; publicnode last (hard-403s some
+      // browsers at slot 0 — IP/WAF-scoped, can recover — kept as the final
+      // fallback, not dropped). rpc.ankr.com REMOVED: keyless access
+      // decommissioned (hard "Unauthorized … API key" error on every call).
+      "https://rpc.sepolia.ethpandaops.io",
+      "https://sepolia.gateway.tenderly.co",
+      "https://eth-sepolia.api.onfinality.io/public",
       "https://sepolia.drpc.org",
-      "https://rpc.ankr.com/eth_sepolia",
       "https://1rpc.io/sepolia",
       "https://ethereum-sepolia-rpc.publicnode.com",
     ],
@@ -129,6 +148,40 @@ export function rpcUrlsFor(chainId: number): readonly string[] {
 
 export function chainLabel(chainId: number): string {
   return featuresFor(chainId).label;
+}
+
+/**
+ * Addresses that MUST have deployed code on the given chain — the ground truth
+ * for the RPC lie detector in `src/lib/rpc-health.ts`. Every read fn on these
+ * contracts returns data, so an `eth_getCode` of `"0x"` for any of them, or an
+ * `eth_call` to them answered with `"0x"`, is never a real chain state: it
+ * proves the endpoint served from a stateless/unhealthy backend (the
+ * 2026-07-08 incident class — HTTP 200, current block height, correct chainId,
+ * empty state).
+ *
+ * Multicall3 is tracked too: the public client batches reads through it
+ * (`batch.multicall`), and an empty aggregate3 envelope is equally impossible.
+ * Localhost is empty by design — local redeploys legitimately change which
+ * addresses hold code, so nothing is provably-deployed there.
+ *
+ * Addresses come from `src/contracts.ts` (the committed export of the LAST
+ * deploy), the same source every app read targets — the detector tracks
+ * exactly what the app reads, so the two can't drift apart.
+ */
+export function mustHaveCodeAddresses(chainId: number): readonly `0x${string}`[] {
+  if (chainId === sepolia.id) {
+    return [
+      FHEListingsGate.address,
+      JurorCourt.address,
+      BurnerRegistry.address,
+      BurnerProxyFactory.address,
+      sepolia.contracts.multicall3.address,
+    ];
+  }
+  if (chainId === mainnet.id) {
+    return [FEATURES[mainnet.id].ethUsdFeedAddress!, mainnet.contracts.multicall3.address];
+  }
+  return [];
 }
 
 /**
