@@ -1,0 +1,209 @@
+{
+  "schemaVersion": 1,
+  "capturedFrom": {
+    "gate": "0x159D495C250BF54Ff3B1c52B5F11c091C7aDcF13",
+    "commit": "263e47483",
+    "chainId": 11155111,
+    "capturedAtISO": "2026-07-12T05:26:52.932Z"
+  },
+  "listings": [
+    {
+      "key": "giftcard",
+      "onchain": {
+        "oldListingIdx": 0,
+        "title": "An example: gift card (not real)",
+        "titleHex": "0x416e206578616d706c653a2067696674206361726420286e6f74207265616c29",
+        "publisher": "0xE5c27742e2a747b1F4b36E6d285f0acD87e183A1",
+        "priceCentsUSD": "2000",
+        "copies": 0,
+        "numCopies": "1",
+        "releaseStrategy": 0,
+        "status": 0,
+        "blockTimestampWhenPosted": "1783812912",
+        "ivHex": "0xcb5abffa8f9e2451921d3ffc",
+        "keyCtHex": "0xa9de211300aebc01a87c538e98318a5af0d05a6028000000000000aa36a70600",
+        "manifestIdHex": "0x1f6ee35b54c1a6b231ab0915407b5b177ba5668d9a693a59a3802a4d09eca650",
+        "stakedWei": "4937373803103420",
+        "snapshotCourtCostWei": "2835189014202400",
+        "snapshotDeterrenceWei": "1117296714008000"
+      },
+      "oldArweave": {
+        "manifestId": "H27jW1TBprIxqwkVQHtbF3ulZo2aaTpZo4AqTQnsplA",
+        "manifestUrl": "https://arweave.net/H27jW1TBprIxqwkVQHtbF3ulZo2aaTpZo4AqTQnsplA",
+        "metaEvidence": {
+          "category": "infodex listing",
+          "title": "An example: gift card (not real)",
+          "description": "An example: gift card (not real)",
+          "question": "Did the publisher's listing match its public description?",
+          "rulingOptions": {
+            "type": "single-select",
+            "titles": ["Refund buyer", "Pay publisher"],
+            "descriptions": [
+              "Refund the buyer — the listing did not match its description.",
+              "Pay the publisher — the listing matched its description."
+            ]
+          },
+          "fileURI": "./public.md",
+          "infodex": {
+            "privateRef": "./private.enc",
+            "ivHex": "0xcb5abffa8f9e2451921d3ffc",
+            "fheHandleHex": "0xa9de211300aebc01a87c538e98318a5af0d05a6028000000000000aa36a70600",
+            "title": "An example: gift card (not real)",
+            "priceCentsUSD": "2000",
+            "copies": 0,
+            "releaseStrategy": 0,
+            "numCopies": "0"
+          }
+        },
+        "publicMdBase64": "VGhlIGF0dGFjaGVkIGZpbGUgaXMgYSB0eHQgZG9jdW1lbnQgY29udGFpbmluZyBhbiBpbWFnaW5hcnkgZ2lmdCBjYXJkIG51bWJlciB0aGF0IHdvdWxkIHJlZGVlbSAkMjAgc29tZXdoZXJlIGlmIGl0IHdhcyByZWFsLgoKX1RoaXMgZGVtb25zdHJhdGVzIGhvdyBhIHNpbmdsZSBjb3B5IGxpc3RpbmcgY2FuIGJlIHVzZWZ1bC5f"
+      },
+      "republish": {
+        "title": "An example: gift card (not real)",
+        "description": "An example: gift card (not real)",
+        "priceCentsUSD": "2000",
+        "copies": 0,
+        "numCopies": "0",
+        "releaseStrategy": 0,
+        "metaEvidenceCopies": 0,
+        "publicMdBase64": "VGhlIGF0dGFjaGVkIGZpbGUgaXMgYSB0eHQgZG9jdW1lbnQgY29udGFpbmluZyBhbiBpbWFnaW5hcnkgZ2lmdCBjYXJkIG51bWJlciB0aGF0IHdvdWxkIHJlZGVlbSAkMjAgc29tZXdoZXJlIGlmIGl0IHdhcyByZWFsLgoKX1RoaXMgZGVtb25zdHJhdGVzIGhvdyBhIHNpbmdsZSBjb3B5IGxpc3RpbmcgY2FuIGJlIHVzZWZ1bC5f",
+        "privateFile": {
+          "fileName": "giftcard.txt",
+          "contentType": "text/plain",
+          "base64": "YWJjMS0yMzQ1LTY3ODktMTAxMQ=="
+        }
+      }
+    },
+    {
+      "key": "investment",
+      "onchain": {
+        "oldListingIdx": 1,
+        "title": "An example: trading alpha (fake)",
+        "titleHex": "0x416e206578616d706c653a2074726164696e6720616c706861202866616b6529",
+        "publisher": "0xE5c27742e2a747b1F4b36E6d285f0acD87e183A1",
+        "priceCentsUSD": "5000",
+        "copies": 2,
+        "numCopies": "1",
+        "releaseStrategy": 0,
+        "status": 0,
+        "blockTimestampWhenPosted": "1783813512",
+        "ivHex": "0x65b99d2bd1f2a54214303cc1",
+        "keyCtHex": "0xd407d91821328abf870d96830ef61c45e965ae019b000000000000aa36a70600",
+        "manifestIdHex": "0xfbb37164bb6fe767bc402c754201c4286988dfbbe37067c441d32fe59ff9a65e",
+        "stakedWei": "13131214320526000",
+        "snapshotCourtCostWei": "3337972535506000",
+        "snapshotDeterrenceWei": "2793241785020000"
+      },
+      "oldArweave": {
+        "manifestId": "-7NxZLtv52e8QCx1QgHEKGmI37vjcGfEQdMv5Z_5pl4",
+        "manifestUrl": "https://arweave.net/-7NxZLtv52e8QCx1QgHEKGmI37vjcGfEQdMv5Z_5pl4",
+        "metaEvidence": {
+          "category": "infodex listing",
+          "title": "An example: trading alpha (fake)",
+          "description": "An example: trading alpha (fake)",
+          "question": "Did the publisher's listing match its public description?",
+          "rulingOptions": {
+            "type": "single-select",
+            "titles": ["Refund buyer", "Pay publisher"],
+            "descriptions": [
+              "Refund the buyer — the listing did not match its description.",
+              "Pay the publisher — the listing matched its description."
+            ]
+          },
+          "fileURI": "./public.md",
+          "infodex": {
+            "privateRef": "./private.enc",
+            "ivHex": "0x65b99d2bd1f2a54214303cc1",
+            "fheHandleHex": "0xd407d91821328abf870d96830ef61c45e965ae019b000000000000aa36a70600",
+            "title": "An example: trading alpha (fake)",
+            "priceCentsUSD": "5000",
+            "copies": 2,
+            "releaseStrategy": 0,
+            "numCopies": "0"
+          }
+        },
+        "publicMdBase64": "VGhpcyBpcyBhbiBleGFtcGxlIChmYWtlKSBsaXN0aW5nIHRoYXQgZGVtb25zdHJhdGVzIGhvdyBhbiBpbnNpZ2h0IG9uIGludmVzdG1lbnQgb3Bwb3J0dW5pdHkgY2FuIGJlIG1vbmV0aXplZCB3aXRoIGFuIGluZmluaXRlIGNvcGllcyBsaXN0aW5nLgoKLS0tCgpBbHBoYSBleHBpcmVzIG9uIEp1bCAxNSwgc28gZG9uJ3QgYnV5IGl0IGFmdGVyIHRoYXQgZGF0ZS4KCl9BdHRhY2hlZCBmaWxlIGlzIGEgc2VjcmV0IChmYWtlKSBpbnZlc3RtZW50IHJlY29tbWVuZGF0aW9uLl8="
+      },
+      "republish": {
+        "title": "An example: trading alpha (fake)",
+        "description": "An example: trading alpha (fake)",
+        "priceCentsUSD": "5000",
+        "copies": 2,
+        "numCopies": "0",
+        "releaseStrategy": 0,
+        "metaEvidenceCopies": 2,
+        "publicMdBase64": "VGhpcyBpcyBhbiBleGFtcGxlIChmYWtlKSBsaXN0aW5nIHRoYXQgZGVtb25zdHJhdGVzIGhvdyBhbiBpbnNpZ2h0IG9uIGludmVzdG1lbnQgb3Bwb3J0dW5pdHkgY2FuIGJlIG1vbmV0aXplZCB3aXRoIGFuIGluZmluaXRlIGNvcGllcyBsaXN0aW5nLgoKLS0tCgpBbHBoYSBleHBpcmVzIG9uIEp1bCAxNSwgc28gZG9uJ3QgYnV5IGl0IGFmdGVyIHRoYXQgZGF0ZS4KCl9BdHRhY2hlZCBmaWxlIGlzIGEgc2VjcmV0IChmYWtlKSBpbnZlc3RtZW50IHJlY29tbWVuZGF0aW9uLl8=",
+        "privateFile": {
+          "fileName": "investment.txt",
+          "contentType": "text/plain",
+          "base64": "emFtYSB0b2tlbiB0byB0aGUgbW9vbg=="
+        }
+      }
+    },
+    {
+      "key": "artwork",
+      "onchain": {
+        "oldListingIdx": 2,
+        "title": "Example: digital content - image",
+        "titleHex": "0x4578616d706c653a206469676974616c20636f6e74656e74202d20696d616765",
+        "publisher": "0xE5c27742e2a747b1F4b36E6d285f0acD87e183A1",
+        "priceCentsUSD": "1000",
+        "copies": 1,
+        "numCopies": "9",
+        "releaseStrategy": 0,
+        "status": 0,
+        "blockTimestampWhenPosted": "1783828104",
+        "ivHex": "0x62867e8d3a8fe775fb79436e",
+        "keyCtHex": "0x037b6ab2c735ba2d5b1ab4c157062d0b27c3bcae0e000000000000aa36a70600",
+        "manifestIdHex": "0xe6756e0d5a4fb2b97aa8ddc1c1064ec9a90fbc2b073af1f1447eeb4b9097bf8d",
+        "stakedWei": "7380000000000000",
+        "snapshotCourtCostWei": "2665840000331680",
+        "snapshotDeterrenceWei": "552800001105600"
+      },
+      "oldArweave": {
+        "manifestId": "5nVuDVpPsrl6qN3BwQZOyakPvCsHOvHxRH7rS5CXv40",
+        "manifestUrl": "https://arweave.net/5nVuDVpPsrl6qN3BwQZOyakPvCsHOvHxRH7rS5CXv40",
+        "metaEvidence": {
+          "category": "infodex listing",
+          "title": "Example: digital content - image",
+          "description": "Example: digital content - image",
+          "question": "Did the publisher's listing match its public description?",
+          "rulingOptions": {
+            "type": "single-select",
+            "titles": ["Refund buyer", "Pay publisher"],
+            "descriptions": [
+              "Refund the buyer — the listing did not match its description.",
+              "Pay the publisher — the listing matched its description."
+            ]
+          },
+          "fileURI": "./public.md",
+          "infodex": {
+            "privateRef": "./private.enc",
+            "ivHex": "0x62867e8d3a8fe775fb79436e",
+            "fheHandleHex": "0x037b6ab2c735ba2d5b1ab4c157062d0b27c3bcae0e000000000000aa36a70600",
+            "title": "Example: digital content - image",
+            "priceCentsUSD": "1000",
+            "copies": 1,
+            "releaseStrategy": 0,
+            "numCopies": "10"
+          }
+        },
+        "publicMdBase64": "IyMjIEFydHdvcmsgLSBsaW1pdGVkIGVkaXRpb24gKDEwIGNvcGllcykKCllvdSBjYW4gaGF2ZSByaWNoIGRlc2NyaXB0aW9ucyB3aXRoIG1lZGlhOgohW1Nwcml0ZS0wMDAxfDEyMF0oZGF0YTppbWFnZS9naWY7YmFzZTY0LFIwbEdPRGRoQUFFQUFYY0FBQ0gvQzA1RlZGTkRRVkJGTWk0d0F3RUFBQUFoK1FRRUNnQUFBQ3dBQUFBQUFBRUFBWUZGS0R6ZmNTWnF2akJiYnVFQy81eVBxY3Z0RDZPY3ROcUxzOTY4K3crRzRraVc1b21tNnNxMjdndkg4a3pYOW8zbitzNzMvZzhNQ29mRW92R0lUQ3FYektiekNZMUtwOVNxOVlyTmFyZmNydmNMRG92SDVMTDVqRTZyMSt5Mit3MlB5K2YwdXYyT3ordjMvTDcvRHhnb09FaFlhSGlJbUtpNHlOam8rQWdaS1RsSldXbDVpWm1wdWNuWjZma0pHaW82U2xwcWVvcWFxcnJLMnVyNkNoc3JPMHRiYTN1TG05c0N3TnZMcTJ2azZ3dGNKTnhMVEdUOGk2eWpETUFzNUF3ZEpEMzlVMjFkNHp5Y25iTjkzSTN6dlJ4dU0vNWNiZzZlenNQTnZ1UCs3cjB1VHhOZnIwNk9uNCsreis5LzR4N0FHQUlIdmlob2NCZTloQ3V3TVd5bzdLRkNZeEpaT0p4MjhlRENidjhaWFNERUdISEdSMmdkSi9hVGQ2NGtoNUhaVW9ZVXdkS2FTNG9qWW9LY3VkR0R6WUhuVnVhczJIUERUb0JCTlF6MVZ6VERVWWtxSHl4OTJOVEJVNFpSRzB4TldKWEJWYVl2STJ5RjJoWENWNnBobmY2c2FKYW1oTEZBenk1Z3kxV2ZXTGRvNThwTmU3SnVoYU53d2Q2VlNsZXYxY0FJK3BMOU94aXhZTHdVREdNbGZNQ3hRYjZRRnhldVBFQXlUOHlhaVhMdUZTQzA2TkdrUzR1T214ZXY2ZFdzVVRjR3pUcjJhTmNUZk1tK0hZQzJndFcyY2Z1ZS9KTTNiTiszZ1NNV3pvczRidU9wRFNBSG9MejRabjIzZTBkZmppOWU5ZUhYWmUvVEx0dDY5OWpmNlcxUFB0NTdkdTdub2FjbnZ4NjliL0h2UzVlWGo1dCsvZG54M2MvL1o3L2ZhZmdFU0dCcjdCU0lJR252Sk1oZ2JnYzJpR0E0RUVJbzRZUU1WbWhoaE4xa21PQTBBbndJNG9lM2hVaGlpUUpRQ0kySko4cW1vb29vTXVNaWl5MlcrQ0l5TWNZMkk0ME5Fbk1qYXoydUZxS0d1dnhvR3BHbEJWa2dqeWFPdUtTTUlpWUpqSkdrU1RrYWtnVGlzbCtPSzRaR1pYZFkxcWRsbFUxZWVVdVdPWXFwSTVtMm1Ea2ptaVFLV1F1RVllNVlab056WGxnbmczZDJtR2VDZThJSkM0ZUNta2JMb0lZS0tNdWhoeGFxNktDQkZqbG1vL1U5ZW1Ta2txWkg2WlNXWHVybEswQnV5bWwwckNoblphaWRxa0lxaUtaaXVrcXFUNjU2M2FqRWxRb3JjYkxXV3VPdHVPTHB5cTY1dHVvcnI2MEUrOTZYeEo0YTU3SEllVEtxcktoOU5ndWZMdEJpSisyMDZsVnJyWUhZS3JzZ3ROMDIreTIzQTEycUY3bDFtWXNXdXBhdHkyNjc3cjRMYjd6eXprdHZ2ZmJlaTIrKyt1N0xiNy8rL2d0d3dBSVBUSERCQmgrTWNNSUtMOHh3d3c0L0RISEVFazlNY2NVV1g0eHh4aHB2ekhISEhuOE1jc2dpajB4eXlTYWZqUElDQlFBQUlma0VCUW9BQUFBc1pBQ1lBQXdBQ0FDQUFBQUFhcjR3QWcrTWo2bkxmUUFCaWxTK0NpZTJoaFlBSWZrRUJRb0FBQUFzWkFDWUFBd0FDQUNBQUFBQUFBQUFBZytNajZuTGZRQUJpbFMrQ2llMmhoWUFJZmtFQlFJQUFBQXNaQUNZQUF3QUNBQ0FBQUFBVzI3aEFnK01qNm5MZlFBQmlsUytDaWUyaGhZQU93PT0pCgo+IEFuZCBldmVuIHF1b3RlcyEKClwtICoqdW5rbm93bioq"
+      },
+      "republish": {
+        "title": "Example: digital content - image",
+        "description": "Example: digital content - image",
+        "priceCentsUSD": "1000",
+        "copies": 1,
+        "numCopies": "10",
+        "releaseStrategy": 0,
+        "metaEvidenceCopies": 1,
+        "publicMdBase64": "IyMjIEFydHdvcmsgLSBsaW1pdGVkIGVkaXRpb24gKDEwIGNvcGllcykKCllvdSBjYW4gaGF2ZSByaWNoIGRlc2NyaXB0aW9ucyB3aXRoIG1lZGlhOgohW1Nwcml0ZS0wMDAxfDEyMF0oZGF0YTppbWFnZS9naWY7YmFzZTY0LFIwbEdPRGRoQUFFQUFYY0FBQ0gvQzA1RlZGTkRRVkJGTWk0d0F3RUFBQUFoK1FRRUNnQUFBQ3dBQUFBQUFBRUFBWUZGS0R6ZmNTWnF2akJiYnVFQy81eVBxY3Z0RDZPY3ROcUxzOTY4K3crRzRraVc1b21tNnNxMjdndkg4a3pYOW8zbitzNzMvZzhNQ29mRW92R0lUQ3FYektiekNZMUtwOVNxOVlyTmFyZmNydmNMRG92SDVMTDVqRTZyMSt5Mit3MlB5K2YwdXYyT3ordjMvTDcvRHhnb09FaFlhSGlJbUtpNHlOam8rQWdaS1RsSldXbDVpWm1wdWNuWjZma0pHaW82U2xwcWVvcWFxcnJLMnVyNkNoc3JPMHRiYTN1TG05c0N3TnZMcTJ2azZ3dGNKTnhMVEdUOGk2eWpETUFzNUF3ZEpEMzlVMjFkNHp5Y25iTjkzSTN6dlJ4dU0vNWNiZzZlenNQTnZ1UCs3cjB1VHhOZnIwNk9uNCsreis5LzR4N0FHQUlIdmlob2NCZTloQ3V3TVd5bzdLRkNZeEpaT0p4MjhlRENidjhaWFNERUdISEdSMmdkSi9hVGQ2NGtoNUhaVW9ZVXdkS2FTNG9qWW9LY3VkR0R6WUhuVnVhczJIUERUb0JCTlF6MVZ6VERVWWtxSHl4OTJOVEJVNFpSRzB4TldKWEJWYVl2STJ5RjJoWENWNnBobmY2c2FKYW1oTEZBenk1Z3kxV2ZXTGRvNThwTmU3SnVoYU53d2Q2VlNsZXYxY0FJK3BMOU94aXhZTHdVREdNbGZNQ3hRYjZRRnhldVBFQXlUOHlhaVhMdUZTQzA2TkdrUzR1T214ZXY2ZFdzVVRjR3pUcjJhTmNUZk1tK0hZQzJndFcyY2Z1ZS9KTTNiTiszZ1NNV3pvczRidU9wRFNBSG9MejRabjIzZTBkZmppOWU5ZUhYWmUvVEx0dDY5OWpmNlcxUFB0NTdkdTdub2FjbnZ4NjliL0h2UzVlWGo1dCsvZG54M2MvL1o3L2ZhZmdFU0dCcjdCU0lJR252Sk1oZ2JnYzJpR0E0RUVJbzRZUU1WbWhoaE4xa21PQTBBbndJNG9lM2hVaGlpUUpRQ0kySko4cW1vb29vTXVNaWl5MlcrQ0l5TWNZMkk0ME5Fbk1qYXoydUZxS0d1dnhvR3BHbEJWa2dqeWFPdUtTTUlpWUpqSkdrU1RrYWtnVGlzbCtPSzRaR1pYZFkxcWRsbFUxZWVVdVdPWXFwSTVtMm1Ea2ptaVFLV1F1RVllNVlab056WGxnbmczZDJtR2VDZThJSkM0ZUNta2JMb0lZS0tNdWhoeGFxNktDQkZqbG1vL1U5ZW1Ta2txWkg2WlNXWHVybEswQnV5bWwwckNoblphaWRxa0lxaUtaaXVrcXFUNjU2M2FqRWxRb3JjYkxXV3VPdHVPTHB5cTY1dHVvcnI2MEUrOTZYeEo0YTU3SEllVEtxcktoOU5ndWZMdEJpSisyMDZsVnJyWUhZS3JzZ3ROMDIreTIzQTEycUY3bDFtWXNXdXBhdHkyNjc3cjRMYjd6eXprdHZ2ZmJlaTIrKyt1N0xiNy8rL2d0d3dBSVBUSERCQmgrTWNNSUtMOHh3d3c0L0RISEVFazlNY2NVV1g0eHh4aHB2ekhISEhuOE1jc2dpajB4eXlTYWZqUElDQlFBQUlma0VCUW9BQUFBc1pBQ1lBQXdBQ0FDQUFBQUFhcjR3QWcrTWo2bkxmUUFCaWxTK0NpZTJoaFlBSWZrRUJRb0FBQUFzWkFDWUFBd0FDQUNBQUFBQUFBQUFBZytNajZuTGZRQUJpbFMrQ2llMmhoWUFJZmtFQlFJQUFBQXNaQUNZQUF3QUNBQ0FBQUFBVzI3aEFnK01qNm5MZlFBQmlsUytDaWUyaGhZQU93PT0pCgo+IEFuZCBldmVuIHF1b3RlcyEKClwtICoqdW5rbm93bioq",
+        "privateFile": {
+          "fileName": "favicon.svg",
+          "contentType": "image/svg+xml",
+          "base64": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByb2xlPSJpbWciIGFyaWEtbGFiZWw9ImluZm9kZXgiPgogIDxyZWN0IHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiIgcng9IjciIGZpbGw9IiMwMjkxZDUiIC8+CiAgPGNpcmNsZSBjeD0iMTYiIGN5PSI5LjUiIHI9IjIuNSIgZmlsbD0iI2ZmZiIgLz4KICA8cmVjdCB4PSIxMy41IiB5PSIxNCIgd2lkdGg9IjUiIGhlaWdodD0iMTEiIHJ4PSIyLjUiIGZpbGw9IiNmZmYiIC8+Cjwvc3ZnPgo="
+        }
+      }
+    }
+  ]
+}

@@ -13,6 +13,9 @@
     "noImplicitAny": true,
     "removeComments": true,
     "resolveJsonModule": true,
+    // arconnect (a turbo-sdk transitive dep) ships d.ts files referencing DOM
+    // lib names this Node-only project doesn't load — skip third-party libs.
+    "skipLibCheck": true,
     "sourceMap": true,
     "strict": true,
     "target": "es2022" // get error cause (ErrorOptions)

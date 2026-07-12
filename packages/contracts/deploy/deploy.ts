@@ -10,16 +10,18 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   // constructor-configured; env vars override any default (e.g.
   // VOTE_WINDOW_SECONDS=30 ... SAFE_FINALITY_BLOCKS=2 for the e2e stack).
   //
-  // Sepolia is the always-on demo stack: court windows default to 2 MINUTES
-  // there so the full dispute lifecycle (dispute-raise → vote → finalize →
-  // appeal) stays walkable in minutes. The windows are `immutable` in both
-  // JurorCourt and FHEListingsGate — deploying Sepolia with the 24h production
-  // defaults is a mistake that costs a full gate+court redeploy to undo
-  // (happened 2026-07-11). All other networks keep the 24h production values.
-  const defaultWindowSeconds = hre.network.name === "sepolia" ? 120 : 86400;
-  const voteWindow = process.env.VOTE_WINDOW_SECONDS ?? defaultWindowSeconds;
-  const disputeWindow = process.env.DISPUTE_WINDOW_SECONDS ?? defaultWindowSeconds;
-  const appealWindow = process.env.APPEAL_WINDOW_SECONDS ?? defaultWindowSeconds;
+  // Sepolia is the always-on demo stack: vote/appeal windows default to 60
+  // SECONDS and the dispute window to 2 MINUTES there, so the full dispute
+  // lifecycle (dispute-raise → vote → finalize → appeal) stays walkable in
+  // minutes while buyers keep a slightly longer window to raise a dispute.
+  // The windows are `immutable` in both JurorCourt and FHEListingsGate —
+  // deploying Sepolia with the 24h production defaults is a mistake that
+  // costs a full gate+court redeploy to undo (happened 2026-07-11). All
+  // other networks keep the 24h production values.
+  const isSepolia = hre.network.name === "sepolia";
+  const voteWindow = process.env.VOTE_WINDOW_SECONDS ?? (isSepolia ? 60 : 86400);
+  const disputeWindow = process.env.DISPUTE_WINDOW_SECONDS ?? (isSepolia ? 120 : 86400);
+  const appealWindow = process.env.APPEAL_WINDOW_SECONDS ?? (isSepolia ? 60 : 86400);
   const safeFinalityBlocks = process.env.SAFE_FINALITY_BLOCKS ?? 4;
   const hardFinalityBlocks = process.env.HARD_FINALITY_BLOCKS ?? 64;
 

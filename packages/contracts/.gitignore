@@ -23,3 +23,7 @@ tmp
 coverage.json
 pnpm-lock.yaml
 yarn.lock
+
+# lifecycle-harness run artifacts (per-deployment, machine-local)
+tasks/data/.demo-seed-output.*.json
+tasks/data/.lifecycle-report.*.json

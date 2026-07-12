@@ -33,7 +33,9 @@
     "encrypted-types": "^0.0.4"
   },
   "devDependencies": {
+    "@ardrive/turbo-sdk": "^1.41.1",
     "@chainlink/contracts": "0.8.0",
+    "@dha-team/arbundles": "1.0.4",
     "@eslint/js": "^9.39.2",
     "@fhevm/hardhat-plugin": "^0.4.2",
     "@nomicfoundation/hardhat-chai-matchers": "^2.1.0",
@@ -97,7 +99,10 @@
     "deploy:localhost": "hardhat deploy --network localhost",
     "deploy:sepolia": "hardhat deploy --network sepolia",
     "verify:sepolia": "hardhat verify --network sepolia",
-    "court:bots": "npm run compile && hardhat --network sepolia task:sync-deployments && hardhat --network sepolia task:court-onboard && hardhat --network sepolia task:arbitrate --votes random"
+    "court:bots": "npm run compile && hardhat --network sepolia task:sync-deployments && hardhat --network sepolia task:court-onboard && hardhat --network sepolia task:arbitrate --votes random",
+    "capture:demo": "hardhat --network sepolia task:capture-demo-listings",
+    "bootstrap:sepolia": "hardhat --network sepolia task:sync-deployments && hardhat --network sepolia task:court-onboard && hardhat --network sepolia task:seed-demo-listings",
+    "test:lifecycle:sepolia": "hardhat --network sepolia task:lifecycle-sepolia"
   },
   "overrides": {
     "ws@>=7.0.0 <7.5.10": ">=7.5.10",
