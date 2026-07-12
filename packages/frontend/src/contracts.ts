@@ -589,7 +589,7 @@ export const EscrowLib = {
 } as const;
 
 export const FHEListingsGate = {
-  address: "0x117Bb2601Ced250381BaC7d7955ad735052c5851",
+  address: "0x9d4FD0E43574dc9826070B2044bC34d261024bb8",
   abi: [
   {
     "inputs": [
@@ -2661,7 +2661,7 @@ export const FHEListingsGate = {
 } as const;
 
 export const JurorCourt = {
-  address: "0x375855cfA0D74427Ce7Ede01dcffB755B7e3FF2b",
+  address: "0x70b5f78c6906e1917C6d014954fE61F04E66F043",
   abi: [
   {
     "inputs": [
