@@ -117,7 +117,13 @@ export {
   type WhichUpload,
 } from "./upload";
 
-export { BASE_COURT_COST_WEI, weiPerCentFrom, suggestedStakeWei } from "./stake";
+export {
+  BASE_COURT_COST_WEI,
+  SUGGESTED_STAKE_HEADROOM_PERCENT,
+  stakeThresholdWei,
+  suggestedStakeWei,
+  weiPerCentFrom,
+} from "./stake";
 
 export {
   commitListing,

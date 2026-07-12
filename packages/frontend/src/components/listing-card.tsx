@@ -2,7 +2,12 @@ import { Link } from "wouter-preact";
 import { formatEther, hexToString, type ReadContractReturnType } from "viem";
 import { FHEListingsGate } from "@/contracts";
 import type { ListingRating } from "@/lib/purchase";
-import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
+import {
+  availabilityLabel,
+  copiesLabel,
+  listingStatusLabel,
+  releaseStrategyLabel,
+} from "@/lib/listings/labels";
 import { fmtEth, trimEth } from "@/lib/fmt";
 import { Card, OverCommitWarning, Skeleton } from "@/components/ui";
 import { RatingBadge } from "./listings/rating-badge";
@@ -170,7 +175,7 @@ export function ListingCard({
             <h5 class="text-success font-semibold">{formattedPrice}</h5>
           </div>
           <div class="text-sm text-base-content/70 relative z-10 whitespace-nowrap">
-            {listing.numCopies.toString()} copies available
+            {availabilityLabel(listing.copies, listing.numCopies)}
           </div>
           <div class="relative z-10 flex flex-col items-start sm:items-end gap-0.5">
             <span title={trustTitle}>

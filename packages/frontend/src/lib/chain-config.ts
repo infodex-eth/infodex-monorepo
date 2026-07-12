@@ -22,8 +22,11 @@ export type ChainFeatures = {
   turboEnabled: boolean;
   /**
    * Base URL of Turbo's Payment Service for this chain. Production
-   * (`https://payment.ardrive.io`) for mainnet, dev (`https://payment.ardrive.dev`)
-   * for Sepolia. `null` where `turboEnabled` is false. Consumed by `lib/publish/turbo.ts`.
+   * (`https://payment.ardrive.io`) for mainnet; null on Sepolia since ArDrive's
+   * dev service (`payment.ardrive.dev`, the only one crediting Sepolia ETH)
+   * went DNS-dead in 2026-07. null alongside `turboEnabled: true` means
+   * "uploads work, payment features (balance / cost quote / top-up) don't".
+   * Consumed by `lib/publish/turbo.ts`.
    */
   turboPaymentBaseUrl: string | null;
   /**
@@ -69,12 +72,16 @@ const FEATURES: Record<SupportedChainId, ChainFeatures> = {
   [sepolia.id]: {
     ethUsdFeedAddress: "0x694AA1769357215DE4FAC081bf1f309aDC325306",
     turboEnabled: true,
-    // ArDrive's dev/staging Payment Service (the only one that credits
-    // Sepolia ETH). It dropped out of DNS in 2026-07 (dangling CloudFront
-    // CNAME) with no announced replacement — the env override lets a
-    // successor endpoint ship as config. Free-tier publishes don't touch it
-    // (see `runPreflight` step 10 / `resumeUpload`).
-    turboPaymentBaseUrl: import.meta.env.VITE_TURBO_PAYMENT_URL || "https://payment.ardrive.dev",
+    // ArDrive's dev/staging Payment Service (payment.ardrive.dev — the only
+    // one that credits Sepolia ETH) has been DNS-dead since 2026-07 (dangling
+    // CloudFront CNAME) yet is still what ArDrive's docs + SDK (≤ 1.42.0)
+    // reference — no successor exists. Default DISABLED so nothing fires
+    // requests at a dead host: `paymentBaseFor` turns null into a descriptive
+    // error on billable paths and `warmTurboSdk` skips its hosted-wallet
+    // prefetch. Free-tier publishes don't touch it (see `runPreflight`
+    // step 10 / `resumeUpload`). Set VITE_TURBO_PAYMENT_URL to re-enable
+    // when a successor ships.
+    turboPaymentBaseUrl: import.meta.env.VITE_TURBO_PAYMENT_URL || null,
     fheWritesEnabled: true,
     label: "Sepolia (Testnet)",
     rpcUrls: [

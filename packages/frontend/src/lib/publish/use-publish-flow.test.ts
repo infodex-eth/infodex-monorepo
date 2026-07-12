@@ -47,6 +47,23 @@ import {
   type RegistryStateReader,
 } from "./use-publish-flow";
 
+// The REAL Sepolia config has no Turbo Payment Service since the
+// payment.ardrive.dev DNS outage (2026-07 — default-disabled in
+// chain-config.ts). These preflight tests exercise the BILLABLE Turbo paths
+// on Sepolia through the real `turbo.ts`, so pin a base URL here; the
+// null-default degradation itself is covered in `turbo.test.ts`.
+vi.mock("@/lib/chain-config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/chain-config")>();
+  return {
+    ...actual,
+    featuresFor: (chainId: number) =>
+      // 11155111 = sepolia.id (literal: vi.mock factories hoist above imports).
+      chainId === 11155111
+        ? { ...actual.featuresFor(chainId), turboPaymentBaseUrl: "https://payment.ardrive.dev" }
+        : actual.featuresFor(chainId),
+  };
+});
+
 // Pinned 32-byte burner private key — deterministic burner address +
 // deterministic ANS-104 signatures. Same key across both deterministic
 // re-runs of the orchestrator.

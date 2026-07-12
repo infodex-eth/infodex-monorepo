@@ -1142,6 +1142,30 @@ contract FHEListingsGate is ReentrancyGuardTransient, ZamaEthereumConfig, IArbit
             publisherLockedStakeWei[listing.publisher] -= uint256(refunded);
             emit StakeRefundedOnSoldOut(escrow.itemIdx, listing.publisher, refunded);
         }
+
+        // SR3 demote-on-slash: the settlement delegates that ran earlier in
+        // this same tx (SettlementLib buyer-wins slash / appeal-fallback
+        // refund) decrement `listing.stakedWei` without re-homing the DLL
+        // node, so an Active listing could sit in sentinel 0 below the
+        // perfect-trust threshold — and the next threshold-crossing
+        // `topUpStake` reverted on `moveToFullyStaked`'s strict `listId == 3`
+        // guard (ListingNodeWrongList). Re-home here: every terminal routes
+        // through `_unlockStake` exactly once (same rationale as the
+        // reservation release above), so one demote site covers all slash
+        // paths and self-heals a pre-existing desync on any later terminal.
+        // The `listId == 0` guard keeps the demote idempotent (created-under-
+        // staked / already-demoted nodes are in 3); Sold/Delisted listings are
+        // excluded by status, keeping `moveToUnderStaked` strictly 0 → 3.
+        if (listing.status == ListingStatus.Active) {
+            uint256 threshold =
+                uint256(listing.snapshotCourtCostWei) + uint256(listing.snapshotDeterrenceWei);
+            if (
+                uint256(listing.stakedWei) < threshold &&
+                linkedListings.getNodeFromListingIdx(escrow.itemIdx).listId == 0
+            ) {
+                linkedListings.moveToUnderStaked(escrow.itemIdx);
+            }
+        }
     }
 
     /// @notice ERC-792 ruling callback. SR5 defers settlement: the escrow

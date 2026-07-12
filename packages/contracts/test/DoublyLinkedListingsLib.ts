@@ -457,6 +457,108 @@ describe("DoublyLinkedListingsLib (via Mock)", () => {
       expect(underStakedSentinel.next).to.equal(3n);
       expect(underStakedSentinel.prev).to.equal(3n);
     });
+
+    it("moveToUnderStaked demotes from unsold to under-staked", async () => {
+      await doublyLinkedListingsContract.appendNode(10);
+      await doublyLinkedListingsContract.demoteNode(10);
+
+      const node = await getNode(14);
+      expect(node.listId).to.equal(3);
+      expect(node.next).to.equal(3n);
+      expect(node.prev).to.equal(3n);
+
+      const underStakedSentinel = await getNode(3);
+      expect(underStakedSentinel.next).to.equal(14n);
+      expect(underStakedSentinel.prev).to.equal(14n);
+
+      const unsoldSentinel = await getNode(0);
+      expect(unsoldSentinel.next).to.equal(0n);
+      expect(unsoldSentinel.prev).to.equal(0n);
+    });
+
+    it("moveToUnderStaked demotes a middle node and re-links the unsold list", async () => {
+      await doublyLinkedListingsContract.appendNode(10); // 14
+      await doublyLinkedListingsContract.appendNode(20); // 24
+      await doublyLinkedListingsContract.appendNode(30); // 34
+      await doublyLinkedListingsContract.demoteNode(20);
+
+      // Unsold neighbours re-link across the removed middle node.
+      const node14 = await getNode(14);
+      expect(node14.next).to.equal(34n);
+      const node34 = await getNode(34);
+      expect(node34.prev).to.equal(14n);
+
+      // Demoted node sits at the under-staked tail.
+      const node24 = await getNode(24);
+      expect(node24.listId).to.equal(3);
+      expect(node24.next).to.equal(3n);
+      expect(node24.prev).to.equal(3n);
+      const underStakedSentinel = await getNode(3);
+      expect(underStakedSentinel.next).to.equal(24n);
+      expect(underStakedSentinel.prev).to.equal(24n);
+    });
+
+    it("moveToUnderStaked is the strict inverse of moveToFullyStaked (round-trip + counters)", async () => {
+      await doublyLinkedListingsContract.appendNode(10);
+      expect(await doublyLinkedListingsContract.sentinelLength(0)).to.equal(1n);
+      expect(await doublyLinkedListingsContract.sentinelLength(3)).to.equal(0n);
+
+      await doublyLinkedListingsContract.demoteNode(10);
+      expect(await doublyLinkedListingsContract.sentinelLength(0)).to.equal(0n);
+      expect(await doublyLinkedListingsContract.sentinelLength(3)).to.equal(1n);
+
+      await doublyLinkedListingsContract.promoteNode(10);
+      expect(await doublyLinkedListingsContract.sentinelLength(0)).to.equal(1n);
+      expect(await doublyLinkedListingsContract.sentinelLength(3)).to.equal(0n);
+
+      const node = await getNode(14);
+      expect(node.listId).to.equal(0);
+    });
+
+    it("moveToUnderStaked reverts on a node already under-staked", async () => {
+      await doublyLinkedListingsContract.appendUnderStakedNode(0);
+      await expect(doublyLinkedListingsContract.demoteNode(0)).to.be.revertedWithCustomError(
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
+        "ListingNodeWrongList",
+      );
+    });
+
+    it("moveToUnderStaked reverts on a sold node", async () => {
+      await doublyLinkedListingsContract.appendNode(0);
+      await doublyLinkedListingsContract.removeNode(0); // → sold (listId 1)
+      await expect(doublyLinkedListingsContract.demoteNode(0)).to.be.revertedWithCustomError(
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
+        "ListingNodeWrongList",
+      );
+    });
+
+    it("moveToUnderStaked reverts on a delisted node", async () => {
+      await doublyLinkedListingsContract.appendNode(0);
+      await doublyLinkedListingsContract.delistNode(0); // → delisted (listId 2)
+      await expect(doublyLinkedListingsContract.demoteNode(0)).to.be.revertedWithCustomError(
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
+        "ListingNodeWrongList",
+      );
+    });
+
+    it("moveToUnderStaked reverts on a node that was never inserted", async () => {
+      await expect(doublyLinkedListingsContract.demoteNode(99)).to.be.revertedWithCustomError(
+        DoublyLinkedListingsLib__factory.connect(
+          doublyLinkedListingsContractAddress,
+          signers.deployer,
+        ),
+        "ListingNodeHasntBeenInserted",
+      );
+    });
   });
 
   describe("M24.6 (S3) — sentinelLengths vs cursor-walk invariant", () => {
@@ -515,6 +617,12 @@ describe("DoublyLinkedListingsLib (via Mock)", () => {
 
       // promote-to-fully-staked ([3]--, [0]++)
       await doublyLinkedListingsContract.appendUnderStakedNode(50);
+      await assertInvariant();
+      await doublyLinkedListingsContract.promoteNode(50);
+      await assertInvariant();
+
+      // demote-to-under-staked ([0]--, [3]++), then promote back
+      await doublyLinkedListingsContract.demoteNode(50);
       await assertInvariant();
       await doublyLinkedListingsContract.promoteNode(50);
       await assertInvariant();

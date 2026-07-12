@@ -38,3 +38,15 @@ function delistNode(uint64 listingIdx) external
 function promoteNode(uint64 listingIdx) external
 ```
 
+### demoteNode
+
+```solidity
+function demoteNode(uint64 listingIdx) external
+```
+
+### sentinelLength
+
+```solidity
+function sentinelLength(uint8 listId) external view returns (uint64)
+```
+

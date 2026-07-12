@@ -403,6 +403,14 @@ export type ResilientTransportOptions = {
  * the client-level request wrapper (viem `buildRequest`, retryCount 3)
  * re-sweeps the whole order with backoff before giving up.
  */
+/** Methods injected wallet providers are known not to serve — MetaMask
+ *  answers `eth_maxPriorityFeePerGas` with -32601 AND logs a console error
+ *  for every attempt (one per write, via viem's `estimateFeesPerGas`).
+ *  Routing these straight to the public URLs skips the doomed round-trip and
+ *  the console noise; fallback semantics are unchanged (the public leg
+ *  already served them). */
+const WALLET_UNSUPPORTED_METHODS: ReadonlySet<string> = new Set(["eth_maxPriorityFeePerGas"]);
+
 export function createResilientTransport(options: ResilientTransportOptions): Transport {
   const { chainId, urls, getWalletProvider, httpFactory } = options;
   const trackedLower: ReadonlySet<string> = new Set(
@@ -434,7 +442,7 @@ export function createResilientTransport(options: ResilientTransportOptions): Tr
         const { method, params } = args as { method: string; params?: unknown };
         let lastError: unknown;
         const wallet = getWalletProvider?.() ?? null;
-        if (wallet) {
+        if (wallet && !WALLET_UNSUPPORTED_METHODS.has(method)) {
           try {
             return await walletRequest(wallet, chainId, method, params, trackedLower);
           } catch (err) {

@@ -110,6 +110,11 @@ enum EscrowStatus {
   DisputeEndedPublisherWon = 6,
   AwaitingFinalization = 7,
 }
+enum ListingStatus {
+  Active = 0,
+  Sold = 1,
+  Delisted = 2,
+}
 
 // Statuses where the buyer's purchase (`escrow.amount`) is STILL held by the
 // contract (not yet routed to a winner's `pendingWithdrawals`). The struct's
@@ -434,6 +439,45 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
     }
   }
 
+  /// SR3 demote-on-slash: consistency closure — every listing's DLL node must
+  /// live in the sentinel its status + stake dictate, after EVERY transition:
+  ///   Active   ⇒ listId 3 ⟺ stakedWei < snapshotCourtCost + snapshotDeterrence
+  ///   Sold     ⇒ listId 1
+  ///   Delisted ⇒ listId 2
+  /// Catches a settlement path that slashes the base below the perfect-trust
+  /// threshold without re-homing the node (the `_unlockStake` demote this
+  /// harness's Phase-3 fallback exercises: L0 zeroed while Active) or a
+  /// re-home against the wrong status. The gate exposes no per-node getter, so
+  /// membership is decoded by paging all four sentinels via `getListings` and
+  /// cross-checked against the O(1) `sentinelLength` counters (a >20-listing
+  /// sentinel would fail the coverage check loudly, not under-assert).
+  async function assertDllHomeConsistency(): Promise<void> {
+    const home = new Map<bigint, number>();
+    for (let sentinel = 0; sentinel < 4; sentinel++) {
+      const [, idxs] = await contract.getListings(sentinel, 20, false);
+      for (const idx of idxs) home.set(idx, sentinel);
+      expect(BigInt(idxs.length), `sentinel ${sentinel} fetch covers its whole list`).to.eq(
+        await contract.sentinelLength(sentinel),
+      );
+    }
+    for (const lid of ledger.listingIds) {
+      const listing = await contract.listings(lid);
+      const listId = home.get(BigInt(lid));
+      if (Number(listing.status) === ListingStatus.Active) {
+        const threshold = listing.snapshotCourtCostWei + listing.snapshotDeterrenceWei;
+        const expected = listing.stakedWei < threshold ? 3 : 0;
+        expect(
+          listId,
+          `Active listing ${lid} home (stake ${listing.stakedWei} vs threshold ${threshold})`,
+        ).to.eq(expected);
+      } else if (Number(listing.status) === ListingStatus.Sold) {
+        expect(listId, `Sold listing ${lid} home`).to.eq(1);
+      } else {
+        expect(listId, `Delisted listing ${lid} home`).to.eq(2);
+      }
+    }
+  }
+
   /// Run `fn` (one state transition) then assert solvency. M22.2a extends the
   /// equation by changing ONLY this wrapper (extraTerms), not every call site:
   /// `Σ publisherAppealHeldWei` enters via extraTerms. M22.3 pushes the
@@ -445,7 +489,7 @@ describe("M22.1 — global solvency invariant (baseline)", () => {
       ledger,
       label,
       [await publisherAppealHeldSum()],
-      [assertReservationWithinStake, assertLockedStakeAggregate],
+      [assertReservationWithinStake, assertLockedStakeAggregate, assertDllHomeConsistency],
     );
   }
 

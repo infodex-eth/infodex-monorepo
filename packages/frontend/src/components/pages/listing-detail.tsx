@@ -10,7 +10,12 @@ import BuyPanel from "../listings/buy-panel";
 import { RatingBadge } from "../listings/rating-badge";
 import { arweaveUrl, fetchMetaEvidence, fetchPublicMd } from "@/lib/arweave/fetch";
 import { featuresFor, rpcUrlsFor } from "@/lib/chain-config";
-import { copiesLabel, listingStatusLabel, releaseStrategyLabel } from "@/lib/listings/labels";
+import {
+  availabilityLabel,
+  copiesLabel,
+  listingStatusLabel,
+  releaseStrategyLabel,
+} from "@/lib/listings/labels";
 import { fmtEth, formatPriceUSD, trimEth } from "@/lib/fmt";
 import { warmFheInstance } from "@/lib/publish";
 import { Card, OverCommitWarning, Tooltip } from "@/components/ui";
@@ -263,7 +268,7 @@ export default function ListingDetailPage({ params }: Props) {
       <Card tag="section" class="flex flex-wrap items-center gap-4 p-4">
         <div class="text-3xl font-bold text-success">{formattedPrice}</div>
         <div class="text-sm text-base-content/70">
-          {listing.numCopies.toString()} {listing.copies === 0 ? "copy" : "copies"} available
+          {availabilityLabel(listing.copies, listing.numCopies, { withSoldCount: true })}
         </div>
         <div class="text-sm text-base-content/70">
           {listing.liveEscrowCount.toString()} active escrow

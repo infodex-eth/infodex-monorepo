@@ -136,6 +136,40 @@ Registry resolving a burner EOA to the wallet that authorised
         `setAIVoters`. The full juror pool (token-based, drafted by
         stake) replaces this gate as §5 outstanding work (M19+).
 
+### burnerProxyFactory
+
+```solidity
+contract BurnerProxyFactory burnerProxyFactory
+```
+
+M26.0 (C1): canonical-proxy authenticator for `_resolveWallet`.
+        Without it, any contract returning a juror's burner EOA could
+        impersonate that juror and cast their ballot — a full takeover of
+        the 2-of-3 fast-lane quorum. `predictProxyAddress(burnerEOA)` is
+        the deterministic CREATE2 address the canonical `BurnerProxy`
+        must live at; gating `msg.sender` against it rejects any
+        non-canonical caller. Wired one-shot by `setBurnerProxyFactory`
+        (admin-gated, mirroring `setBurnerRegistry`), appended at the END
+        of storage to preserve the existing layout.
+
+### arbitrable
+
+```solidity
+contract IArbitrable arbitrable
+```
+
+M26.1 (Finding 2): the sole authorised arbitrable — the
+        `FHEListingsGate` that mints disputes via `raiseDispute`.
+        `createDispute` was unauthenticated, letting anyone mint a
+        dispute and spoof `d.arbitrable = msg.sender` (griefing /
+        `nextDisputeId` bloat). Gating `createDispute` on this slot
+        mirrors the `OnlyArbitrable` guard already on `appeal`. Wired
+        one-shot by `setArbitrable` (admin-gated, mirroring
+        `setBurnerProxyFactory`), appended at the END of storage — after
+        `burnerProxyFactory`; everything below is immutable/constant, so
+        the slot layout is preserved. NB: contract-level, distinct from
+        the per-dispute `Dispute.arbitrable` field.
+
 ### InsufficientFee
 
 ```solidity
@@ -223,6 +257,69 @@ Reverted when `setBurnerRegistry` is called after the registry
         is already set. Pinning the registry pointer is the
         non-upgradeable anchor that protects the FHE ACL recipient
         from a compromised admin key.
+
+### FactoryAlreadySet
+
+```solidity
+error FactoryAlreadySet()
+```
+
+M26.0 (C1): reverted by `setBurnerProxyFactory` once the factory
+        pointer is wired. One-shot for the same reason as
+        `RegistryAlreadySet` — the factory is the `_resolveWallet` auth
+        anchor; a hot swap would re-point the canonical-proxy gate.
+
+### InvalidBurnerProxyFactory
+
+```solidity
+error InvalidBurnerProxyFactory()
+```
+
+M26.0 (C1): reverted by `setBurnerProxyFactory` on a zero
+        address — the factory is mandatory for the canonical-proxy gate.
+
+### ArbitrableAlreadySet
+
+```solidity
+error ArbitrableAlreadySet()
+```
+
+M26.1 (Finding 2): reverted by `setArbitrable` once the
+        arbitrable pointer is wired. One-shot for the same reason as
+        `RegistryAlreadySet` — a hot swap would re-point the
+        `createDispute` auth gate to an attacker-chosen arbitrable.
+
+### InvalidArbitrable
+
+```solidity
+error InvalidArbitrable()
+```
+
+M26.1 (Finding 2): reverted by `setArbitrable` on a zero
+        address — the arbitrable is mandatory for the `createDispute` gate.
+
+### UnexpectedETH
+
+```solidity
+error UnexpectedETH()
+```
+
+M26.1 (L1): reverted by the `payable` `createDispute` / `appeal`
+        when ETH is attached. The court is not a fund custodian (the gate
+        is) and neither fn has a withdrawal path, so any attached ETH
+        would be permanently trapped — reject it at the door.
+
+### NotCanonicalProxy
+
+```solidity
+error NotCanonicalProxy()
+```
+
+M26.0 (C1): reverted by `_resolveWallet` when `msg.sender` is not
+        the canonical `BurnerProxy` for the burner it self-reports
+        (`msg.sender != burnerProxyFactory.predictProxyAddress(burner())`).
+        Closes the juror-impersonation hole — any contract could
+        otherwise return a juror's burner EOA and seize the 2-of-3 quorum.
 
 ### UnsupportedTierInV1
 
@@ -358,6 +455,44 @@ Wire the `BurnerRegistry` consulted by `castVote` to resolve
 | ---- | ---- | ----------- |
 | _registry | address | The deployed `BurnerRegistry` singleton. |
 
+### setBurnerProxyFactory
+
+```solidity
+function setBurnerProxyFactory(address _factory) external
+```
+
+M26.0 (C1): wire the `BurnerProxyFactory` that `_resolveWallet`
+        uses to authenticate the calling proxy as canonical. Admin-gated
+        and ONE-SHOT — subsequent calls revert `FactoryAlreadySet`,
+        mirroring `setBurnerRegistry`. The factory address is part of
+        every proxy's CREATE2 prediction, so it is the non-upgradeable
+        auth anchor; a hot swap would re-point the canonical-proxy gate.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| _factory | address | The deployed `BurnerProxyFactory` singleton. |
+
+### setArbitrable
+
+```solidity
+function setArbitrable(address _arbitrable) external
+```
+
+M26.1 (Finding 2): wire the sole authorised arbitrable — the
+        `FHEListingsGate` — that `createDispute` checks `msg.sender`
+        against. Admin-gated and ONE-SHOT — subsequent calls revert
+        `ArbitrableAlreadySet`, mirroring `setBurnerProxyFactory`. The
+        reverse of the gate's `setArbitrator(court)` wiring; without it
+        `raiseDispute → createDispute` reverts `OnlyArbitrable`.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| _arbitrable | address | The deployed `FHEListingsGate` singleton. |
+
 ### setAIVoters
 
 ```solidity
@@ -428,8 +563,11 @@ function _resolveWallet() internal view returns (address wallet)
 
 Resolve the wallet that owns the burner controlling
         `msg.sender` (a `BurnerProxy`). Reverts with
-        `BurnerNotRegistered` if the registry is unset, the caller is
-        not a proxy, or its burner has no recorded owner.
+        `BurnerNotRegistered` if the registry is unset or the burner
+        has no recorded owner, and with `NotCanonicalProxy` (M26.0,
+        C1) if `msg.sender` is not the factory's canonical proxy for
+        the burner it self-reports; a non-proxy caller reverts on the
+        `burner()` call itself.
 
 #### Return Values
 

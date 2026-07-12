@@ -4,63 +4,10 @@
 
 This contract guards listings and releases them upon purchase.
 
-### NumCopiesCategory
-
-```solidity
-enum NumCopiesCategory {
-  One,
-  N,
-  Infinite
-}
-```
-
-### ReleaseStrategy
-
-```solidity
-enum ReleaseStrategy {
-  SoftFinality,
-  SafeFinality,
-  HardFinality
-}
-```
-
-### ListingStatus
-
-```solidity
-enum ListingStatus {
-  Active,
-  Sold,
-  Delisted
-}
-```
-
-### Listing
-
-```solidity
-struct Listing {
-  bytes32 title;
-  euint128 keyCt;
-  address publisher;
-  bool exists;
-  enum FHEListingsGate.NumCopiesCategory copies;
-  uint64 numCopies;
-  enum FHEListingsGate.ReleaseStrategy releaseStrategy;
-  enum FHEListingsGate.ListingStatus status;
-  uint64 blockTimestampWhenPosted;
-  uint64 priceCentsUSD;
-  bytes12 iv;
-  uint32 liveEscrowCount;
-  bytes32 manifestId;
-  uint128 stakedWei;
-  uint128 snapshotCourtCostWei;
-  uint128 snapshotDeterrenceWei;
-}
-```
-
 ### listings
 
 ```solidity
-struct FHEListingsGate.Listing[] listings
+struct Listing[] listings
 ```
 
 ### buyerToBlockNumberAtSale
@@ -217,27 +164,18 @@ M22.4 (M-REP): O(1) per-publisher aggregate of currently-locked
         rep). NOT a solvency value-equation summand — a derived aggregate,
         asserted for consistency only (spec §4 trap #5).
 
-### RoundContribution
-
-Per-round appeal contributions. `ownTopUpWei` flows with the
-        appellant's stake (refunds with their side); `contingentTo-
-        OpponentWei` sits in the opposing side and refunds to the
-        appellant only if they are the final loser (game-theory.md
-        §"Appeals" contingent-contribution rule).
-
-```solidity
-struct RoundContribution {
-  address appellant;
-  uint128 ownTopUpWei;
-  uint128 contingentToOpponentWei;
-}
-```
-
 ### appealContributions
 
 ```solidity
-mapping(uint256 => mapping(uint8 => struct FHEListingsGate.RoundContribution)) appealContributions
+mapping(uint256 => mapping(uint8 => struct RoundContribution)) appealContributions
 ```
+
+Per-round appeal contributions. The `RoundContribution` type
+        moved to `GateTypes.sol` in M26.0b (shared with `SettlementLib`).
+        `ownTopUpWei` flows with the appellant's stake (refunds with
+        their side); `contingentToOpponentWei` sits in the opposing side
+        and refunds to the appellant only if they are the final loser
+        (game-theory.md §"Appeals" contingent-contribution rule).
 
 ### burnerRegistry
 
@@ -251,20 +189,43 @@ Registry resolving a burner EOA to the wallet that authorised it.
         the calling `BurnerProxy`. See M4 in
         `LISTING_FLOW_ROADMAP.md`.
 
-### ethPriceUsd8Dec
+### burnerProxyFactory
 
 ```solidity
-uint256 ethPriceUsd8Dec
+contract BurnerProxyFactory burnerProxyFactory
 ```
 
-M16.1: 8-decimal USD price of 1 ETH used to convert
-        priceCentsUSD → wei for listing purchase and create-time
-        snapshot. Was a `private constant`; now a storage var seeded
-        from the constructor and mutable via `setEthPriceUsd` (OG-only).
-        Settlement reads the frozen `snapshotCourtCostWei` /
-        `snapshotDeterrenceWei`, never this live price, so the setter
-        cannot perturb in-flight dispute payouts — it exists only to
-        demonstrate that drift-immunity (M16.4 case 10).
+M26.0 (C1): canonical-proxy authenticator for `_resolveWallet`.
+        `_resolveWallet` reads the self-reported `burner()` off
+        `msg.sender`, so without this check ANY contract that returns a
+        victim's burner EOA could impersonate that wallet and drain its
+        listing stake (`delistListing`). The factory's
+        `predictProxyAddress(burnerEOA)` is the deterministic CREATE2
+        address the canonical `BurnerProxy` must live at; gating
+        `msg.sender` against it rejects any non-canonical caller. Wired
+        one-shot by `setBurnerProxyFactory` (OG-gated, mirroring
+        `setBurnerRegistry`), appended at the END of storage to preserve
+        the existing layout.
+
+### priceFeed
+
+```solidity
+contract AggregatorV3Interface priceFeed
+```
+
+M25.0: live ETH/USD price source — a Chainlink `AggregatorV3`
+        feed (8-decimal USD per ETH), read on every `createListing`
+        (create-time snapshot) and `buyListing` (live price). Replaces
+        the admin-set `ethPriceUsd8Dec` scalar + its `setEthPriceUsd`
+        setter (M16.1/M22.0), so the displayed price (the frontend reads
+        `currentEthPriceUsd8Dec()`) and the settlement price can no longer
+        drift apart, and there is no admin price path left to perturb it.
+        Chainlink ETH/USD is already 8-dec → maps 1:1 onto the old scalar
+        (no rescale). Settlement still reads the frozen per-listing
+        `snapshotCourtCostWei` / `snapshotDeterrenceWei`, never this live
+        feed, so in-flight dispute payouts are unaffected by a price move.
+        Immutable: wired once at deploy (Sepolia ETH/USD on testnet; a
+        `MockV3Aggregator` on localhost/hardhat — see `deploy/deploy.ts`).
 
 ### disputeWindow
 
@@ -300,7 +261,7 @@ uint64 hardFinalityBlocks
 ### constructor
 
 ```solidity
-constructor(uint64 _disputeWindow, uint48 _appealWindow, uint64 _safeFinalityBlocks, uint64 _hardFinalityBlocks, uint256 _ethPriceUsd8Dec) public
+constructor(uint64 _disputeWindow, uint48 _appealWindow, uint64 _safeFinalityBlocks, uint64 _hardFinalityBlocks, address _priceFeed) public
 ```
 
 #### Parameters
@@ -311,7 +272,7 @@ constructor(uint64 _disputeWindow, uint48 _appealWindow, uint64 _safeFinalityBlo
 | _appealWindow | uint48 | Seconds the appeal/retrial window stays open                            (threaded into `EscrowLib.resolveDispute`). |
 | _safeFinalityBlocks | uint64 | Block-delta for SafeFinality content release. |
 | _hardFinalityBlocks | uint64 | Block-delta for HardFinality content release. |
-| _ethPriceUsd8Dec | uint256 | Initial 8-decimal USD price of 1 ETH                            (production default `2000_00000000`). |
+| _priceFeed | address | M25.0: Chainlink ETH/USD `AggregatorV3` feed                            (8-decimal USD per ETH). Sepolia ETH/USD on                            testnet; a `MockV3Aggregator` on localhost. |
 
 ### NotOg
 
@@ -360,6 +321,16 @@ error PaymentFailed()
 ```solidity
 error SenderAlreadyBoughtIt()
 ```
+
+### SelfPurchase
+
+```solidity
+error SelfPurchase()
+```
+
+M26.1 (Finding 4): reverted by `buyListing` when the caller is
+        the listing's own publisher — closes the self-purchase rating
+        sybil (self-buy → self-approve → self-rate).
 
 ### ListingIsSoldOut
 
@@ -453,6 +424,40 @@ Reverted when `setBurnerRegistry` is called after the registry
         non-upgradeable anchor that protects the FHE ACL recipient
         from a compromised OG key.
 
+### FactoryAlreadySet
+
+```solidity
+error FactoryAlreadySet()
+```
+
+M26.0 (C1): reverted by `setBurnerProxyFactory` once the factory
+        pointer is wired. One-shot for the same reason as
+        `RegistryAlreadySet` — the factory is the auth anchor for
+        `_resolveWallet`, so a hot swap would let a compromised OG key
+        re-point the canonical-proxy check.
+
+### InvalidBurnerProxyFactory
+
+```solidity
+error InvalidBurnerProxyFactory()
+```
+
+M26.0 (C1): reverted by `setBurnerProxyFactory` on a zero
+        address — the factory is mandatory for the `_resolveWallet`
+        canonical-proxy gate.
+
+### NotCanonicalProxy
+
+```solidity
+error NotCanonicalProxy()
+```
+
+M26.0 (C1): reverted by `_resolveWallet` when `msg.sender` is not
+        the canonical `BurnerProxy` for the burner it self-reports — i.e.
+        `msg.sender != burnerProxyFactory.predictProxyAddress(burner())`.
+        Closes the unauthenticated-impersonation hole (any contract could
+        otherwise return a victim's burner EOA and drain its stake).
+
 ### ArbitratorAlreadySet
 
 ```solidity
@@ -480,10 +485,41 @@ M22.0 (M3): reverted when `setArbitrator` is wired to the zero
 error EthPriceOutOfBounds()
 ```
 
-M22.0 (M4): reverted when `setEthPriceUsd` (or the constructor)
-        is given a price outside `[MIN_ETH_PRICE_USD_8_DEC,
-        MAX_ETH_PRICE_USD_8_DEC]`. A zero (or absurd) price bricks every
-        buy/create via the `weiPerCent = 1e24 / ethPriceUsd8Dec` divide.
+M22.0 (M4): reverted by `_ethPriceUsd8Dec()` when the Chainlink
+        feed answer is outside `[MIN_ETH_PRICE_USD_8_DEC,
+        MAX_ETH_PRICE_USD_8_DEC]`. A zero (or absurd) price would brick
+        every buy/create via the `weiPerCent = 1e24 / price` divide.
+
+### StalePriceFeed
+
+```solidity
+error StalePriceFeed()
+```
+
+M25.0: reverted by `_ethPriceUsd8Dec()` when the latest Chainlink
+        round is older than `MAX_PRICE_STALENESS` — the feed is frozen /
+        dead and the price cannot be trusted for a buy/create.
+
+### InvalidPriceFeed
+
+```solidity
+error InvalidPriceFeed()
+```
+
+M25.0: reverted when the price feed is wired to the zero address
+        (constructor) or returns a non-positive answer / uninitialized
+        round (`_ethPriceUsd8Dec()`).
+
+### DisputeNotLive
+
+```solidity
+error DisputeNotLive()
+```
+
+M25.0: reverted by `submitEvidence` when the escrow is not in a
+        live-dispute state (`InDispute` / `AwaitingRetrial` /
+        `AwaitingFinalization`). Evidence is meaningless before a dispute
+        exists or after it has settled (Kleros / ERC-1497 alignment).
 
 ### InvalidManifestId
 
@@ -619,24 +655,34 @@ Wire the `JurorCourt` arbitrator. OG-gated and ONE-SHOT (M22.0
 | ---- | ---- | ----------- |
 | _arbitrator | address | The deployed `JurorCourt`. |
 
-### setEthPriceUsd
+### _ethPriceUsd8Dec
 
 ```solidity
-function setEthPriceUsd(uint256 _ethPriceUsd8Dec) external
+function _ethPriceUsd8Dec() internal view returns (uint256)
 ```
 
-M16.1: update the live ETH/USD price (8 decimals). OG-only.
-        Only `createListing` (snapshotting fresh costs) and `buyListing`
-        (computing the purchase price) read it; every dispute payout
-        reads the per-listing snapshot frozen at create time, so this
-        setter cannot retroactively perturb an in-flight settlement.
-        M22.0 (M4): bounded — see `_requireSaneEthPrice`.
+M25.0: read the live ETH/USD price (8-decimal USD per ETH) from
+        the Chainlink feed, reverting on a non-positive answer / unset
+        round (`InvalidPriceFeed`), a stale round (`StalePriceFeed`,
+        > `MAX_PRICE_STALENESS`), or a value outside the sane
+        `[MIN, MAX]` band (`EthPriceOutOfBounds`). `createListing`
+        snapshots it at create time; `buyListing` recomputes the live
+        purchase price from it. Dispute payouts read the per-listing
+        snapshot, never this — so a price move cannot perturb an
+        in-flight settlement.
 
-#### Parameters
+### currentEthPriceUsd8Dec
 
-| Name | Type | Description |
-| ---- | ---- | ----------- |
-| _ethPriceUsd8Dec | uint256 | New 8-decimal USD price of 1 ETH. |
+```solidity
+function currentEthPriceUsd8Dec() external view returns (uint256)
+```
+
+M25.0: the live Chainlink ETH/USD price (8-decimal USD per ETH)
+        the contract will charge on `buyListing` and snapshot on
+        `createListing`. The frontend reads THIS getter (was the
+        `ethPriceUsd8Dec` storage getter) so the displayed price equals
+        the settlement price — no static / admin-set drift. Reverts on a
+        stale / out-of-band / invalid feed (see `_ethPriceUsd8Dec`).
 
 ### _requireSaneEthPrice
 
@@ -646,9 +692,9 @@ function _requireSaneEthPrice(uint256 priceUsd8Dec) internal pure
 
 M22.0 (M4): revert unless `priceUsd8Dec` is within the sane
         `[MIN_ETH_PRICE_USD_8_DEC, MAX_ETH_PRICE_USD_8_DEC]` band. The
-        non-zero floor guards `weiPerCent = 1e24 / ethPriceUsd8Dec`
-        against a div-by-zero brick (and against a fat-fingered tiny
-        price exploding the wei conversion).
+        non-zero floor guards `weiPerCent = 1e24 / price` against a
+        div-by-zero brick (and against a wildly-wrong feed value
+        exploding the wei conversion).
 
 ### setBurnerRegistry
 
@@ -669,6 +715,26 @@ Wire the `BurnerRegistry` consulted by `createListing` to
 | Name | Type | Description |
 | ---- | ---- | ----------- |
 | _registry | address | The deployed `BurnerRegistry` singleton. |
+
+### setBurnerProxyFactory
+
+```solidity
+function setBurnerProxyFactory(address _factory) external
+```
+
+M26.0 (C1): wire the `BurnerProxyFactory` that `_resolveWallet`
+        uses to authenticate the calling proxy as canonical. OG-gated
+        and ONE-SHOT — subsequent calls revert `FactoryAlreadySet`,
+        mirroring `setBurnerRegistry`. The factory address is part of
+        every proxy's CREATE2 prediction, so it is the non-upgradeable
+        auth anchor; a hot swap would let a compromised OG key re-point
+        the canonical-proxy gate.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| _factory | address | The deployed `BurnerProxyFactory` singleton. |
 
 ### ogWithdraw
 
@@ -739,7 +805,7 @@ M23.1: emitted when a publisher repoints their off-chain profile manifest.
 ### ListingPosted
 
 ```solidity
-event ListingPosted(address publisher, uint64 listingIdx, enum FHEListingsGate.ReleaseStrategy releaseStrategy, uint64 priceCentsUSD, enum FHEListingsGate.NumCopiesCategory copies, uint64 numCopies, uint64 blockTimestampWhenPosted)
+event ListingPosted(address publisher, uint64 listingIdx, enum ReleaseStrategy releaseStrategy, uint64 priceCentsUSD, enum NumCopiesCategory copies, uint64 numCopies, uint64 blockTimestampWhenPosted)
 ```
 
 ### CopyPurchased
@@ -850,7 +916,7 @@ Two-round no-majority fallback: the listing price was split
 ### createListing
 
 ```solidity
-function createListing(bytes32 title, uint64 priceCentsUSD, enum FHEListingsGate.NumCopiesCategory copies, enum FHEListingsGate.ReleaseStrategy releaseStrategy, uint64 numCopies, externalEuint128 inputKeyCt, bytes inputProof, bytes12 iv, bytes32 manifestId, string metaEvidenceURI) external payable
+function createListing(bytes32 title, uint64 priceCentsUSD, enum NumCopiesCategory copies, enum ReleaseStrategy releaseStrategy, uint64 numCopies, externalEuint128 inputKeyCt, bytes inputProof, bytes12 iv, bytes32 manifestId, string metaEvidenceURI) external payable
 ```
 
 ### _resolveWallet
@@ -861,8 +927,11 @@ function _resolveWallet() internal view returns (address wallet)
 
 Resolve the wallet that owns the burner controlling
         `msg.sender` (a `BurnerProxy`). Reverts with
-        `BurnerNotRegistered` if the registry is unset, the caller is
-        not a proxy, or its burner has no recorded owner.
+        `BurnerNotRegistered` if the registry is unset or the burner
+        has no recorded owner, and with `NotCanonicalProxy` (M26.0,
+        C1) if `msg.sender` is not the factory's canonical proxy for
+        the burner it self-reports; a non-proxy caller reverts on the
+        `burner()` call itself.
 
 #### Return Values
 
@@ -1010,17 +1079,6 @@ Final 50/50 fallback for an abandoned `AwaitingRetrial` whose
         untouched per game-theory.md §"Appeals" closing paragraph — this
         is the equilibrium that disincentivises griefing the appeal path.
 
-### _applyContingentSettlement
-
-```solidity
-function _applyContingentSettlement(uint256 escrowId, uint64 listingIdx, uint256 disputeID, struct FHEListingsGate.Listing listing, address buyer, uint256 ruling, address[] majority) internal
-```
-
-Settle helper: the contingent-refund walk + juror/platform
-        routing for `finalizeIfAppealWindowClosed`. Kept separate so
-        the body of finalize fits inside the stack-depth budget after
-        the local snapshots.
-
 ### _disputeIdForEscrow
 
 ```solidity
@@ -1107,13 +1165,13 @@ function allowBuyerToAccess(uint64 listingIdx) public
 ### getListing
 
 ```solidity
-function getListing(uint64 idx) public view returns (struct FHEListingsGate.Listing)
+function getListing(uint64 idx) public view returns (struct Listing)
 ```
 
 ### getListings
 
 ```solidity
-function getListings(uint64 nodeIdxStart, uint16 cnt, bool isSearchDirectionPast) public view returns (struct FHEListingsGate.Listing[] listingsOut, uint64[] idxsOut)
+function getListings(uint64 nodeIdxStart, uint16 cnt, bool isSearchDirectionPast) public view returns (struct Listing[] listingsOut, uint64[] idxsOut)
 ```
 
 Fetches a page of listings via the doubly-linked list, paired with
@@ -1131,8 +1189,26 @@ Fetches a page of listings via the doubly-linked list, paired with
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
-| listingsOut | struct FHEListingsGate.Listing[] | The fetched Listing structs, in traversal order. |
+| listingsOut | struct Listing[] | The fetched Listing structs, in traversal order. |
 | idxsOut | uint64[] | Parallel array of indices into the `listings` storage array; `idxsOut[i]`                 is the canonical `listingIdx` for `listingsOut[i]` and can be passed to                 `buyListing`. |
+
+### sentinelLength
+
+```solidity
+function sentinelLength(uint8 listId) external view returns (uint64)
+```
+
+M24.6 (S3): the live number of listings in a sentinel's list.
+        Passthrough to the `internal` lib view (`linkedListings` is
+        `private`). Powers the frontend "showing X of Y" total, the
+        pagination terminal condition, the under-staked count, and the
+        publisher-gallery total (all consumed in M24.7).
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| listId | uint8 | 0 unsold, 1 sold, 2 delisted, 3 under-staked active        (reverts `SentinelIdxOOB` for `listId >= 4`). |
 
 ### getBuyerPurchaseCount
 
@@ -1171,6 +1247,51 @@ M21.1: a page of the buyer's escrowIds, oldest-first (append
 | buyer | address | The buyer wallet. |
 | start | uint256 | Index into the buyer's escrow array to start from; `start >=              length` returns an empty array (not a revert). |
 | count | uint256 | Maximum number of escrowIds to return, capped at              `MAX_BUYER_ESCROWS_IN_FETCH` (0 or above-cap reverts). |
+
+#### Return Values
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| out | uint256[] | The escrowIds in `[start, start + count)` clamped to length. |
+
+### getListingEscrowCount
+
+```solidity
+function getListingEscrowCount(uint64 listingIdx) external view returns (uint256)
+```
+
+M24.6 (S2a): number of escrows (purchases) recorded against a
+        listing. Backs the publisher dispute surface's deterministic
+        per-listing enumeration (M24.7's `findListingEscrows`).
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| listingIdx | uint64 | The listing's canonical index. |
+
+#### Return Values
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| [0] | uint256 | The length of the listing's escrow index. |
+
+### getListingEscrows
+
+```solidity
+function getListingEscrows(uint64 listingIdx, uint256 start, uint256 count) external view returns (uint256[] out)
+```
+
+M24.6 (S2a): a page of a listing's escrowIds, oldest-first
+        (append order). Mirrors `getBuyerEscrows` exactly.
+
+#### Parameters
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| listingIdx | uint64 | The listing's canonical index. |
+| start | uint256 | Index into the listing's escrow array to start from; `start              >= length` returns an empty array (not a revert). |
+| count | uint256 | Maximum number of escrowIds to return, capped at              `MAX_LISTING_ESCROWS_IN_FETCH` (0 or above-cap reverts). |
 
 #### Return Values
 

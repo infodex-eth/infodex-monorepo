@@ -30,6 +30,7 @@ struct Escrow {
   uint96 amount;
   uint96 buyerDisputeFee;
   uint48 retrialDeadline;
+  uint8 ratingPlusOne;
   uint128 reservedCoverageWei;
 }
 ```

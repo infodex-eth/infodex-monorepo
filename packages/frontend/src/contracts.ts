@@ -394,7 +394,7 @@ export const BurnerRegistry = {
 } as const;
 
 export const DoublyLinkedListingsLib = {
-  address: "0xCA0Ea5986814240c29AC57d6c9C8bAF7E459E446",
+  address: "0x2985f550312272F28820D7Ac46c3e47C7a22E3cf",
   abi: [
   {
     "inputs": [],
@@ -589,7 +589,7 @@ export const EscrowLib = {
 } as const;
 
 export const FHEListingsGate = {
-  address: "0x568b9e38575b9190C5DA35Aa9B8c6ca4F8AB7A5c",
+  address: "0x159D495C250BF54Ff3B1c52B5F11c091C7aDcF13",
   abi: [
   {
     "inputs": [
@@ -2661,7 +2661,7 @@ export const FHEListingsGate = {
 } as const;
 
 export const JurorCourt = {
-  address: "0xdAA4aCA492C69d00FC75EDd13c16B2b6e3959326",
+  address: "0x3B539D3b51E59aE23204Fd97D6233e044Cb5FD8E",
   abi: [
   {
     "inputs": [

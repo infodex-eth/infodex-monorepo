@@ -39,3 +39,19 @@ export function releaseStrategyLabel(strategy: number): string {
 export function copiesLabel(copies: number): string {
   return COPIES_LABEL[copies] ?? String(copies);
 }
+
+/** Availability line for the listing card + detail page. On-chain `numCopies`
+ *  is a REMAINING count for One/N listings but a SOLD counter for Infinite
+ *  ones (`FHEListingsGate.buyListing` increments it per sale), so rendering it
+ *  as "available" showed 0-then-growing for unlimited listings. Branch on the
+ *  category instead; `withSoldCount` appends the sold tally (detail page). */
+export function availabilityLabel(
+  copies: number,
+  numCopies: bigint,
+  opts?: { withSoldCount?: boolean }
+): string {
+  if (copies === 2) {
+    return `unlimited available${opts?.withSoldCount ? ` — ${numCopies.toString()} sold` : ""}`;
+  }
+  return `${numCopies.toString()} ${numCopies === 1n ? "copy" : "copies"} available`;
+}

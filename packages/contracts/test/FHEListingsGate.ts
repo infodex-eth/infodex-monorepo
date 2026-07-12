@@ -2164,6 +2164,125 @@ describe("FHEListingsGate (SR1 per-listing stake binding + snapshot dispute cost
     });
   });
 
+  // ============ SR3 demote-on-slash — settlement re-homes the DLL node ============
+  // A dispute-settlement slash (buyer-wins / appeal-fallback) can drop an
+  // Active listing's stakedWei below `snapshotCourtCostWei +
+  // snapshotDeterrenceWei` while its node still sits in sentinel 0. Before the
+  // `_unlockStake` demote, the next threshold-crossing topUpStake hit
+  // moveToFullyStaked's strict `listId == 3` guard and reverted
+  // ListingNodeWrongList (0x04cf796f — the live Sepolia crash this regresses).
+  describe("SR3 demote-on-slash — slash re-homes the node to sentinel 3", () => {
+    const price = 100_00n;
+    const cc = courtCostWeiFor(price);
+    const dt = deterrenceWeiFor(price);
+    const costWei = price * WEI_PER_CENT;
+    const threshold = cc + dt;
+
+    /// Publish a fully-staked Infinite listing (idx 0, sentinel 0), buy it
+    /// wallet-direct with floor 0, and raise the dispute (dispute 0).
+    async function openDisputedListing() {
+      const args = await makeArgs({
+        priceCentsUSD: price,
+        copies: NumCopiesCategory.Infinite,
+        numCopies: 0n,
+      });
+      await createListingViaProxy(contract, aliceProxy, signers.aliceBurner, args, {
+        value: threshold,
+      });
+      await contract.connect(signers.bob).buyListing(0n, 0n, { value: costWei });
+      await contract
+        .connect(signers.bob)
+        .raiseDispute(0, CourtTier.Small, "ar://evidence", { value: cc + dt });
+      expect(await contract.sentinelLength(0)).to.eq(1n);
+      expect(await contract.sentinelLength(3)).to.eq(0n);
+    }
+
+    it("buyer-wins slash below threshold demotes; threshold-crossing topUp re-promotes", async () => {
+      await openDisputedListing();
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 2n, ai1: 2n },
+        signers.deployer,
+      );
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.finalizeIfAppealWindowClosed(0);
+
+      // Full cc + dt slash on the fully-staked listing; Infinite → still Active.
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(0n);
+      expect(listing.status).to.eq(ListingStatus.Active);
+
+      // The settlement demoted the node: default feed empty, sentinel 3 holds it.
+      expect(await contract.sentinelLength(0)).to.eq(0n);
+      expect(await contract.sentinelLength(3)).to.eq(1n);
+      const [unsold] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      expect(unsold.length).to.eq(0);
+      const [underStaked, underStakedIdxs] = await contract.getListings(
+        SENTINEL_UNDERSTAKED_IDX,
+        5,
+        false,
+      );
+      expect(underStaked.length).to.eq(1);
+      expect(underStakedIdxs[0]).to.eq(0n);
+
+      // Partial re-stake below the threshold stays in sentinel 3.
+      await contract.connect(signers.charlie).topUpStake(0n, { value: cc });
+      expect(await contract.sentinelLength(3)).to.eq(1n);
+
+      // Threshold-crossing top-up succeeds and re-promotes (the live crash).
+      await expect(contract.connect(signers.charlie).topUpStake(0n, { value: dt })).to.not.be
+        .reverted;
+      expect(await contract.sentinelLength(0)).to.eq(1n);
+      expect(await contract.sentinelLength(3)).to.eq(0n);
+      const [promoted, promotedIdxs] = await contract.getListings(SENTINEL_UNSOLD_IDX, 5, false);
+      expect(promoted.length).to.eq(1);
+      expect(promotedIdxs[0]).to.eq(0n);
+      expect((await contract.listings(0)).stakedWei).to.eq(threshold);
+    });
+
+    it("appeal-fallback zeroing the sole escrow's base demotes; topUp re-promotes", async () => {
+      await openDisputedListing();
+      // Round 0: no majority (1 seller + 1 buyer + abstain) → AwaitingRetrial.
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 1n, ai1: 2n },
+        signers.deployer,
+      );
+      // Buyer tie-appeals wallet-direct (M22.2b), free.
+      await contract.connect(signers.bob).appeal(0, CourtTier.Small);
+      // Round 1: no majority again → round-1 abandonment is a fallback trigger (H3).
+      await ruleViaCourt(
+        courtContract,
+        courtAddress,
+        voters,
+        0,
+        { admin: 1n, ai1: 2n },
+        signers.deployer,
+      );
+      await time.increase(24 * 60 * 60 + 10);
+      await contract.executeAppealFallback(0);
+
+      // Sole live escrow → the whole base refunded to the publisher, stake 0.
+      const listing = await contract.listings(0);
+      expect(listing.stakedWei).to.eq(0n);
+      expect(listing.status).to.eq(ListingStatus.Active);
+      expect(await contract.sentinelLength(0)).to.eq(0n);
+      expect(await contract.sentinelLength(3)).to.eq(1n);
+
+      // Re-staking across the threshold promotes back to the default feed.
+      await expect(contract.connect(signers.bob).topUpStake(0n, { value: threshold })).to.not.be
+        .reverted;
+      expect(await contract.sentinelLength(0)).to.eq(1n);
+      expect(await contract.sentinelLength(3)).to.eq(0n);
+    });
+  });
+
   // ==================== M21.1 — on-chain getters + flags ====================
   // Bounded, log-independent reads backing M21.2's frontend rewrite: per-buyer
   // escrow index, (listing, buyer) -> escrowId restore, escrow -> disputeId, and

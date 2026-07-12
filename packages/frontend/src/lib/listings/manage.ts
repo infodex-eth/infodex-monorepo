@@ -43,7 +43,14 @@ import {
   type WalletClient,
 } from "viem";
 
-import { BurnerProxy, FHEListingsGate } from "@/contracts";
+import {
+  BurnerProxy,
+  DoublyLinkedListingsLib,
+  EscrowLib,
+  FHEListingsGate,
+  JurorCourt,
+  SettlementLib,
+} from "@/contracts";
 import {
   createBurnerBroadcaster,
   encodeExecuteBatch,
@@ -196,8 +203,19 @@ interface ExecuteBatchInput {
 /** Merged ABI for the pre-broadcast `executeBatch` simulation. The proxy
  *  re-reverts with the inner callee's revert data verbatim, so appending the
  *  gate's error defs lets viem decode `NotPublisher` / `HasLiveEscrows` /
- *  `BurnerNotRegistered` / `NotCanonicalProxy` into a named custom error. */
-const EXECUTE_BATCH_SIM_ABI = [...BurnerProxy.abi, ...FHEListingsGate.abi] as Abi;
+ *  `BurnerNotRegistered` / `NotCanonicalProxy` into a named custom error.
+ *  The gate's externally-linked libraries declare their own errors, which the
+ *  gate ABI does NOT inline — without their defs a bubbled lib revert
+ *  surfaces as a raw selector (e.g. `ListingNodeWrongList` as `0x04cf796f`),
+ *  so their ABIs are spread in too. */
+const EXECUTE_BATCH_SIM_ABI = [
+  ...BurnerProxy.abi,
+  ...FHEListingsGate.abi,
+  ...DoublyLinkedListingsLib.abi,
+  ...EscrowLib.abi,
+  ...SettlementLib.abi,
+  ...JurorCourt.abi,
+] as Abi;
 
 /** A revert (decoded custom error, require string, or empty revert data) —
  *  as opposed to a transport/rpc fault — anywhere in a viem error chain.

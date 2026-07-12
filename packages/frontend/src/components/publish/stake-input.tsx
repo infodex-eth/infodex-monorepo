@@ -10,7 +10,7 @@
 
 import { useMemo } from "preact/hooks";
 import { formatEther, parseEther } from "viem";
-import { suggestedStakeWei } from "@/lib/publish";
+import { stakeThresholdWei, suggestedStakeWei } from "@/lib/publish";
 import { Tooltip } from "@/components/ui";
 
 interface Props {
@@ -58,19 +58,25 @@ export function StakeInput({
   );
 
   const parsedWei = useMemo(() => tryParseWei(value), [value]);
-  const underStaked = parsedWei !== null && recommendedWei !== null && parsedWei < recommendedWei;
+  // Warn against the EXACT contract threshold, not the buffered suggestion —
+  // a hand-typed stake that just clears the cutoff is not under-staked.
+  const thresholdWei = useMemo(
+    () => (weiPerCent !== null ? stakeThresholdWei(priceCentsUSD, weiPerCent) : null),
+    [priceCentsUSD, weiPerCent]
+  );
+  const underStaked = parsedWei !== null && thresholdWei !== null && parsedWei < thresholdWei;
 
   return (
     <div class="form-control w-full">
       <div class="label gap-0 flex flex-col items-start">
         <span class="label-text inline-flex gap-1">
           Stake (ETH)
-          <Tooltip tip="The ETH you lock to back disputes on this listing — it covers the snapshot court cost plus deterrence. Stake below the recommended amount and the listing lands in the low-trust feed." />
+          <Tooltip tip="The ETH you lock to back disputes on this listing — it covers the snapshot court cost plus deterrence. Stake below that threshold and the listing lands in the low-trust feed; the suggestion adds a little headroom for ETH-price drift while you publish." />
         </span>
         {/* daisyUI 5's .label sets white-space:nowrap — undo it here or this
             long hint can't wrap and extrudes past the form on small screens */}
         <span class="text-base-content/60 whitespace-normal">
-          recommended {recommendedEth ?? "…"} ETH (covers snapshot court cost + deterrence)
+          recommended {recommendedEth ?? "…"} ETH (court cost + deterrence + price-drift headroom)
         </span>
       </div>
       <label class={`input input-bordered flex items-center gap-2${error ? " input-error" : ""}`}>

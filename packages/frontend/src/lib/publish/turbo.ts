@@ -52,10 +52,23 @@ export function _resetTurboCachesForTesting(): void {
   _freeUploadLimitCache = null;
 }
 
+/** Why billable Turbo ops fail on a chain with `turboEnabled` but no Payment
+ *  Service URL (Sepolia since ArDrive's dev service went DNS-dead, 2026-07).
+ *  Exported so tests + UI can pin the exact copy the publish status panel
+ *  surfaces. */
+export const TURBO_PAYMENT_UNAVAILABLE_MSG =
+  "Turbo's Payment Service is unavailable on this network — ArDrive's testnet " +
+  "service (payment.ardrive.dev) has been DNS-dead since 2026-07 with no " +
+  "successor. Uploads within the free tier (~105 KiB per item) still work; " +
+  "set VITE_TURBO_PAYMENT_URL when a replacement ships.";
+
 function paymentBaseFor(chainId: number): string {
-  const url = featuresFor(chainId).turboPaymentBaseUrl;
-  if (!url) throw new Error(`Turbo not enabled for chainId ${chainId}`);
-  return url;
+  const features = featuresFor(chainId);
+  if (!features.turboEnabled) throw new Error(`Turbo not enabled for chainId ${chainId}`);
+  // turboEnabled without a Payment Service base = uploads work, payment
+  // features don't (Sepolia's default since the payment.ardrive.dev outage).
+  if (!features.turboPaymentBaseUrl) throw new Error(TURBO_PAYMENT_UNAVAILABLE_MSG);
+  return features.turboPaymentBaseUrl;
 }
 
 /** Rethrow a Payment-Service failure with the service URL + operation named.
@@ -140,6 +153,10 @@ export async function getTurboPaymentWallet({
 export async function warmTurboSdk({ chainId }: { chainId: number }): Promise<void> {
   if (!featuresFor(chainId).turboEnabled) return;
   await _sdkLoader();
+  // No Payment Service on this chain (Sepolia since 2026-07) — skip the
+  // hosted-wallet prefetch: a doomed fetch would only log browser-level
+  // network errors on every publish-page mount.
+  if (!featuresFor(chainId).turboPaymentBaseUrl) return;
   await getTurboPaymentWallet({ chainId }).catch(() => undefined);
 }
 

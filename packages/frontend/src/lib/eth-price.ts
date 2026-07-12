@@ -30,8 +30,11 @@ import { useViem } from "@/components/providers/viem-provider";
  *  `lib/purchase/escrow.ts` / `purchases.ts`. Reverts if the gate has no code on
  *  this chain (mainnet has no deploy) OR (M25.0) if the Chainlink feed is stale /
  *  out-of-band / invalid; callers treat either as "price unknown" and gate their
- *  write UI accordingly. */
-async function readWeiPerCent(publicClient: PublicClient): Promise<bigint> {
+ *  write UI accordingly. Exported for click-time re-quotes: the publish page's
+ *  "Use suggested" re-reads here so the stake suggestion doesn't ride the
+ *  mount-time price of `useWeiPerCent` (which can be arbitrarily stale by the
+ *  time the user clicks). */
+export async function readWeiPerCent(publicClient: PublicClient): Promise<bigint> {
   const ethPriceUsd8Dec = await publicClient.readContract({
     address: FHEListingsGate.address,
     abi: FHEListingsGate.abi,

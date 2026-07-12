@@ -1,23 +1,32 @@
 // Per-listing stake helpers (M13).
 //
-// Mirrors the wei-formula `FHEListingsGate.createListing` uses to
-// compute `snapshotCourtCostWei + snapshotDeterrenceWei` so the publish
-// page can suggest a stake that just clears SR3's under-staked
-// sentinel:
+// Mirrors the wei-formula `FHEListingsGate.createListing` uses to compute
+// `snapshotCourtCostWei + snapshotDeterrenceWei` — SR3's under-staked cutoff
+// (`STAKE_REDESIGN_SPEC.md`):
 //
-//   courtCostWei  = BASE_COURT_COST_WEI + ((price * 3) / 100) * weiPerCent
-//   deterrenceWei = ((price * 10) / 100) * weiPerCent
+//   courtCostWei  = BASE_COURT_COST_WEI + (price * 3 * weiPerCent) / 100
+//   deterrenceWei = (price * 10 * weiPerCent) / 100
 //   weiPerCent    = 1e24 / ethPriceUsd8Dec
 //
-// M22.7.0 / M25.0: `weiPerCent` is no longer a wei-pinned $2000 constant. The
-// gate's price is a live Chainlink ETH/USD read (M25.0 replaced the admin
-// scalar), bounded $100–$1,000,000, so a hardcoded $2000 could diverge ~500×
-// and mis-price a buy into `InsufficientFunds`. The live value is read on-chain
-// (`weiPerCentFrom(currentEthPriceUsd8Dec())`, see `lib/eth-price.ts`) and
-// threaded in as a parameter — these helpers stay pure so the suggestion still
-// lines up byte-for-byte with the on-chain threshold and the listing lands in
-// the default `getListings(0, …)` feed instead of the under-staked sentinel
-// (SR3 in `STAKE_REDESIGN_SPEC.md`).
+// Ordering is load-bearing: the contract scales by `weiPerCent` BEFORE the
+// /100 (M26.1 Finding 5 — so cheap listings' percentage terms don't truncate
+// to zero). `stakeThresholdWei` reproduces that byte-for-byte. An earlier
+// version of this helper divided first, flooring away up to 99·weiPerCent per
+// term — enough to route a "Use suggested" listing into the under-staked
+// sentinel at an UNCHANGED price whenever `price*3 % 100` / `price*10 % 100`
+// carried a remainder (e.g. $4.99).
+//
+// M22.7.0 / M25.0: `weiPerCent` is the gate's live Chainlink read
+// (`weiPerCentFrom(currentEthPriceUsd8Dec())`, see `lib/eth-price.ts`),
+// threaded in as a parameter so these helpers stay pure; never hardcode a
+// price.
+//
+// `suggestedStakeWei` deliberately does NOT target the threshold exactly: the
+// contract re-reads Chainlink when `createListing` mines — minutes after the
+// quote (FHE relayer round-trip, Arweave uploads, wallet think-time, receipt
+// waits) — so an exact-threshold stake flips under-staked on any adverse
+// price move. The suggestion adds headroom and rounds up; stake is refundable
+// and counts toward displayed trust, so overshoot costs nothing.
 
 /** Wei-flat base court cost. Matches `BASE_COURT_COST_WEI` in
  *  `FHEListingsGate.sol`. Small-tier; magnitude pinned by
@@ -32,13 +41,33 @@ export function weiPerCentFrom(ethPriceUsd8Dec: bigint): bigint {
   return 10n ** 24n / ethPriceUsd8Dec;
 }
 
-/** Per-listing stake threshold = `snapshotCourtCostWei + snapshotDeterrenceWei`.
+/** Per-listing stake threshold = `snapshotCourtCostWei + snapshotDeterrenceWei`,
+ *  byte-for-byte the contract's `createListing` math at the given price.
  *  Listings staked below this land in the under-staked sentinel; at or above,
- *  in the default unsold feed. `weiPerCent` is the live on-chain price (via
- *  `weiPerCentFrom(currentEthPriceUsd8Dec())`). */
-export function suggestedStakeWei(priceCentsUSD: bigint, weiPerCent: bigint): bigint {
+ *  in the default unsold feed. Compare hand-typed stakes against THIS (not the
+ *  buffered suggestion) so an exact-threshold stake isn't flagged. */
+export function stakeThresholdWei(priceCentsUSD: bigint, weiPerCent: bigint): bigint {
   if (priceCentsUSD < 0n) return BASE_COURT_COST_WEI;
-  const courtCostWei = BASE_COURT_COST_WEI + ((priceCentsUSD * 3n) / 100n) * weiPerCent;
-  const deterrenceWei = ((priceCentsUSD * 10n) / 100n) * weiPerCent;
+  const courtCostWei = BASE_COURT_COST_WEI + (priceCentsUSD * 3n * weiPerCent) / 100n;
+  const deterrenceWei = (priceCentsUSD * 10n * weiPerCent) / 100n;
   return courtCostWei + deterrenceWei;
+}
+
+/** Drift headroom the suggestion adds on top of the exact threshold. Chainlink
+ *  ETH/USD moves in ~0.5%-deviation ticks and a publish spans minutes between
+ *  the quote and the mine-time snapshot, so 5% covers several adverse ticks. */
+export const SUGGESTED_STAKE_HEADROOM_PERCENT = 5n;
+
+/** Suggestions round UP to this granularity so the stake input gets a tidy
+ *  6-decimal ETH string (rounding up preserves ≥ threshold). */
+const SUGGESTION_ROUNDING_WEI = 10n ** 12n;
+
+/** The "Use suggested" amount: `stakeThresholdWei` plus
+ *  `SUGGESTED_STAKE_HEADROOM_PERCENT` (ceil), rounded up to a 6-dp ETH value. */
+export function suggestedStakeWei(priceCentsUSD: bigint, weiPerCent: bigint): bigint {
+  const threshold = stakeThresholdWei(priceCentsUSD, weiPerCent);
+  const buffered = threshold + (threshold * SUGGESTED_STAKE_HEADROOM_PERCENT + 99n) / 100n;
+  return (
+    ((buffered + SUGGESTION_ROUNDING_WEI - 1n) / SUGGESTION_ROUNDING_WEI) * SUGGESTION_ROUNDING_WEI
+  );
 }

@@ -295,4 +295,49 @@ library DoublyLinkedListingsLib {
         self.sentinelLengths[3]--;
         self.sentinelLengths[0]++;
     }
+
+    /// @notice Demote an unsold listing to the under-staked list — the strict
+    ///         inverse of `moveToFullyStaked`. Called by the gate's
+    ///         `_unlockStake` when a dispute-settlement slash drops an Active
+    ///         listing's `stakedWei` below `snapshotCourtCostWei +
+    ///         snapshotDeterrenceWei`, so the default feed (sentinel 0) never
+    ///         shows an under-staked listing and a later threshold-crossing
+    ///         `topUpStake` finds the node where `moveToFullyStaked` expects
+    ///         it (list 3).
+    /// @param listingIdx The listing whose node moves from sentinel 0 to 3.
+    function moveToUnderStaked(List storage self, uint64 listingIdx) public {
+        uint64 nodeIdx;
+
+        unchecked {
+            nodeIdx = listingIdx + 4;
+        }
+
+        ListingNode memory nodeToBeRemoved = self.nodes[nodeIdx];
+
+        if (!nodeToBeRemoved.isInserted) {
+            revert ListingNodeHasntBeenInserted();
+        }
+        if (nodeToBeRemoved.listId != 0) {
+            revert ListingNodeWrongList();
+        }
+
+        // Remove from unsold list
+        self.nodes[nodeToBeRemoved.prev].next = nodeToBeRemoved.next;
+        self.nodes[nodeToBeRemoved.next].prev = nodeToBeRemoved.prev;
+
+        uint64 underStakedTailIdx = self.nodes[SENTINEL_UNDERSTAKED_IDX].prev;
+
+        nodeToBeRemoved.listId = 3;
+        nodeToBeRemoved.prev = underStakedTailIdx;
+        nodeToBeRemoved.next = SENTINEL_UNDERSTAKED_IDX;
+
+        self.nodes[nodeIdx] = nodeToBeRemoved;
+
+        self.nodes[underStakedTailIdx].next = nodeIdx;
+        self.nodes[SENTINEL_UNDERSTAKED_IDX].prev = nodeIdx;
+
+        // M24.6 (S3): demotion — one fewer unsold, one more under-staked.
+        self.sentinelLengths[0]--;
+        self.sentinelLengths[3]++;
+    }
 }
