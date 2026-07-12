@@ -174,6 +174,42 @@ task(
       }
     }
 
+    // --force re-mints WITHOUT delisting the previously seeded listings — a
+    // still-Active prior demo would be duplicated in the live feed and
+    // orphaned from the run-output record. Refuse until they are delisted
+    // (task:recover-seeded-stakes sweeps the deployer's escrow-free unsold
+    // listings, demos included).
+    if (
+      taskArguments.force &&
+      !taskArguments.dryRun &&
+      prior?.gate.toLowerCase() === gateAddr.toLowerCase()
+    ) {
+      const orphanChecks = await Promise.all(
+        prior.listings
+          .filter((l) => targets.some((t) => t.key === l.key))
+          .map(async (l) => {
+            try {
+              const listing = await gate.getListing(BigInt(l.listingIdx));
+              const activeOurs =
+                listing.exists &&
+                Number(listing.status) === 0 && // Active
+                listing.publisher === deployer.address;
+              return activeOurs ? `${l.key}[${l.listingIdx}]` : undefined;
+            } catch {
+              return undefined; // out of range — nothing to orphan
+            }
+          }),
+      );
+      const orphans = orphanChecks.filter((o): o is string => o !== undefined);
+      if (orphans.length > 0) {
+        throw new Error(
+          `--force would duplicate ${orphans.length} still-Active demo listing(s) in the ` +
+            `live feed (${orphans.join(", ")}). Delist them first: ` +
+            `npx hardhat --network ${hre.network.name} task:recover-seeded-stakes --execute`,
+        );
+      }
+    }
+
     const publisher = await deployerPublisherProxy(hre, registry, factory);
     console.log(
       `Publishing ${targets.length} demo listing(s) as ${deployer.address} ` +
