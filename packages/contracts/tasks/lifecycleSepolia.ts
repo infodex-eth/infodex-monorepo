@@ -254,6 +254,10 @@ interface Ctx {
   publisher: Awaited<ReturnType<typeof deployerPublisherProxy>>;
   buyer: Wallet;
   deployerAddr: string;
+  /** EscrowLib's interface — its events (EscrowCompleted/EscrowResolved/
+   *  FundsQueued) are emitted from the gate address via delegatecall but are
+   *  NOT part of the gate ABI, so they need the library ABI to parse. */
+  escrowLibIface: import("ethers").Interface;
 }
 
 interface ScenarioResult {
@@ -459,7 +463,7 @@ async function runHappyScenario(ctx: Ctx, spec: HappySpec): Promise<Record<strin
     receipt = await (await gate.connect(deployer).claimPassedDeadline(escrowId)).wait();
   }
 
-  const completed = parseEvents(gate.interface, receipt!.logs, gateAddr, "EscrowCompleted");
+  const completed = parseEvents(ctx.escrowLibIface, receipt!.logs, gateAddr, "EscrowCompleted");
   const wantRating = spec.kind === "happy-approve" ? BigInt(spec.rating!) : 255n;
   if (completed.length !== 1 || BigInt(completed[0].rating as bigint) !== wantRating) {
     throw new Error(`EscrowCompleted rating: expected ${wantRating}, got ${completed[0]?.rating}`);
@@ -626,6 +630,9 @@ async function runDisputeScenario(ctx: Ctx, spec: DisputeSpec): Promise<Record<s
       stake,
       soldOut: true,
       reservedCoverageWei,
+      // Sole escrow: the only reservation on the listing is this escrow's
+      // own, so the free base at settle is everything above it.
+      freeBaseWei: stake - reservedCoverageWei,
       appeals,
       terminal: spec.terminal,
       finalRuling: finalRuling as 0 | 1 | 2,
@@ -652,7 +659,7 @@ async function runDisputeScenario(ctx: Ctx, spec: DisputeSpec): Promise<Record<s
     if (spec.terminal === "finalize-majority") {
       const eventName = finalRuling === 2 ? "StakeSlashed" : "BuyerFeeSlashed";
       const events = parseEvents(gate.interface, receipt!.logs, gateAddr, eventName);
-      const arg = events[0]?.slashed ?? events[0]?.slashedWei ?? Object.values(events[0] ?? {})[2];
+      const arg = events[0]?.slashedWei;
       if (events.length !== 1 || BigInt(arg as bigint) !== expected.slashedWei!) {
         throw new Error(
           `${eventName}: expected ${expected.slashedWei}, got ${events.length ? arg : "none"}`,
@@ -798,16 +805,25 @@ async function runS12(ctx: Ctx): Promise<Record<string, unknown>> {
         voters.ai2.wallet,
       ]);
 
-      // esc-A: real purchase + the full buyer decrypt E2E on the demo listing.
+      // esc-A: real purchase + the full buyer decrypt E2E on the demo
+      // listing. Buyer-A demands a REAL coverage floor (the whole free
+      // grantable, capped at one slash-worth) so the sibling reservation
+      // accounting is exercised non-trivially — floor-0 buys reserve 0.
+      const freeStake0 = stake - reserved0;
+      const floorA = freeStake0 < C + D ? freeStake0 : C + D;
       const { escrowId: escrowA } = await buyListingAsBuyer(
         hre,
         gate,
         gateAddr,
         listingIdx,
         buyerA,
+        floorA,
       );
       const escA = await gate.getEscrow(escrowA);
       const reservedA = BigInt(escA.reservedCoverageWei);
+      if (reservedA !== floorA) {
+        throw new Error(`esc-A reservedCoverageWei ${reservedA} != demanded floor ${floorA}`);
+      }
       const afterA = BigInt(await gate.reservedStakeWei(listingIdx));
       if (afterA !== reserved0 + reservedA) {
         throw new Error(`reservedStakeWei after buy A: ${afterA} != ${reserved0 + reservedA}`);
@@ -893,6 +909,9 @@ async function runS12(ctx: Ctx): Promise<Record<string, unknown>> {
           stake,
           soldOut: false,
           reservedCoverageWei: reservedB,
+          // esc-A (still live) holds its reservation, so esc-B's free base
+          // is whatever the floor-A demand left over (unused on seller-win).
+          freeBaseWei: stake - reserved0 - reservedA - reservedB,
           appeals: [],
           terminal: "finalize-majority",
           finalRuling: 1,
@@ -1094,6 +1113,9 @@ task(
     )) as unknown as BurnerProxyFactory;
     const voters = await buildVoters(hre, court, registry, factory);
     const publisher = await deployerPublisherProxy(hre, registry, factory);
+    const escrowLibIface = new ethers.Interface(
+      (await hre.artifacts.readArtifact("EscrowLib")).abi,
+    );
     const ctx: Ctx = {
       hre,
       gate,
@@ -1104,6 +1126,7 @@ task(
       publisher,
       buyer,
       deployerAddr: deployer.address,
+      escrowLibIface,
     };
 
     // Pre-flight: a conservative float estimate (stakes + prices + fees +
@@ -1158,7 +1181,12 @@ task(
         });
         console.log(`=== ${spec.id} PASS (${Math.round((Date.now() - started) / 1000)}s) ===`);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        // Some wrapped errors (plugin/provider) carry an empty `.message` —
+        // fall through to the stack so failures are always diagnosable.
+        const message =
+          error instanceof Error
+            ? error.message || error.stack || JSON.stringify(error)
+            : String(error);
         results.push({
           id: spec.id,
           desc: spec.desc,

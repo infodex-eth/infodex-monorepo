@@ -42,9 +42,13 @@ export interface LedgerInput {
    *  surviving base to the publisher on the terminal tx. Infinite listings
    *  stay Active → no sold-out refund. */
   soldOut: boolean;
-  /** This escrow's buy-time coverage reservation (C+D for the first buy on a
-   *  fully-staked listing; 0 for a sibling buy on an exhausted base). */
+  /** This escrow's buy-time coverage reservation — EXACTLY the
+   *  `minCoverageWei` the buyer demanded (floor-0 buys reserve 0). */
   reservedCoverageWei: bigint;
+  /** Free (unreserved) base at settle: `stakedWei − reservedStakeWei[idx]`.
+   *  For a sole-escrow floor-0 buy this is the WHOLE stake — the buyer-wins
+   *  slash draws `drawableBase = reservedCoverageWei + freeBaseWei`. */
+  freeBaseWei: bigint;
   appeals: AppealAction[];
   terminal: Terminal;
   /** Final ruling: 1 seller / 2 buyer for finalize-majority, 0 otherwise. */
@@ -116,9 +120,9 @@ export function computeExpected(input: LedgerInput): ExpectedCredits {
         .reduce((s, c) => s + c.contingent, 0n);
       const jurorPool = publisherCourtStake;
       const baseCourtCost = jurorPool - publisherAppealHeld; // == C
-      // Sole live escrow: free base = stakedWei − reservedStakeWei = 0, so
-      // drawableBase collapses to this escrow's own coverage reservation.
-      const drawable = input.reservedCoverageWei;
+      // `drawableBase = reservedCoverageWei + freeBase` (SettlementLib): a
+      // floor-0 buy reserves nothing, so the whole free base is drawable.
+      const drawable = input.reservedCoverageWei + input.freeBaseWei;
       const fromStakeJurors = min(baseCourtCost, drawable);
       const fromStakePlatform = min(D, drawable - fromStakeJurors);
       const slashedBase = fromStakeJurors + fromStakePlatform;

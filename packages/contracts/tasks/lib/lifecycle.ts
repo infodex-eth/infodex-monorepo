@@ -82,9 +82,22 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
 export const fmtBallots = (b: RoundBallots): string =>
   VOTER_NAMES.map((n) => `${n}=${b[n] ?? "abstain"}`).join(" ");
 
+/// `latest`-block clock read with transient-error tolerance: over a 30-60min
+/// sequential run the RPC occasionally throws one-off (sometimes
+/// empty-message) provider errors; retry before failing the scenario.
 export async function chainNow(hre: HardhatRuntimeEnvironment): Promise<bigint> {
-  const block = await hre.ethers.provider.getBlock("latest");
-  return BigInt(block!.timestamp);
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const block = await hre.ethers.provider.getBlock("latest");
+      if (block) return BigInt(block.timestamp);
+      lastError = new Error("getBlock('latest') returned null");
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(2000 * attempt);
+  }
+  throw lastError;
 }
 
 /// Block until the chain's clock passes `target` (strictly greater — the

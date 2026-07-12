@@ -38,16 +38,18 @@ export interface ExpectedPrivateFile {
   fileBase64: string;
 }
 
-/// Buy `listingIdx` from `buyer` (plain EOA, `minCoverageWei = 0`). The buy
-/// value is padded 1% over the live quote — a Chainlink price tick between
-/// the read and the tx would otherwise revert `InsufficientFunds`; any
-/// excess refunds in-tx.
+/// Buy `listingIdx` from `buyer` (plain EOA). `minCoverageWei` defaults to 0
+/// (no coverage reservation — the M-COVER floor is opt-in and reserves
+/// EXACTLY the demanded amount). The buy value is padded 1% over the live
+/// quote — a Chainlink price tick between the read and the tx would
+/// otherwise revert `InsufficientFunds`; any excess refunds in-tx.
 export async function buyListingAsBuyer(
   hre: HardhatRuntimeEnvironment,
   gate: FHEListingsGate,
   gateAddr: string,
   listingIdx: bigint,
   buyer: Wallet,
+  minCoverageWei = 0n,
 ): Promise<{ escrowId: bigint; boughtAtBlock: number }> {
   const { ethers } = hre;
   const [deployer] = await ethers.getSigners();
@@ -69,7 +71,7 @@ export async function buyListingAsBuyer(
     `   buying listing ${listingIdx} for ~${ethers.formatEther(costWei)} ETH (buyer ${buyer.address})...`,
   );
   const receipt = await (
-    await gate.connect(buyer).buyListing(listingIdx, 0n, { value: paddedValue })
+    await gate.connect(buyer).buyListing(listingIdx, minCoverageWei, { value: paddedValue })
   ).wait();
   const escrowId = parseEventArg(
     gate.interface,
