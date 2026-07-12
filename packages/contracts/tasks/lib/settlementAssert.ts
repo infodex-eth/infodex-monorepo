@@ -16,9 +16,13 @@ import type { VoterName } from "./lifecycle";
 /// asserts the on-chain deltas match to the wei.
 ///
 /// Model assumptions (all guaranteed by the harness's throwaway-listing
-/// shape): fully-staked ONE-copy listing (`stake = C + D`), sole live escrow
-/// (`reservedCoverageWei = C + D`, free base 0 at settle), dispute fee paid
-/// exactly `C + D`.
+/// shape): fully-staked ONE-copy listing (`stake = C + D`), sole live escrow,
+/// floor-0 buy (`reservedCoverageWei = 0`, `freeBaseWei = stake` — the
+/// buyer-win slash draws the WHOLE base as free stake), dispute fee paid
+/// exactly `C + D`. The fallback branch additionally hard-codes the
+/// sole-escrow shape (`refundBase = stakedWei`, the whole surviving base) —
+/// wrong for a listing with a live sibling escrow, so never reuse it for
+/// multi-escrow fallback scenarios without teaching it the reservation split.
 
 export type Role = "buyer" | "seller" | VoterName;
 

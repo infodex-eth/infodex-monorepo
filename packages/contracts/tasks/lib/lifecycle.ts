@@ -16,9 +16,12 @@ import {
   type JurorProxy,
 } from "./court";
 
-/// Live-network lifecycle primitives shared by `task:seed-demo-listings` and
-/// `task:lifecycle-sepolia`. The vote/finalize machinery is copied from
-/// `tasks/arbitrate.ts` (which stays untouched as the standalone bot); the
+/// Live-network lifecycle primitives shared by `task:seed-demo-listings`,
+/// `task:lifecycle-sepolia`, and `lib/buyerDecryptE2E`. The vote/finalize
+/// machinery started as a copy of `tasks/arbitrate.ts`, but THIS module is
+/// the maintained home — `chainNow` here gained the transient-RPC retry that
+/// arbitrate's private copy still lacks. Treat `arbitrate.ts` as a frozen
+/// fork pending a dedup refactor: import from here, never re-copy. The
 /// buyer-side appeal helpers are NEW — the arbitrate bot can only appeal from
 /// controlled voter wallets, while the lifecycle harness also drives the
 /// buyer (`SEED_BUYER_KEY`), who files tie appeals (free) and buyer-side

@@ -811,6 +811,11 @@ async function runS12(ctx: Ctx): Promise<Record<string, unknown>> {
       // accounting is exercised non-trivially — floor-0 buys reserve 0.
       const freeStake0 = stake - reserved0;
       const floorA = freeStake0 < C + D ? freeStake0 : C + D;
+      if (floorA === 0n) {
+        console.log(
+          "   WARNING: free stake is 0 — S12's sibling-reservation check degenerates to floor-0",
+        );
+      }
       const { escrowId: escrowA } = await buyListingAsBuyer(
         hre,
         gate,
@@ -1136,6 +1141,9 @@ task(
     for (const s of selected) {
       if (s.kind === "dispute" || s.kind === "happy-approve" || s.kind === "happy-timeout") {
         const snap = await computeSnapshots(hre, gate, (s as DisputeSpec | HappySpec).priceCents);
+        // stakeWei appears twice on purpose: the listing stake float AND the
+        // buyer's dispute fee (C + D == stakeWei); 6C covers worst-case
+        // appeal stakes (2C + 4C).
         estimate += snap.stakeWei + snap.listingCostWei + snap.stakeWei + 6n * snap.courtCostWei;
       } else {
         estimate += ethers.parseEther("0.05");
